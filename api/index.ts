@@ -130,42 +130,54 @@ const DEFAULT_STORE: StoreData = {
   calls: [],
   uploads: {},
 };
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 
-function loadStore(): StoreData {
+let store: StoreData = structuredClone(DEFAULT_STORE);
+let storeLoadedFromCloud = false;
+
+async function syncFromSupabase() {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
   try {
-    if (fs.existsSync(STORE_PATH)) {
-      const raw = fs.readFileSync(STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<StoreData>;
-      return {
-        users: Array.isArray(parsed.users) ? parsed.users : [],
-        conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
-        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-        calls: Array.isArray(parsed.calls) ? parsed.calls : [],
-        uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
-      };
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=data`, {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+      },
+    });
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{data: Partial<StoreData>}>;
+      if (rows.length > 0 && rows[0].data) {
+        const parsed = rows[0].data;
+        store = {
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+          calls: Array.isArray(parsed.calls) ? parsed.calls : [],
+          uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
+        };
+      }
+      storeLoadedFromCloud = true;
     }
   } catch (err) {
-    console.error('Failed to read store.json, starting fresh:', err);
+    console.error('Failed to load from Supabase:', err);
   }
-  return structuredClone(DEFAULT_STORE);
 }
 
-let store: StoreData = loadStore();
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSave() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try {
-      const tmp = `${STORE_PATH}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(store), 'utf8');
-      fs.renameSync(tmp, STORE_PATH);
-    } catch (err) {
-      console.error('Failed to persist store.json:', err);
-    }
-  }, 150);
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates',
+    },
+    body: JSON.stringify({id: 'main', data: store}),
+  }).catch((err) => console.error('Failed to save to Supabase:', err));
 }
+
 
 function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
   const actualSalt = salt || crypto.randomBytes(16).toString('hex');
@@ -313,6 +325,11 @@ function sanitizeFileName(raw: string): string {
 }
 
 const app = express();
+app.use(async (_req, _res, next) => {
+  if (!storeLoadedFromCloud) await syncFromSupabase();
+  next();
+});
+
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({limit: '8mb'}));
