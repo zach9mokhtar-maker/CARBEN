@@ -131,48 +131,96 @@ const DEFAULT_STORE: StoreData = {
   uploads: {},
 };
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 
 let store: StoreData = structuredClone(DEFAULT_STORE);
-let storeLoadedFromCloud = false;
+let isDirty = false;
 
-async function syncFromSupabase() {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of base) map.set(item.id, item);
+  for (const item of incoming) map.set(item.id, item);
+  return Array.from(map.values());
+}
+
+async function fetchLatestCloudStore(): Promise<StoreData | null> {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=data`, {
+      cache: 'no-store',
       headers: {
         apikey: SUPABASE_KEY,
         Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
       },
     });
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{data: Partial<StoreData>}>;
-      if (rows.length > 0 && rows[0].data) {
-        const parsed = rows[0].data;
-        store = {
-          users: Array.isArray(parsed.users) ? parsed.users : [],
-          conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
-          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-          calls: Array.isArray(parsed.calls) ? parsed.calls : [],
-          uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
-        };
-      }
-      storeLoadedFromCloud = true;
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{data: Partial<StoreData>}>;
+    if (rows.length > 0 && rows[0].data) {
+      const parsed = rows[0].data;
+      return {
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+        calls: Array.isArray(parsed.calls) ? parsed.calls : [],
+        uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
+      };
     }
+    return structuredClone(DEFAULT_STORE);
   } catch (err) {
-    console.error('Failed to load from Supabase:', err);
+    console.error('Supabase fetch error:', err);
+    return null;
   }
 }
 
+async function syncFromSupabase() {
+  const cloud = await fetchLatestCloudStore();
+  if (cloud) {
+    store = cloud;
+  }
+  isDirty = false;
+}
+
 function scheduleSave() {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return;
-  fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
-    method: 'POST',
-    headers: {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates',
+  isDirty = true;
+}
+
+async function flushSaveToSupabase(): Promise<void> {
+  if (!isDirty || !SUPABASE_URL || !SUPABASE_KEY) return;
+  isDirty = false;
+
+  const latestCloud = await fetchLatestCloudStore();
+  if (latestCloud) {
+    store = {
+      users: mergeById(latestCloud.users, store.users),
+      conversations: mergeById(latestCloud.conversations, store.conversations),
+      messages: mergeById(latestCloud.messages, store.messages),
+      calls: mergeById(latestCloud.calls, store.calls),
+      uploads: {...latestCloud.uploads, ...store.uploads},
+    };
+  }
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates',
+        },
+        body: JSON.stringify({id: 'main', data: store}),
+      });
+      if (res.ok) return;
+    } catch (err) {
+      console.error(`Supabase save attempt ${attempt} failed:`, err);
+    }
+  }
+}
+
     },
     body: JSON.stringify({id: 'main', data: store}),
   }).catch((err) => console.error('Failed to save to Supabase:', err));
@@ -325,8 +373,23 @@ function sanitizeFileName(raw: string): string {
 }
 
 const app = express();
-app.use(async (_req, _res, next) => {
-  if (!storeLoadedFromCloud) await syncFromSupabase();
+app.use(async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  await syncFromSupabase();
+
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    const originalEnd = res.end.bind(res);
+    let ended = false;
+    res.end = ((...args: Parameters<typeof res.end>) => {
+      if (ended) return res;
+      ended = true;
+      flushSaveToSupabase().finally(() => {
+        originalEnd(...args);
+      });
+      return res;
+    }) as typeof res.end;
+  }
+
   next();
 });
 
