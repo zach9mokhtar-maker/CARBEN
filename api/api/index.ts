@@ -1,0 +1,1147 @@
+import express from 'express';
+import http from 'http';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import {fileURLToPath} from 'url';
+import {WebSocketServer, WebSocket} from 'ws';
+import type {Request, Response, NextFunction} from 'express';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+const DATA_DIR = path.resolve(__dirname, 'data');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
+const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB exact limit
+
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, {recursive: true});
+if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, {recursive: true});
+
+const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> = {
+  'image/png': {ext: '.png', inlineSafe: true},
+  'image/jpeg': {ext: '.jpg', inlineSafe: true},
+  'image/webp': {ext: '.webp', inlineSafe: true},
+  'image/gif': {ext: '.gif', inlineSafe: true},
+  'application/pdf': {ext: '.pdf', inlineSafe: false},
+  'text/plain': {ext: '.txt', inlineSafe: false},
+  'application/zip': {ext: '.zip', inlineSafe: false},
+  'application/x-zip-compressed': {ext: '.zip', inlineSafe: false},
+  'application/msword': {ext: '.doc', inlineSafe: false},
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {ext: '.docx', inlineSafe: false},
+  'application/vnd.ms-excel': {ext: '.xls', inlineSafe: false},
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {ext: '.xlsx', inlineSafe: false},
+  'audio/mpeg': {ext: '.mp3', inlineSafe: false},
+  'audio/mp4': {ext: '.m4a', inlineSafe: false},
+  'audio/webm': {ext: '.webm', inlineSafe: false},
+  'video/mp4': {ext: '.mp4', inlineSafe: false},
+  'video/webm': {ext: '.webm', inlineSafe: false},
+};
+
+type AuthMethod = 'phone' | 'email';
+type ConversationType = 'direct' | 'group';
+type CallType = 'audio' | 'video';
+type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
+
+interface StoredUser {
+  id: string;
+  identifier: string; // normalized email or E.164-like phone (+2010...)
+  authMethod: AuthMethod;
+  phoneCode?: string;
+  displayName: string;
+  bio: string;
+  avatarColor: string;
+  language: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: number;
+  lastSeen: number;
+  contactIds: string[];
+}
+
+interface StoredAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  url: string;
+  kind: 'image' | 'video' | 'audio' | 'file';
+}
+
+interface StoredMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  text: string;
+  attachment?: StoredAttachment;
+  replyToId?: string;
+  readBy: string[];
+  createdAt: number;
+  deleted?: boolean;
+}
+
+interface StoredConversation {
+  id: string;
+  type: ConversationType;
+  name: string;
+  description: string;
+  avatarColor: string;
+  memberIds: string[];
+  adminIds: string[];
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StoredCall {
+  id: string;
+  conversationId: string;
+  callerId: string;
+  calleeId: string;
+  type: CallType;
+  status: CallStatus;
+  startedAt: number;
+  answeredAt?: number;
+  endedAt?: number;
+  durationSec: number;
+}
+
+interface StoreData {
+  users: StoredUser[];
+  conversations: StoredConversation[];
+  messages: StoredMessage[];
+  calls: StoredCall[];
+  uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string}>;
+}
+
+interface AuthedRequest extends Request {
+  userId?: string;
+}
+
+const DEFAULT_STORE: StoreData = {
+  users: [],
+  conversations: [],
+  messages: [],
+  calls: [],
+  uploads: {},
+};
+
+function loadStore(): StoreData {
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<StoreData>;
+      return {
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+        calls: Array.isArray(parsed.calls) ? parsed.calls : [],
+        uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read store.json, starting fresh:', err);
+  }
+  return structuredClone(DEFAULT_STORE);
+}
+
+let store: StoreData = loadStore();
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      const tmp = `${STORE_PATH}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(store), 'utf8');
+      fs.renameSync(tmp, STORE_PATH);
+    } catch (err) {
+      console.error('Failed to persist store.json:', err);
+    }
+  }, 150);
+}
+
+function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
+  const actualSalt = salt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, actualSalt, 64).toString('hex');
+  return {salt: actualSalt, hash: derived};
+}
+
+function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
+  const actual = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function signToken(userId: string): string {
+  const payload = Buffer.from(JSON.stringify({sub: userId, iat: Date.now(), exp: Date.now() + 1000 * 60 * 60 * 24 * 30})).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token: string): string | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts;
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {sub?: string; exp?: number};
+    if (!decoded.sub || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) return null;
+    return decoded.sub;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeIdentifier(raw: string, method: AuthMethod, phoneCode?: string): string {
+  const trimmed = raw.trim();
+  if (method === 'email') {
+    return trimmed.toLowerCase();
+  }
+  const digits = trimmed.replace(/[^\d]/g, '');
+  const code = (phoneCode || '+20').replace(/[^\d+]/g, '');
+  const normalizedCode = code.startsWith('+') ? code : `+${code}`;
+  if (trimmed.startsWith('+')) {
+    return `+${digits}`;
+  }
+  return `${normalizedCode}${digits.replace(/^0+/, '')}`;
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 160;
+}
+
+function isValidPhone(phone: string): boolean {
+  return /^\+\d{7,16}$/.test(phone);
+}
+
+const AVATAR_PALETTE = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#3b82f6', '#ec4899', '#64748b'];
+
+// Active WebSocket connections per user
+const socketsByUser = new Map<string, Set<WebSocket>>();
+const userBySocket = new Map<WebSocket, string>();
+
+function isUserOnline(userId: string): boolean {
+  const set = socketsByUser.get(userId);
+  return !!set && set.size > 0;
+}
+
+function sendToUser(userId: string, event: unknown) {
+  const set = socketsByUser.get(userId);
+  if (!set) return;
+  const raw = JSON.stringify(event);
+  for (const ws of set) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(raw);
+    }
+  }
+}
+
+function broadcastToUsers(userIds: string[], event: unknown, excludeUserId?: string) {
+  const unique = new Set(userIds);
+  for (const uid of unique) {
+    if (excludeUserId && uid === excludeUserId) continue;
+    sendToUser(uid, event);
+  }
+}
+
+function toPublicUser(u: StoredUser) {
+  return {
+    id: u.id,
+    identifier: u.identifier,
+    authMethod: u.authMethod,
+    displayName: u.displayName,
+    bio: u.bio,
+    avatarColor: u.avatarColor,
+    language: u.language,
+    online: isUserOnline(u.id),
+    lastSeen: u.lastSeen,
+    createdAt: u.createdAt,
+  };
+}
+
+function buildConversationDto(c: StoredConversation, viewerId: string) {
+  const convMsgs = store.messages.filter((m) => m.conversationId === c.id && !m.deleted);
+  const lastMessage = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
+  const unreadCount = convMsgs.filter((m) => m.senderId !== viewerId && !m.readBy.includes(viewerId)).length;
+  const members = c.memberIds
+    .map((id) => store.users.find((u) => u.id === id))
+    .filter((u): u is StoredUser => Boolean(u))
+    .map(toPublicUser);
+  const peer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
+
+  return {
+    id: c.id,
+    type: c.type,
+    name: c.type === 'direct' && peer ? peer.displayName : c.name,
+    description: c.description,
+    avatarColor: c.type === 'direct' && peer ? peer.avatarColor : c.avatarColor,
+    memberIds: c.memberIds,
+    adminIds: c.adminIds,
+    members,
+    peer,
+    lastMessage: lastMessage
+      ? {
+          id: lastMessage.id,
+          senderId: lastMessage.senderId,
+          text: lastMessage.text,
+          attachmentKind: lastMessage.attachment?.kind || null,
+          attachmentName: lastMessage.attachment?.name || null,
+          createdAt: lastMessage.createdAt,
+        }
+      : null,
+    unreadCount,
+    createdBy: c.createdBy,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+}
+
+function sanitizeFileName(raw: string): string {
+  const base = path.basename(raw || 'file').replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').trim();
+  return base.slice(0, 120) || 'file';
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({limit: '8mb'}));
+
+function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({error: 'Authentication required'});
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  const userId = verifyToken(token);
+  if (!userId) {
+    res.status(401).json({error: 'Invalid or expired session'});
+    return;
+  }
+  const user = store.users.find((u) => u.id === userId);
+  if (!user) {
+    res.status(401).json({error: 'Account not found'});
+    return;
+  }
+  req.userId = user.id;
+  next();
+}
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({ok: true});
+});
+
+// Auth routes
+app.post('/api/auth/check-identifier', (req, res) => {
+  const {identifier, authMethod, phoneCode} = req.body || {};
+  if (typeof identifier !== 'string' || (authMethod !== 'email' && authMethod !== 'phone')) {
+    res.status(400).json({error: 'Invalid input'});
+    return;
+  }
+  const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
+  const valid = authMethod === 'email' ? isValidEmail(norm) : isValidPhone(norm);
+  if (!valid) {
+    res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
+    return;
+  }
+  const exists = store.users.some((u) => u.identifier === norm);
+  res.json({exists, normalizedIdentifier: norm});
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const {identifier, authMethod, phoneCode, password, displayName, language} = req.body || {};
+  if (
+    typeof identifier !== 'string' ||
+    typeof password !== 'string' ||
+    typeof displayName !== 'string' ||
+    (authMethod !== 'email' && authMethod !== 'phone')
+  ) {
+    res.status(400).json({error: 'Missing required fields'});
+    return;
+  }
+  const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
+  if (authMethod === 'email' ? !isValidEmail(norm) : !isValidPhone(norm)) {
+    res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
+    return;
+  }
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({error: 'Password must be between 6 and 128 characters'});
+    return;
+  }
+  const cleanName = displayName.trim().slice(0, 60);
+  if (cleanName.length < 2) {
+    res.status(400).json({error: 'Display name must be at least 2 characters'});
+    return;
+  }
+  if (store.users.some((u) => u.identifier === norm)) {
+    res.status(409).json({error: 'Account already exists'});
+    return;
+  }
+
+  const {salt, hash} = hashPassword(password);
+  const user: StoredUser = {
+    id: crypto.randomUUID(),
+    identifier: norm,
+    authMethod,
+    phoneCode: authMethod === 'phone' && typeof phoneCode === 'string' ? phoneCode : undefined,
+    displayName: cleanName,
+    bio: '',
+    avatarColor: AVATAR_PALETTE[store.users.length % AVATAR_PALETTE.length],
+    language: typeof language === 'string' ? language.slice(0, 10) : 'ar',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: Date.now(),
+    lastSeen: Date.now(),
+    contactIds: [],
+  };
+  store.users.push(user);
+  scheduleSave();
+
+  const token = signToken(user.id);
+  res.status(201).json({token, user: toPublicUser(user), contactIds: user.contactIds});
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const {identifier, authMethod, phoneCode, password} = req.body || {};
+  if (
+    typeof identifier !== 'string' ||
+    typeof password !== 'string' ||
+    (authMethod !== 'email' && authMethod !== 'phone')
+  ) {
+    res.status(400).json({error: 'Missing required fields'});
+    return;
+  }
+  const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
+  const user = store.users.find((u) => u.identifier === norm);
+  if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+    res.status(401).json({error: 'Invalid credentials'});
+    return;
+  }
+  user.lastSeen = Date.now();
+  scheduleSave();
+
+  const token = signToken(user.id);
+  res.json({token, user: toPublicUser(user), contactIds: user.contactIds});
+});
+
+app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.userId)!;
+  res.json({user: toPublicUser(user), contactIds: user.contactIds});
+});
+
+app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((u) => u.id === req.userId)!;
+  const {displayName, bio, avatarColor, language} = req.body || {};
+  if (typeof displayName === 'string') {
+    const clean = displayName.trim().slice(0, 60);
+    if (clean.length >= 2) user.displayName = clean;
+  }
+  if (typeof bio === 'string') {
+    user.bio = bio.trim().slice(0, 180);
+  }
+  if (typeof avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(avatarColor)) {
+    user.avatarColor = avatarColor;
+  }
+  if (typeof language === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(language)) {
+    user.language = language;
+  }
+  scheduleSave();
+  res.json({user: toPublicUser(user)});
+});
+
+// Users & Contacts
+app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const me = store.users.find((u) => u.id === req.userId)!;
+  const matches = store.users
+    .filter((u) => u.id !== me.id)
+    .filter((u) => {
+      if (!q) return true;
+      return (
+        u.displayName.toLowerCase().includes(q) ||
+        u.identifier.toLowerCase().includes(q) ||
+        u.identifier.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '__never__')
+      );
+    })
+    .slice(0, 30)
+    .map((u) => ({
+      ...toPublicUser(u),
+      isContact: me.contactIds.includes(u.id),
+    }));
+  res.json({users: matches});
+});
+
+app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {
+  const me = store.users.find((u) => u.id === req.userId)!;
+  const contacts = me.contactIds
+    .map((id) => store.users.find((u) => u.id === id))
+    .filter((u): u is StoredUser => Boolean(u))
+    .map((u) => ({...toPublicUser(u), isContact: true}));
+  res.json({contacts});
+});
+
+app.post('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) => {
+  const me = store.users.find((u) => u.id === req.userId)!;
+  const targetId = String(req.params.contactId);
+  if (targetId === me.id) {
+    res.status(400).json({error: 'Cannot add yourself'});
+    return;
+  }
+  const target = store.users.find((u) => u.id === targetId);
+  if (!target) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  if (!me.contactIds.includes(targetId)) {
+    me.contactIds.push(targetId);
+    scheduleSave();
+  }
+  res.json({contact: {...toPublicUser(target), isContact: true}});
+});
+
+app.delete('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) => {
+  const me = store.users.find((u) => u.id === req.userId)!;
+  const targetId = String(req.params.contactId);
+  me.contactIds = me.contactIds.filter((id) => id !== targetId);
+  scheduleSave();
+  res.json({ok: true});
+});
+
+// Conversations
+app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const items = store.conversations
+    .filter((c) => c.memberIds.includes(uid))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((c) => buildConversationDto(c, uid));
+  res.json({conversations: items});
+});
+
+app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {targetUserId} = req.body || {};
+  if (typeof targetUserId !== 'string' || targetUserId === uid) {
+    res.status(400).json({error: 'Invalid target user'});
+    return;
+  }
+  const target = store.users.find((u) => u.id === targetUserId);
+  if (!target) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  let existing = store.conversations.find(
+    (c) => c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
+  );
+  if (!existing) {
+    existing = {
+      id: crypto.randomUUID(),
+      type: 'direct',
+      name: '',
+      description: '',
+      avatarColor: target.avatarColor,
+      memberIds: [uid, targetUserId],
+      adminIds: [uid, targetUserId],
+      createdBy: uid,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    store.conversations.push(existing);
+    scheduleSave();
+    sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(existing, uid)});
+    sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(existing, targetUserId)});
+  }
+  res.json({conversation: buildConversationDto(existing, uid)});
+});
+
+app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {name, description, memberIds} = req.body || {};
+  if (typeof name !== 'string' || name.trim().length < 2) {
+    res.status(400).json({error: 'Group name must be at least 2 characters'});
+    return;
+  }
+  const rawMembers = Array.isArray(memberIds) ? memberIds.filter((x): x is string => typeof x === 'string') : [];
+  const validMembers = Array.from(
+    new Set([uid, ...rawMembers.filter((id) => store.users.some((u) => u.id === id))]),
+  ).slice(0, 100);
+
+  const conv: StoredConversation = {
+    id: crypto.randomUUID(),
+    type: 'group',
+    name: name.trim().slice(0, 80),
+    description: typeof description === 'string' ? description.trim().slice(0, 240) : '',
+    avatarColor: '#7261e6',
+    memberIds: validMembers,
+    adminIds: [uid],
+    createdBy: uid,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  store.conversations.push(conv);
+  scheduleSave();
+
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.status(201).json({conversation: buildConversationDto(conv, uid)});
+});
+
+app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(404).json({error: 'Conversation not found'});
+    return;
+  }
+  if (conv.type !== 'group' || !conv.adminIds.includes(uid)) {
+    res.status(403).json({error: 'Admin permissions required'});
+    return;
+  }
+  const {name, description} = req.body || {};
+  if (typeof name === 'string' && name.trim().length >= 2) conv.name = name.trim().slice(0, 80);
+  if (typeof description === 'string') conv.description = description.trim().slice(0, 240);
+  conv.updatedAt = Date.now();
+  scheduleSave();
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({conversation: buildConversationDto(conv, uid)});
+});
+
+app.post('/api/conversations/:id/members', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(404).json({error: 'Conversation not found'});
+    return;
+  }
+  if (conv.type !== 'group' || !conv.adminIds.includes(uid)) {
+    res.status(403).json({error: 'Admin permissions required'});
+    return;
+  }
+  const {memberId} = req.body || {};
+  if (typeof memberId !== 'string' || !store.users.some((u) => u.id === memberId)) {
+    res.status(400).json({error: 'Invalid user'});
+    return;
+  }
+  if (!conv.memberIds.includes(memberId)) {
+    conv.memberIds.push(memberId);
+    conv.updatedAt = Date.now();
+    scheduleSave();
+  }
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({conversation: buildConversationDto(conv, uid)});
+});
+
+app.delete('/api/conversations/:id/members/:memberId', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const targetId = String(req.params.memberId);
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(404).json({error: 'Conversation not found'});
+    return;
+  }
+  if (conv.type !== 'group') {
+    res.status(400).json({error: 'Cannot remove members from a direct chat'});
+    return;
+  }
+  if (targetId !== uid && !conv.adminIds.includes(uid)) {
+    res.status(403).json({error: 'Admin permissions required'});
+    return;
+  }
+  conv.memberIds = conv.memberIds.filter((id) => id !== targetId);
+  conv.adminIds = conv.adminIds.filter((id) => id !== targetId);
+  if (conv.adminIds.length === 0 && conv.memberIds.length > 0) {
+    conv.adminIds.push(conv.memberIds[0]);
+  }
+  conv.updatedAt = Date.now();
+  scheduleSave();
+  sendToUser(targetId, {type: 'conversation:removed', conversationId: conv.id});
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({ok: true});
+});
+
+app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const targetId = String(req.params.memberId);
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(404).json({error: 'Conversation not found'});
+    return;
+  }
+  if (conv.type !== 'group' || !conv.adminIds.includes(uid)) {
+    res.status(403).json({error: 'Admin permissions required'});
+    return;
+  }
+  if (!conv.memberIds.includes(targetId)) {
+    res.status(404).json({error: 'Member not found'});
+    return;
+  }
+  if (conv.adminIds.includes(targetId)) {
+    if (conv.adminIds.length > 1) {
+      conv.adminIds = conv.adminIds.filter((id) => id !== targetId);
+    }
+  } else {
+    conv.adminIds.push(targetId);
+  }
+  conv.updatedAt = Date.now();
+  scheduleSave();
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({conversation: buildConversationDto(conv, uid)});
+});
+
+// Messages
+app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+  const items = store.messages
+    .filter((m) => m.conversationId === conv.id && !m.deleted)
+    .slice(-limit);
+  res.json({messages: items});
+});
+
+app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const {text, attachmentId, replyToId} = req.body || {};
+  const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
+  let attachment: StoredAttachment | undefined;
+
+  if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
+    const meta = store.uploads[attachmentId];
+    if (meta.ownerId !== uid) {
+      res.status(403).json({error: 'Attachment not owned by caller'});
+      return;
+    }
+    const kind: StoredAttachment['kind'] = meta.mimeType.startsWith('image/')
+      ? 'image'
+      : meta.mimeType.startsWith('video/')
+      ? 'video'
+      : meta.mimeType.startsWith('audio/')
+      ? 'audio'
+      : 'file';
+    attachment = {
+      id: attachmentId,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: meta.size,
+      url: `/api/uploads/${attachmentId}`,
+      kind,
+    };
+  }
+
+  if (!cleanText && !attachment) {
+    res.status(400).json({error: 'Message cannot be empty'});
+    return;
+  }
+
+  const msg: StoredMessage = {
+    id: crypto.randomUUID(),
+    conversationId: conv.id,
+    senderId: uid,
+    text: cleanText,
+    attachment,
+    replyToId: typeof replyToId === 'string' ? replyToId : undefined,
+    readBy: [uid],
+    createdAt: Date.now(),
+  };
+  store.messages.push(msg);
+  conv.updatedAt = msg.createdAt;
+  scheduleSave();
+
+  broadcastToUsers(conv.memberIds, {type: 'message:created', message: msg});
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.status(201).json({message: msg});
+});
+
+app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  let changed = false;
+  for (const m of store.messages) {
+    if (m.conversationId === conv.id && !m.deleted && !m.readBy.includes(uid)) {
+      m.readBy.push(uid);
+      changed = true;
+    }
+  }
+  if (changed) {
+    scheduleSave();
+    broadcastToUsers(conv.memberIds, {type: 'conversation:read', conversationId: conv.id, userId: uid});
+    for (const mid of conv.memberIds) {
+      sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+    }
+  }
+  res.json({ok: true});
+});
+
+app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const msg = store.messages.find((m) => m.id === String(req.params.messageId) && m.conversationId === conv.id);
+  if (!msg) {
+    res.status(404).json({error: 'Message not found'});
+    return;
+  }
+  if (msg.senderId !== uid && !conv.adminIds.includes(uid)) {
+    res.status(403).json({error: 'Not allowed to delete this message'});
+    return;
+  }
+  msg.deleted = true;
+  scheduleSave();
+  broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({ok: true});
+});
+
+// Secure Uploads (<= 5MB)
+app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {name, mimeType, base64} = req.body || {};
+  if (typeof name !== 'string' || typeof mimeType !== 'string' || typeof base64 !== 'string') {
+    res.status(400).json({error: 'Invalid upload payload'});
+    return;
+  }
+  const allowed = ALLOWED_UPLOAD_TYPES[mimeType];
+  if (!allowed) {
+    res.status(400).json({error: 'Unsupported file type'});
+    return;
+  }
+  const buf = Buffer.from(base64, 'base64');
+  if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
+    res.status(413).json({error: 'File must be 5 MB or smaller'});
+    return;
+  }
+  const id = crypto.randomUUID();
+  const fileName = `${id}${allowed.ext}`;
+  const fullPath = path.resolve(UPLOADS_DIR, fileName);
+  if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+    res.status(400).json({error: 'Invalid path'});
+    return;
+  }
+  fs.writeFileSync(fullPath, buf);
+  const safeName = sanitizeFileName(name);
+  store.uploads[id] = {name: safeName, mimeType, size: buf.length, ownerId: uid, fileName};
+  scheduleSave();
+  res.status(201).json({
+    id,
+    name: safeName,
+    mimeType,
+    size: buf.length,
+    url: `/api/uploads/${id}`,
+  });
+});
+
+app.get('/api/uploads/:id', (req, res) => {
+  const id = String(req.params.id);
+  const meta = store.uploads[id];
+  if (!meta) {
+    res.status(404).json({error: 'File not found'});
+    return;
+  }
+  const fullPath = path.resolve(UPLOADS_DIR, meta.fileName);
+  if (!fullPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(fullPath)) {
+    res.status(404).json({error: 'File missing'});
+    return;
+  }
+  const allowed = ALLOWED_UPLOAD_TYPES[meta.mimeType];
+  res.setHeader('Content-Type', meta.mimeType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader(
+    'Content-Disposition',
+    `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
+  );
+  res.sendFile(fullPath);
+});
+
+// Calls History
+app.get('/api/calls', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const calls = store.calls
+    .filter((c) => c.callerId === uid || c.calleeId === uid)
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 60)
+    .map((c) => {
+      const peerId = c.callerId === uid ? c.calleeId : c.callerId;
+      const peer = store.users.find((u) => u.id === peerId);
+      return {
+        ...c,
+        direction: c.callerId === uid ? 'outgoing' : 'incoming',
+        peer: peer ? toPublicUser(peer) : null,
+      };
+    });
+  res.json({calls});
+});
+
+function broadcastPresence(userId: string) {
+  const user = store.users.find((u) => u.id === userId);
+  if (!user) return;
+  const related = new Set<string>();
+  for (const conv of store.conversations) {
+    if (conv.memberIds.includes(userId)) {
+      for (const m of conv.memberIds) {
+        if (m !== userId) related.add(m);
+      }
+    }
+  }
+  for (const cid of user.contactIds) related.add(cid);
+  broadcastToUsers(Array.from(related), {
+    type: 'presence:update',
+    userId,
+    online: isUserOnline(userId),
+    lastSeen: user.lastSeen,
+  });
+}
+
+// Create HTTP server & attach WebSocket server
+const server = http.createServer(app);
+const wss = new WebSocketServer({noServer: true});
+
+server.on('upgrade', (req, socket, head) => {
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    } else {
+      socket.destroy();
+    }
+  } catch {
+    socket.destroy();
+  }
+});
+
+wss.on('connection', (ws) => {
+  let authedUserId: string | null = null;
+  const authTimeout = setTimeout(() => {
+    if (!authedUserId) ws.close(4001, 'Auth timeout');
+  }, 10000);
+
+  ws.on('message', (raw) => {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(String(raw)) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (!authedUserId) {
+      if (data.type === 'auth' && typeof data.token === 'string') {
+        const uid = verifyToken(data.token);
+        if (!uid || !store.users.some((u) => u.id === uid)) {
+          ws.close(4002, 'Invalid token');
+          return;
+        }
+        authedUserId = uid;
+        clearTimeout(authTimeout);
+        let set = socketsByUser.get(uid);
+        if (!set) {
+          set = new Set();
+          socketsByUser.set(uid, set);
+        }
+        set.add(ws);
+        userBySocket.set(ws, uid);
+        ws.send(JSON.stringify({type: 'auth:ok', userId: uid}));
+        broadcastPresence(uid);
+      }
+      return;
+    }
+
+    const senderId = authedUserId;
+    const type = String(data.type || '');
+
+    // Typing indicators
+    if (type === 'typing:start' || type === 'typing:stop') {
+      const convId = String(data.conversationId || '');
+      const conv = store.conversations.find((c) => c.id === convId);
+      if (!conv || !conv.memberIds.includes(senderId)) return;
+      broadcastToUsers(conv.memberIds, {type, conversationId: convId, userId: senderId}, senderId);
+      return;
+    }
+
+    // Real WebRTC Voice & Video Call Signaling
+    if (type === 'call:invite') {
+      const toUserId = String(data.toUserId || '');
+      const conversationId = String(data.conversationId || '');
+      const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
+      const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
+      const conv = store.conversations.find((c) => c.id === conversationId);
+      if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) return;
+
+      const caller = store.users.find((u) => u.id === senderId);
+      if (!caller) return;
+
+      const callRecord: StoredCall = {
+        id: callId,
+        conversationId,
+        callerId: senderId,
+        calleeId: toUserId,
+        type: callType,
+        status: 'ringing',
+        startedAt: Date.now(),
+        durationSec: 0,
+      };
+      store.calls.push(callRecord);
+      scheduleSave();
+
+      if (isUserOnline(toUserId)) {
+        sendToUser(toUserId, {
+          type: 'call:incoming',
+          callId,
+          conversationId,
+          callType,
+          fromUser: toPublicUser(caller),
+        });
+        sendToUser(senderId, {type: 'call:ringing', callId, toUserId});
+      } else {
+        callRecord.status = 'missed';
+        callRecord.endedAt = Date.now();
+        scheduleSave();
+        sendToUser(senderId, {type: 'call:unavailable', callId, toUserId});
+      }
+      return;
+    }
+
+    if (
+      type === 'call:accept' ||
+      type === 'call:reject' ||
+      type === 'call:end' ||
+      type === 'call:offer' ||
+      type === 'call:answer' ||
+      type === 'call:ice' ||
+      type === 'call:toggle_media'
+    ) {
+      const callId = String(data.callId || '');
+      const call = store.calls.find((c) => c.id === callId);
+      if (!call || (call.callerId !== senderId && call.calleeId !== senderId)) return;
+      const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+
+      if (type === 'call:accept') {
+        call.status = 'active';
+        call.answeredAt = Date.now();
+        scheduleSave();
+      } else if (type === 'call:reject') {
+        call.status = 'rejected';
+        call.endedAt = Date.now();
+        scheduleSave();
+      } else if (type === 'call:end') {
+        call.endedAt = Date.now();
+        if (call.answeredAt) {
+          call.status = 'completed';
+          call.durationSec = Math.max(1, Math.round((call.endedAt - call.answeredAt) / 1000));
+        } else {
+          call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+        }
+        scheduleSave();
+      }
+
+      sendToUser(peerId, {...data, fromUserId: senderId, callId});
+    }
+  });
+
+  ws.on('close', () => {
+    clearTimeout(authTimeout);
+    const uid = userBySocket.get(ws);
+    if (!uid) return;
+    userBySocket.delete(ws);
+    const set = socketsByUser.get(uid);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) {
+        socketsByUser.delete(uid);
+        const user = store.users.find((u) => u.id === uid);
+        if (user) {
+          user.lastSeen = Date.now();
+          scheduleSave();
+        }
+        broadcastPresence(uid);
+      }
+    }
+  });
+});
+
+// Mount Vite dev middleware or serve built dist/
+async function start() {
+  if (!IS_PROD) {
+    const {createServer: createViteServer} = await import('vite');
+    const vite = await createViteServer({
+      server: {middlewareMode: true, hmr: false, ws: false},
+      appType: 'spa',
+    });
+    // Prevent Vite 8's /@vite/client from attempting a failing HMR WebSocket
+    // connection to port 24678 in environments where HMR is disabled.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace('await wsTransport.connect(handlers);', 'return;')
+          .replace('await wsTransport.disconnect();', 'return;')
+          .replace('wsTransport.send(data);', 'return;');
+        res.setHeader('Content-Type', 'application/javascript');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch {
+        next();
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get(/^(?!\/api\/|\/ws).*/, (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`CORBEN server listening on http://localhost:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
+export default app;
