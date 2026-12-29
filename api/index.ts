@@ -378,20 +378,18 @@ app.use(async (req, res, next) => {
   await syncFromSupabase();
 
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-    const originalEnd = res.end.bind(res);
-    let ended = false;
-    res.end = ((...args: Parameters<typeof res.end>) => {
-      if (ended) return res;
-      ended = true;
+    const originalJson = res.json.bind(res);
+    res.json = ((body?: unknown) => {
       flushSaveToSupabase().finally(() => {
-        originalEnd(...args);
+        originalJson(body);
       });
       return res;
-    }) as typeof res.end;
+    }) as typeof res.json;
   }
 
   next();
 });
+
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
