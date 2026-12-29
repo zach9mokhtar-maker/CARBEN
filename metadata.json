@@ -1,0 +1,6 @@
+{
+  "name": "CORBEN",
+  "description": "تطبيق مراسلة خاص وسريع وموثوق مع محادثات فورية ومجموعات ومكالمات صوت وفيديو ومشاركة خارجية.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

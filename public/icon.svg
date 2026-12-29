@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#222d55"/>
+      <stop offset="100%" stop-color="#121933"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="30%" stop-color="#e5e8f0"/>
+      <stop offset="60%" stop-color="#c3cad8"/>
+      <stop offset="100%" stop-color="#f2f4f8"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#dde1ea"/>
+      <stop offset="100%" stop-color="#aeb6c7"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="35%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#fffef6"/>
+      <stop offset="60%" stop-color="#f6ecc9"/>
+      <stop offset="100%" stop-color="#e1cfa0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="#172042" stroke="#313f6e" stroke-width="4" stroke-opacity="0.6"/>
+  <path d="M 328 164 C 282 118 202 122 158 174 C 114 226 122 308 176 348 C 228 386 300 378 344 334 L 398 380 L 382 292 L 324 300 C 304 328 266 342 230 330 C 186 314 166 268 182 224 C 198 180 244 162 288 182 C 304 190 318 202 326 218 L 368 190 C 358 178 344 172 328 164 Z" fill="url(#metal)"/>
+  <polygon points="334,328 398,382 372,300" fill="url(#tail)"/>
+  <circle cx="332" cy="184" r="30" fill="url(#orb)"/>
+</svg>

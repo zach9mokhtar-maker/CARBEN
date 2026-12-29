@@ -1,0 +1,515 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCheck,
+  Download,
+  FileText,
+  Info,
+  Paperclip,
+  Phone,
+  Reply,
+  Send,
+  Share2,
+  Smile,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import {api} from '../api';
+import {Avatar} from './Avatar';
+import type {TranslationKeys} from '../i18n';
+import type {CallType, Conversation, Message, PublicUser, SharePayload} from '../types';
+import {safeUrl} from '../utils/share';
+
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const QUICK_EMOJIS = ['😊', '👍', '❤️', '🔥', '🎉', '🙏', '😂', '👏', '✅', '💬'];
+
+interface ConversationViewProps {
+  conversation: Conversation;
+  messages: Message[];
+  currentUser: PublicUser;
+  typingUserIds: string[];
+  isRtl: boolean;
+  t: TranslationKeys;
+  onBack: () => void;
+  onCall: (callType: CallType) => void;
+  onOpenGroupInfo: () => void;
+  onShare: (payload: SharePayload) => void;
+  onTyping: (active: boolean) => void;
+  onMessageSent: (msg: Message) => void;
+  onDeleteMessage: (msgId: string) => void;
+}
+
+function formatTime(ts: number) {
+  return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const ConversationView: React.FC<ConversationViewProps> = ({
+  conversation,
+  messages,
+  currentUser,
+  typingUserIds,
+  isRtl,
+  t,
+  onBack,
+  onCall,
+  onOpenGroupInfo,
+  onShare,
+  onTyping,
+  onMessageSent,
+  onDeleteMessage,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({behavior: 'smooth'});
+  }, [messages.length, conversation.id]);
+
+  useEffect(() => {
+    setReplyTo(null);
+    setDraft('');
+    setError(null);
+  }, [conversation.id]);
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    onTyping(val.trim().length > 0);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => onTyping(false), 1800);
+  };
+
+  const handleSend = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    onTyping(false);
+    try {
+      const {message} = await api.sendMessage(conversation.id, {
+        text,
+        replyToId: replyTo?.id,
+      });
+      setDraft('');
+      setReplyTo(null);
+      onMessageSent(message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      setError(t.fileTooLarge);
+      return;
+    }
+    setUploading(true);
+    setError(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const comma = result.indexOf(',');
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await api.uploadFile(file.name, file.type || 'application/octet-stream', base64);
+      const {message} = await api.sendMessage(conversation.id, {
+        text: draft.trim() || undefined,
+        attachmentId: uploaded.id,
+        replyToId: replyTo?.id,
+      });
+      setDraft('');
+      setReplyTo(null);
+      onMessageSent(message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
+  const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
+
+  const statusLine = someoneTyping
+    ? t.typing
+    : conversation.type === 'group'
+      ? `${conversation.members.length} ${t.members}`
+      : conversation.peer?.online
+        ? t.online
+        : t.offline;
+
+  return (
+    <div className="flex flex-col h-full w-full bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white">
+      {/* Header */}
+      <header className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-5 min-h-[68px] pt-safe border-b border-black/8 dark:border-white/10 bg-white/85 dark:bg-[#1b2342]/95 backdrop-blur-md">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            onClick={onBack}
+            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+            aria-label={t.back}
+          >
+            {isRtl ? <ArrowRight className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}
+          </button>
+
+          <button
+            onClick={() => conversation.type === 'group' && onOpenGroupInfo()}
+            className="flex items-center gap-3 min-w-0 text-start"
+          >
+            <Avatar
+              name={conversation.name}
+              color={conversation.avatarColor}
+              size={44}
+              isGroup={conversation.type === 'group'}
+              online={conversation.peer?.online}
+            />
+            <div className="min-w-0">
+              <div className="font-bold text-[15px] truncate">{conversation.name}</div>
+              <div
+                className={`text-xs truncate ${
+                  someoneTyping
+                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                    : 'text-slate-500 dark:text-slate-300/80'
+                }`}
+              >
+                {statusLine}
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {conversation.type === 'direct' && conversation.peer && (
+            <>
+              <button
+                onClick={() => onCall('audio')}
+                className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+                title={t.voiceCall}
+                aria-label={t.voiceCall}
+              >
+                <Phone className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => onCall('video')}
+                className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+                title={t.videoCall}
+                aria-label={t.videoCall}
+              >
+                <Video className="w-5 h-5" />
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={() =>
+              onShare({
+                title: `CORBEN — ${conversation.name}`,
+                text: `${conversation.name} • CORBEN`,
+                url: `${window.location.origin}/?chat=${encodeURIComponent(conversation.id)}`,
+              })
+            }
+            className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+            title={t.shareExternal}
+            aria-label={t.shareExternal}
+          >
+            <Share2 className="w-5 h-5" />
+          </button>
+
+          {conversation.type === 'group' && (
+            <button
+              onClick={onOpenGroupInfo}
+              className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+              aria-label="Group info"
+            >
+              <Info className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Messages Feed */}
+      <div className="flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4 space-y-2.5">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center opacity-60 px-6">
+            <Avatar
+              name={conversation.name}
+              color={conversation.avatarColor}
+              size={64}
+              isGroup={conversation.type === 'group'}
+            />
+            <p className="mt-4 text-sm font-semibold">{conversation.name}</p>
+            <p className="mt-1 text-xs">{t.noChatsDesc}</p>
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const mine = msg.senderId === currentUser.id;
+            const sender = memberById.get(msg.senderId);
+            const quoted = msg.replyToId ? messages.find((m) => m.id === msg.replyToId) : null;
+            const readByOther = msg.readBy.some((id) => id !== currentUser.id);
+
+            return (
+              <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'} group`}>
+                <div
+                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
+                    mine
+                      ? 'bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] rounded-ee-md'
+                      : 'bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white rounded-es-md'
+                  }`}
+                >
+                  {!mine && conversation.type === 'group' && (
+                    <div className="text-[11px] font-bold mb-1" style={{color: sender?.avatarColor || '#a79df0'}}>
+                      {sender?.displayName || 'Member'}
+                    </div>
+                  )}
+
+                  {quoted && (
+                    <div
+                      className={`mb-2 rounded-lg px-2.5 py-1.5 text-[11px] truncate ${
+                        mine ? 'bg-white/12 dark:bg-black/10' : 'bg-black/5 dark:bg-white/10'
+                      }`}
+                    >
+                      <span className="font-semibold opacity-75">
+                        {memberById.get(quoted.senderId)?.displayName || ''}:{' '}
+                      </span>
+                      <span className="opacity-85">{quoted.text || quoted.attachment?.name || ''}</span>
+                    </div>
+                  )}
+
+                  {msg.attachment && (
+                    <div className="mb-1.5">
+                      {msg.attachment.kind === 'image' ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxUrl(safeUrl(msg.attachment!.url))}
+                          className="block overflow-hidden rounded-xl max-w-full"
+                        >
+                          <img
+                            src={safeUrl(msg.attachment.url)}
+                            alt={msg.attachment.name}
+                            referrerPolicy="no-referrer"
+                            className="max-h-64 w-auto rounded-xl object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <a
+                          href={safeUrl(msg.attachment.url)}
+                          download={msg.attachment.name}
+                          className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition ${
+                            mine ? 'bg-white/10 hover:bg-white/18 dark:bg-black/8' : 'bg-black/5 hover:bg-black/10 dark:bg-white/10'
+                          }`}
+                        >
+                          <FileText className="w-7 h-7 shrink-0 opacity-80" />
+                          <div className="min-w-0 flex-1 text-start">
+                            <div className="text-xs font-semibold truncate">{msg.attachment.name}</div>
+                            <div className="text-[11px] opacity-65 tabular-nums">{formatBytes(msg.attachment.size)}</div>
+                          </div>
+                          <Download className="w-4 h-4 shrink-0 opacity-75" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.text && <p className="text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>}
+
+                  <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums`}>
+                    <span>{formatTime(msg.createdAt)}</span>
+                    {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                  </div>
+                </div>
+
+                {/* Message quick actions: Reply, Share externally, Delete */}
+                <div className="flex items-center gap-1 mt-1 px-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                  <button
+                    onClick={() => setReplyTo(msg)}
+                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    title={t.reply}
+                    aria-label={t.reply}
+                  >
+                    <Reply className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() =>
+                      onShare({
+                        title: `CORBEN — ${sender?.displayName || conversation.name}`,
+                        text: msg.text || msg.attachment?.name || '',
+                        file: msg.attachment
+                          ? {
+                              url: safeUrl(msg.attachment.url),
+                              name: msg.attachment.name,
+                              mimeType: msg.attachment.mimeType,
+                            }
+                          : undefined,
+                      })
+                    }
+                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    title={t.shareExternal}
+                    aria-label={t.shareExternal}
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </button>
+                  {mine && (
+                    <button
+                      onClick={() => onDeleteMessage(msg.id)}
+                      className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-500 transition"
+                      title={t.delete}
+                      aria-label={t.delete}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Reply Bar / Error */}
+      {(replyTo || error) && (
+        <div className="shrink-0 px-4 py-2 bg-white/90 dark:bg-[#1a2240] border-t border-black/5 dark:border-white/10 flex items-center justify-between gap-2 text-xs">
+          {error ? (
+            <span className="text-rose-600 dark:text-rose-400 font-medium">{error}</span>
+          ) : (
+            <div className="min-w-0 truncate">
+              <span className="font-semibold opacity-70">{t.reply}: </span>
+              <span>{replyTo?.text || replyTo?.attachment?.name}</span>
+            </div>
+          )}
+          <button
+            onClick={() => {
+              setReplyTo(null);
+              setError(null);
+            }}
+            className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Composer */}
+      <form
+        onSubmit={handleSend}
+        className="shrink-0 relative px-3 sm:px-5 py-2.5 pb-safe bg-white/90 dark:bg-[#1b2342]/95 border-t border-black/8 dark:border-white/10 flex items-end gap-2"
+      >
+        {showEmoji && (
+          <div className="absolute bottom-full mb-2 start-3 flex items-center gap-1 p-2 rounded-2xl bg-white dark:bg-[#232d52] shadow-xl border border-black/8 dark:border-white/10">
+            {QUICK_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => {
+                  handleDraftChange(draft + emoji);
+                  setShowEmoji(false);
+                }}
+                className="w-9 h-9 text-lg rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          onChange={handleFilePick}
+          accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,.doc,.docx,.xls,.xlsx,.zip,audio/*,video/*"
+        />
+
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading}
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          aria-label="Attach file"
+        >
+          <Paperclip className={`w-5 h-5 ${uploading ? 'animate-pulse text-[#eb8a34]' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowEmoji((v) => !v)}
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          aria-label="Emoji"
+        >
+          <Smile className="w-5 h-5" />
+        </button>
+
+        <textarea
+          value={draft}
+          onChange={(e) => handleDraftChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          rows={1}
+          placeholder={t.messagePlaceholder}
+          className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
+        />
+
+        <button
+          type="submit"
+          disabled={!draft.trim() || sending}
+          className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
+          aria-label="Send"
+        >
+          <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />
+        </button>
+      </form>
+
+      {/* Image Lightbox */}
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <button
+            onClick={() => setLightboxUrl(null)}
+            className="absolute top-5 end-5 w-11 h-11 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Preview"
+            referrerPolicy="no-referrer"
+            className="max-w-full max-h-[88vh] rounded-2xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,1061 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Menu, MessageSquare, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
+import {api, setAuthToken} from './api';
+import {getLanguageOption, getStrings} from './i18n';
+import type {
+  ActiveCallState,
+  CallType,
+  ChatFilter,
+  Conversation,
+  Message,
+  PublicUser,
+  SharePayload,
+  ThemeMode,
+} from './types';
+import {tryNativeShare} from './utils/share';
+import {Avatar} from './components/Avatar';
+import {CorbenLogo} from './components/CorbenLogo';
+import {OnboardingScreen} from './components/OnboardingScreen';
+import {AuthScreen} from './components/AuthScreen';
+import {SideDrawer} from './components/SideDrawer';
+import {ConversationView} from './components/ConversationView';
+import {CallsModal} from './components/CallsModal';
+import {LanguageModal} from './components/LanguageModal';
+import {ShareModal} from './components/ShareModal';
+import {OfflineIndicator} from './components/PWAInstallButton';
+import {
+  CallHistoryModal,
+  ContactsModal,
+  GroupInfoModal,
+  NewGroupModal,
+  PeopleModal,
+  SettingsModal,
+  ShareTargetModal,
+} from './components/AppModals';
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [{urls: 'stun:stun.l.google.com:19302'}, {urls: 'stun:stun1.l.google.com:19302'}],
+};
+
+function playChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.48);
+  } catch {
+    // ignore audio block
+  }
+}
+
+export default function App() {
+  const [lang, setLang] = useState<string>(() => localStorage.getItem('corben_lang') || 'ar');
+  const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('corben_theme') as ThemeMode) || 'light');
+  const [view, setView] = useState<'onboarding' | 'auth' | 'app'>('onboarding');
+
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
+  const [filter, setFilter] = useState<ChatFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // UI Overlays
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [fabOpen, setFabOpen] = useState(false);
+  const [showLanguage, setShowLanguage] = useState(false);
+  const [showPeople, setShowPeople] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showGroupInfo, setShowGroupInfo] = useState(false);
+  const [showContacts, setShowContacts] = useState(false);
+  const [showCallsHistory, setShowCallsHistory] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
+  const [incomingShare, setIncomingShare] = useState<SharePayload | null>(null);
+
+  // Real WebRTC Call State
+  const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [videoEnabled, setVideoEnabled] = useState(true);
+  const [screenSharing, setScreenSharing] = useState(false);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<ActiveCallState | null>(null);
+  const activeConvIdRef = useRef<string | null>(null);
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const tokenRef = useRef<string | null>(null);
+
+  activeCallRef.current = activeCall;
+  activeConvIdRef.current = activeConvId;
+
+  const t = useMemo(() => getStrings(lang), [lang]);
+  const langOption = useMemo(() => getLanguageOption(lang), [lang]);
+  const isRtl = langOption.dir === 'rtl';
+
+  // Sync HTML lang, dir, and Tailwind v4 dark class
+  useEffect(() => {
+    document.documentElement.lang = langOption.code;
+    document.documentElement.dir = langOption.dir;
+    localStorage.setItem('corben_lang', lang);
+  }, [lang, langOption]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('corben_theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#141b35' : '#edf0f6');
+  }, [theme]);
+
+  // Capture Android/PWA Web Share Target params (?title=&text=&url=) and shortcuts
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === '/share' || params.has('text') || params.has('url')) {
+      const title = params.get('title') || '';
+      const text = params.get('text') || '';
+      const url = params.get('url') || '';
+      if (title || text || url) {
+        setIncomingShare({title, text, url});
+      }
+      window.history.replaceState({}, '', '/');
+    } else if (params.get('action') === 'new-chat') {
+      setShowPeople(true);
+      window.history.replaceState({}, '', '/');
+    } else if (params.get('action') === 'calls') {
+      setShowCallsHistory(true);
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const sendWs = useCallback((payload: unknown) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const cleanupCallMedia = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.onicecandidate = null;
+      pcRef.current.ontrack = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      localStreamRef.current = null;
+    }
+    pendingCandidatesRef.current = [];
+    setLocalStream(null);
+    setRemoteStream(null);
+    setAudioEnabled(true);
+    setVideoEnabled(true);
+    setScreenSharing(false);
+  }, []);
+
+  const acquireLocalMedia = useCallback(async (callType: CallType, facing: 'user' | 'environment' = 'user') => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === 'video' ? {facingMode: facing} : false,
+      });
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      setAudioEnabled(true);
+      setVideoEnabled(callType === 'video');
+      return stream;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const createPeerConnection = useCallback(
+    (callId: string) => {
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pcRef.current = pc;
+
+      if (localStreamRef.current) {
+        for (const track of localStreamRef.current.getTracks()) {
+          pc.addTrack(track, localStreamRef.current);
+        }
+      }
+
+      const remote = new MediaStream();
+      setRemoteStream(remote);
+      pc.ontrack = (ev) => {
+        for (const track of ev.streams[0]?.getTracks() || [ev.track]) {
+          if (!remote.getTracks().some((x) => x.id === track.id)) {
+            remote.addTrack(track);
+          }
+        }
+        setRemoteStream(new MediaStream(remote.getTracks()));
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          sendWs({type: 'call:ice', callId, candidate: ev.candidate});
+        }
+      };
+
+      return pc;
+    },
+    [sendWs],
+  );
+
+  // Connect WebSocket when authenticated
+  useEffect(() => {
+    if (!currentUser || !tokenRef.current) return;
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (disposed || !tokenRef.current) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({type: 'auth', token: tokenRef.current}));
+      };
+
+      ws.onmessage = async (event) => {
+        let data: Record<string, unknown>;
+        try {
+          data = JSON.parse(String(event.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const type = String(data.type || '');
+
+        if (type === 'conversation:updated' && data.conversation) {
+          const conv = data.conversation as Conversation;
+          setConversations((prev) => {
+            const exists = prev.some((c) => c.id === conv.id);
+            const next = exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+            return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+          });
+        } else if (type === 'conversation:removed') {
+          const convId = String(data.conversationId || '');
+          setConversations((prev) => prev.filter((c) => c.id !== convId));
+          if (activeConvIdRef.current === convId) setActiveConvId(null);
+        } else if (type === 'message:created' && data.message) {
+          const msg = data.message as Message;
+          setMessagesByConv((prev) => {
+            const list = prev[msg.conversationId] || [];
+            if (list.some((m) => m.id === msg.id)) return prev;
+            return {...prev, [msg.conversationId]: [...list, msg]};
+          });
+          if (activeConvIdRef.current === msg.conversationId && msg.senderId !== currentUser.id) {
+            void api.markRead(msg.conversationId);
+          }
+        } else if (type === 'message:deleted') {
+          const convId = String(data.conversationId || '');
+          const msgId = String(data.messageId || '');
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [convId]: (prev[convId] || []).filter((m) => m.id !== msgId),
+          }));
+        } else if (type === 'conversation:read') {
+          const convId = String(data.conversationId || '');
+          const readerId = String(data.userId || '');
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [convId]: (prev[convId] || []).map((m) =>
+              m.readBy.includes(readerId) ? m : {...m, readBy: [...m.readBy, readerId]},
+            ),
+          }));
+        } else if (type === 'presence:update') {
+          const uid = String(data.userId || '');
+          const online = Boolean(data.online);
+          const lastSeen = Number(data.lastSeen || Date.now());
+          setConversations((prev) =>
+            prev.map((c) => ({
+              ...c,
+              peer: c.peer && c.peer.id === uid ? {...c.peer, online, lastSeen} : c.peer,
+              members: c.members.map((m) => (m.id === uid ? {...m, online, lastSeen} : m)),
+            })),
+          );
+        } else if (type === 'typing:start' || type === 'typing:stop') {
+          const convId = String(data.conversationId || '');
+          const uid = String(data.userId || '');
+          setTypingByConv((prev) => {
+            const curr = new Set(prev[convId] || []);
+            if (type === 'typing:start') curr.add(uid);
+            else curr.delete(uid);
+            return {...prev, [convId]: Array.from(curr)};
+          });
+        } else if (type === 'call:incoming') {
+          const fromUser = data.fromUser as PublicUser;
+          const callId = String(data.callId || '');
+          const conversationId = String(data.conversationId || '');
+          const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
+          playChime();
+          setActiveCall({
+            callId,
+            conversationId,
+            callType,
+            peer: fromUser,
+            direction: 'incoming',
+            phase: 'ringing',
+          });
+        } else if (type === 'call:unavailable') {
+          setActiveCall((prev) =>
+            prev ? {...prev, phase: 'ended', endReason: t.userOfflineForCall} : null,
+          );
+          setTimeout(() => {
+            cleanupCallMedia();
+            setActiveCall(null);
+          }, 1800);
+        } else if (type === 'call:accept') {
+          const call = activeCallRef.current;
+          if (!call || call.callId !== String(data.callId || '')) return;
+          setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
+          const pc = createPeerConnection(call.callId);
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sendWs({type: 'call:offer', callId: call.callId, sdp: offer});
+        } else if (type === 'call:offer') {
+          const call = activeCallRef.current;
+          if (!call || call.callId !== String(data.callId || '')) return;
+          const pc = pcRef.current || createPeerConnection(call.callId);
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+          for (const cand of pendingCandidatesRef.current) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          }
+          pendingCandidatesRef.current = [];
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendWs({type: 'call:answer', callId: call.callId, sdp: answer});
+          setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+        } else if (type === 'call:answer') {
+          const call = activeCallRef.current;
+          if (!call || !pcRef.current || call.callId !== String(data.callId || '')) return;
+          await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+          for (const cand of pendingCandidatesRef.current) {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          }
+          pendingCandidatesRef.current = [];
+          setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+        } else if (type === 'call:ice' && data.candidate) {
+          const cand = data.candidate as RTCIceCandidateInit;
+          if (pcRef.current && pcRef.current.remoteDescription) {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          } else {
+            pendingCandidatesRef.current.push(cand);
+          }
+        } else if (type === 'call:reject' || type === 'call:end') {
+          cleanupCallMedia();
+          setActiveCall((prev) => (prev ? {...prev, phase: 'ended', endReason: t.callEnded} : null));
+          setTimeout(() => setActiveCall(null), 900);
+        }
+      };
+
+      ws.onclose = () => {
+        if (!disposed) {
+          reconnectTimer = setTimeout(connect, 2000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) wsRef.current.close();
+      wsRef.current = null;
+    };
+  }, [currentUser, cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall]);
+
+  // Load conversations after auth
+  const loadConversations = useCallback(async () => {
+    try {
+      const {conversations: list} = await api.getConversations();
+      setConversations(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleAuthenticated = useCallback(
+    async (token: string, user: PublicUser) => {
+      tokenRef.current = token;
+      setAuthToken(token);
+      setCurrentUser(user);
+      setView('app');
+      await loadConversations();
+    },
+    [loadConversations],
+  );
+
+  const handleSignOut = useCallback(() => {
+    cleanupCallMedia();
+    setActiveCall(null);
+    tokenRef.current = null;
+    setAuthToken(null);
+    setCurrentUser(null);
+    setConversations([]);
+    setMessagesByConv({});
+    setActiveConvId(null);
+    setView('auth');
+  }, [cleanupCallMedia]);
+
+  // Select conversation & fetch messages
+  const openConversation = useCallback(async (conv: Conversation) => {
+    setActiveConvId(conv.id);
+    setFabOpen(false);
+    try {
+      const {messages} = await api.getMessages(conv.id);
+      setMessagesByConv((prev) => ({...prev, [conv.id]: messages}));
+      if (conv.unreadCount > 0) {
+        await api.markRead(conv.id);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const startDirectWithUser = useCallback(
+    async (user: PublicUser) => {
+      const {conversation} = await api.openDirect(user.id);
+      setConversations((prev) =>
+        prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
+      );
+      await openConversation(conversation);
+    },
+    [openConversation],
+  );
+
+  // External share handler (Web Share API with fallback modal)
+  const handleShare = useCallback(async (payload: SharePayload) => {
+    const status = await tryNativeShare(payload);
+    if (status === 'fallback') {
+      setSharePayload(payload);
+    }
+  }, []);
+
+  const handleShareApp = useCallback(() => {
+    void handleShare({
+      title: 'CORBEN',
+      text: `${t.tagline} — CORBEN`,
+      url: window.location.origin,
+    });
+  }, [handleShare, t.tagline]);
+
+  // Real WebRTC Call Actions
+  const startCall = useCallback(
+    async (convId: string, peer: PublicUser, callType: CallType) => {
+      const callId = crypto.randomUUID();
+      setActiveCall({
+        callId,
+        conversationId: convId,
+        callType,
+        peer,
+        direction: 'outgoing',
+        phase: 'ringing',
+      });
+      const stream = await acquireLocalMedia(callType, 'user');
+      if (!stream) {
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                error:
+                  lang === 'ar'
+                    ? 'تعذر الوصول إلى الميكروفون أو الكاميرا — تأكد من منح الإذن.'
+                    : 'Could not access microphone/camera — check browser permissions.',
+              }
+            : null,
+        );
+      }
+      sendWs({
+        type: 'call:invite',
+        callId,
+        conversationId: convId,
+        toUserId: peer.id,
+        callType,
+      });
+    },
+    [acquireLocalMedia, lang, sendWs],
+  );
+
+  const startCallWithUser = useCallback(
+    async (peer: PublicUser, callType: CallType) => {
+      const {conversation} = await api.openDirect(peer.id);
+      setConversations((prev) =>
+        prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
+      );
+      await startCall(conversation.id, peer, callType);
+    },
+    [startCall],
+  );
+
+  const acceptCall = useCallback(async () => {
+    const call = activeCallRef.current;
+    if (!call) return;
+    setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
+    await acquireLocalMedia(call.callType, facingMode);
+    sendWs({type: 'call:accept', callId: call.callId});
+  }, [acquireLocalMedia, facingMode, sendWs]);
+
+  const rejectCall = useCallback(() => {
+    const call = activeCallRef.current;
+    if (call) sendWs({type: 'call:reject', callId: call.callId});
+    cleanupCallMedia();
+    setActiveCall(null);
+  }, [cleanupCallMedia, sendWs]);
+
+  const endCall = useCallback(() => {
+    const call = activeCallRef.current;
+    if (call) sendWs({type: 'call:end', callId: call.callId});
+    cleanupCallMedia();
+    setActiveCall(null);
+  }, [cleanupCallMedia, sendWs]);
+
+  const toggleAudio = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !audioEnabled;
+    stream.getAudioTracks().forEach((tr) => {
+      tr.enabled = next;
+    });
+    setAudioEnabled(next);
+  }, [audioEnabled]);
+
+  const toggleVideo = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !videoEnabled;
+    stream.getVideoTracks().forEach((tr) => {
+      tr.enabled = next;
+    });
+    setVideoEnabled(next);
+  }, [videoEnabled]);
+
+  const switchCamera = useCallback(async () => {
+    const nextMode = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextMode);
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: nextMode}, audio: false});
+      const newTrack = newStream.getVideoTracks()[0];
+      if (!newTrack) return;
+      const oldTrack = localStreamRef.current?.getVideoTracks()[0];
+      if (oldTrack && localStreamRef.current) {
+        localStreamRef.current.removeTrack(oldTrack);
+        oldTrack.stop();
+        localStreamRef.current.addTrack(newTrack);
+      }
+      const sender = pcRef.current?.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) await sender.replaceTrack(newTrack);
+      if (localStreamRef.current) setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+    } catch {
+      // ignore if single camera
+    }
+  }, [facingMode]);
+
+  const toggleScreenShare = useCallback(async () => {
+    if (!pcRef.current || !localStreamRef.current) return;
+    if (screenSharing) {
+      const camStream = await navigator.mediaDevices.getUserMedia({video: {facingMode}, audio: false}).catch(() => null);
+      const camTrack = camStream?.getVideoTracks()[0];
+      const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+      if (camTrack && sender) {
+        await sender.replaceTrack(camTrack);
+        const old = localStreamRef.current.getVideoTracks()[0];
+        if (old) {
+          localStreamRef.current.removeTrack(old);
+          old.stop();
+        }
+        localStreamRef.current.addTrack(camTrack);
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      }
+      setScreenSharing(false);
+    } else {
+      try {
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+        const screenTrack = displayStream.getVideoTracks()[0];
+        if (!screenTrack) return;
+        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(screenTrack);
+        const old = localStreamRef.current.getVideoTracks()[0];
+        if (old) {
+          localStreamRef.current.removeTrack(old);
+          old.stop();
+        }
+        localStreamRef.current.addTrack(screenTrack);
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+        setScreenSharing(true);
+        screenTrack.onended = () => {
+          void toggleScreenShare();
+        };
+      } catch {
+        // user cancelled screen share
+      }
+    }
+  }, [facingMode, screenSharing]);
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return conversations.filter((c) => {
+      if (filter === 'unread' && c.unreadCount === 0) return false;
+      if (filter === 'direct' && c.type !== 'direct') return false;
+      if (filter === 'group' && c.type !== 'group') return false;
+      if (q && !c.name.toLowerCase().includes(q) && !(c.lastMessage?.text || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [conversations, filter, searchQuery]);
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === activeConvId) || null,
+    [conversations, activeConvId],
+  );
+
+  // Render Onboarding
+  if (view === 'onboarding') {
+    return (
+      <>
+        <OnboardingScreen
+          lang={lang}
+          theme={theme}
+          t={t}
+          onStart={() => setView('auth')}
+          onOpenLanguage={() => setShowLanguage(true)}
+        />
+        <LanguageModal
+          open={showLanguage}
+          currentLang={lang}
+          onSelect={setLang}
+          onClose={() => setShowLanguage(false)}
+          t={t}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  // Render Authentication
+  if (view === 'auth' || !currentUser) {
+    return (
+      <>
+        <AuthScreen
+          lang={lang}
+          theme={theme}
+          t={t}
+          onToggleTheme={toggleTheme}
+          onOpenLanguage={() => setShowLanguage(true)}
+          onBack={() => setView('onboarding')}
+          onAuthenticated={handleAuthenticated}
+        />
+        <LanguageModal
+          open={showLanguage}
+          currentLang={lang}
+          onSelect={setLang}
+          onClose={() => setShowLanguage(false)}
+          t={t}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const filterTabs: {key: ChatFilter; label: string}[] = [
+    {key: 'all', label: t.filterAll},
+    {key: 'unread', label: t.filterUnread},
+    {key: 'direct', label: t.filterDirect},
+    {key: 'group', label: t.filterGroups},
+  ];
+
+  const isDark = theme === 'dark';
+
+  return (
+    <div
+      className={`h-screen w-full flex overflow-hidden ${
+        isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
+      }`}
+    >
+      {/* Left/Start Sidebar — Chats List (exact CORBEN screenshot 9 & 10 styling!) */}
+      <section
+        className={`relative flex flex-col h-full w-full lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
+          activeConv ? 'hidden lg:flex' : 'flex'
+        } ${isDark ? 'corben-dark-canvas' : 'corben-light-canvas'}`}
+      >
+        {/* Atmospheric Metallic Header */}
+        <div className={isDark ? 'corben-navy-header' : 'corben-light-header'}>
+          <header className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                onClick={() => setDrawerOpen(true)}
+                className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+                aria-label="Menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <CorbenLogo size={36} className="shrink-0" />
+              <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
+                CORBEN
+              </span>
+            </div>
+
+            <button
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                setSearchQuery('');
+              }}
+              className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+              aria-label="Search"
+            >
+              {searchOpen ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
+            </button>
+          </header>
+
+          {searchOpen && (
+            <div className="px-4 pb-3">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.searchPlaceholder}
+                className="w-full min-h-[42px] px-4 rounded-full bg-white/90 dark:bg-[#141b35]/90 text-[#141d3c] dark:text-white text-sm outline-none border border-white/20"
+                autoFocus
+              />
+            </div>
+          )}
+
+          {/* Segmented Filter Pills matching screenshot 9 & 10 */}
+          <div className="px-4 pb-3.5">
+            <div
+              className={`p-1 rounded-full grid grid-cols-4 gap-1 ${
+                isDark ? 'corben-filter-track' : 'corben-filter-track-light'
+              }`}
+            >
+              {filterTabs.map((tab) => {
+                const active = filter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    onClick={() => setFilter(tab.key)}
+                    className={`min-h-[38px] rounded-full text-xs sm:text-[13px] font-bold whitespace-nowrap px-2 transition ${
+                      active
+                        ? 'corben-metal-btn'
+                        : isDark
+                          ? 'text-slate-100/85 hover:text-white'
+                          : 'text-[#141d3c]/75 hover:text-[#141d3c]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Chats List or Exact Screenshot Empty State */}
+        <div className="flex-1 overflow-y-auto corben-scroll px-3 py-3">
+          {filteredConversations.length === 0 ? (
+            <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
+              <div className="corben-metal-icon w-16 h-16 rounded-[20px] flex items-center justify-center mb-5">
+                <MessageSquare className="w-7 h-7" strokeWidth={2} />
+              </div>
+              <h2 className="text-lg font-bold mb-2">{t.noChatsTitle}</h2>
+              <p className="text-xs sm:text-sm opacity-65 max-w-[260px] leading-relaxed mb-6">
+                {t.noChatsDesc}
+              </p>
+              <button
+                onClick={() => setShowPeople(true)}
+                className="corben-metal-btn min-h-[48px] px-7 rounded-2xl text-sm font-bold inline-flex items-center gap-2.5"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{t.findPeople}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5 pb-24">
+              {filteredConversations.map((conv) => {
+                const selected = conv.id === activeConvId;
+                const lastPreview = conv.lastMessage
+                  ? conv.lastMessage.text || conv.lastMessage.attachmentName || '📎'
+                  : conv.type === 'group'
+                    ? `${conv.members.length} ${t.members}`
+                    : '';
+                return (
+                  <button
+                    key={conv.id}
+                    onClick={() => void openConversation(conv)}
+                    className={`w-full flex items-center gap-3 p-3 rounded-2xl transition text-start ${
+                      selected
+                        ? isDark
+                          ? 'bg-white/14'
+                          : 'bg-white shadow-sm'
+                        : isDark
+                          ? 'hover:bg-white/7'
+                          : 'hover:bg-white/65'
+                    }`}
+                  >
+                    <Avatar
+                      name={conv.name}
+                      color={conv.avatarColor}
+                      size={50}
+                      isGroup={conv.type === 'group'}
+                      online={conv.peer?.online}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[15px] truncate">{conv.name}</span>
+                        {conv.lastMessage && (
+                          <span className="text-[11px] opacity-60 shrink-0 tabular-nums">
+                            {new Date(conv.lastMessage.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <span className="text-xs opacity-65 truncate">{lastPreview}</span>
+                        {conv.unreadCount > 0 && (
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#7261e6] text-white text-[11px] font-bold flex items-center justify-center tabular-nums">
+                            {conv.unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
+        <div className="absolute bottom-5 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
+          {fabOpen && (
+            <div className="p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
+              <button
+                onClick={() => {
+                  setFabOpen(false);
+                  setShowNewGroup(true);
+                }}
+                className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
+              >
+                <span>{t.newGroup}</span>
+                <Users className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => {
+                  setFabOpen(false);
+                  setShowPeople(true);
+                }}
+                className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
+              >
+                <span>{t.newChat}</span>
+                <UserPlus className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          <button
+            onClick={() => setFabOpen((v) => !v)}
+            className="corben-metal-icon w-14 h-14 rounded-[18px] flex items-center justify-center shadow-2xl"
+            aria-label={fabOpen ? t.close : t.newChat}
+          >
+            {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
+          </button>
+        </div>
+      </section>
+
+      {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
+      <main className={`flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+        {activeConv ? (
+          <ConversationView
+            conversation={activeConv}
+            messages={messagesByConv[activeConv.id] || []}
+            currentUser={currentUser}
+            typingUserIds={typingByConv[activeConv.id] || []}
+            isRtl={isRtl}
+            t={t}
+            onBack={() => setActiveConvId(null)}
+            onCall={(callType) => {
+              if (activeConv.peer) {
+                void startCall(activeConv.id, activeConv.peer, callType);
+              }
+            }}
+            onOpenGroupInfo={() => setShowGroupInfo(true)}
+            onShare={(payload) => void handleShare(payload)}
+            onTyping={(active) =>
+              sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: activeConv.id})
+            }
+            onMessageSent={(msg) => {
+              setMessagesByConv((prev) => {
+                const list = prev[msg.conversationId] || [];
+                if (list.some((m) => m.id === msg.id)) return prev;
+                return {...prev, [msg.conversationId]: [...list, msg]};
+              });
+            }}
+            onDeleteMessage={(msgId) => {
+              void api.deleteMessage(activeConv.id, msgId);
+            }}
+          />
+        ) : (
+          <div
+            className={`w-full h-full flex flex-col items-center justify-center text-center px-8 ${
+              isDark ? 'corben-dark-canvas' : 'corben-light-canvas'
+            }`}
+          >
+            <CorbenLogo size={96} className="mb-6 opacity-90" />
+            <h2 className="font-brand text-3xl font-extrabold tracking-tight mb-2">CORBEN</h2>
+            <p className="text-sm opacity-65 max-w-sm leading-relaxed">{t.tagline}</p>
+          </div>
+        )}
+      </main>
+
+      {/* Navigation Drawer & Modals */}
+      <SideDrawer
+        open={drawerOpen}
+        user={currentUser}
+        lang={lang}
+        theme={theme}
+        t={t}
+        onClose={() => setDrawerOpen(false)}
+        onToggleTheme={toggleTheme}
+        onNewGroup={() => setShowNewGroup(true)}
+        onOpenContacts={() => setShowContacts(true)}
+        onOpenCalls={() => setShowCallsHistory(true)}
+        onOpenLanguage={() => setShowLanguage(true)}
+        onOpenSettings={() => setShowSettings(true)}
+        onShareApp={handleShareApp}
+        onSignOut={handleSignOut}
+      />
+
+      <LanguageModal
+        open={showLanguage}
+        currentLang={lang}
+        onSelect={setLang}
+        onClose={() => setShowLanguage(false)}
+        t={t}
+      />
+
+      <PeopleModal
+        open={showPeople}
+        t={t}
+        onClose={() => setShowPeople(false)}
+        onStartChat={(u) => void startDirectWithUser(u)}
+        onStartCall={(u, type) => void startCallWithUser(u, type)}
+        onToggleContact={async (u) => {
+          if (u.isContact) await api.removeContact(u.id);
+          else await api.addContact(u.id);
+        }}
+      />
+
+      <NewGroupModal
+        open={showNewGroup}
+        t={t}
+        onClose={() => setShowNewGroup(false)}
+        onCreated={(conv) => {
+          setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+          void openConversation(conv);
+        }}
+      />
+
+      <GroupInfoModal
+        conversation={showGroupInfo ? activeConv : null}
+        currentUserId={currentUser.id}
+        t={t}
+        onClose={() => setShowGroupInfo(false)}
+        onUpdated={(conv) =>
+          setConversations((prev) => prev.map((c) => (c.id === conv.id ? conv : c)))
+        }
+        onLeft={(convId) => {
+          setConversations((prev) => prev.filter((c) => c.id !== convId));
+          if (activeConvId === convId) setActiveConvId(null);
+        }}
+      />
+
+      <ContactsModal
+        open={showContacts}
+        t={t}
+        onClose={() => setShowContacts(false)}
+        onStartChat={(u) => void startDirectWithUser(u)}
+        onStartCall={(u, type) => void startCallWithUser(u, type)}
+        onOpenPeople={() => setShowPeople(true)}
+      />
+
+      <CallHistoryModal
+        open={showCallsHistory}
+        t={t}
+        onClose={() => setShowCallsHistory(false)}
+        onCall={(peer, type) => void startCallWithUser(peer, type)}
+      />
+
+      <SettingsModal
+        open={showSettings}
+        user={currentUser}
+        theme={theme}
+        t={t}
+        onClose={() => setShowSettings(false)}
+        onToggleTheme={toggleTheme}
+        onUserUpdated={setCurrentUser}
+        onShareApp={handleShareApp}
+      />
+
+      <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} t={t} />
+
+      <ShareTargetModal
+        shared={incomingShare}
+        conversations={conversations}
+        t={t}
+        onClose={() => setIncomingShare(null)}
+        onSendToConversation={async (convId, text) => {
+          await api.sendMessage(convId, {text});
+          const conv = conversations.find((c) => c.id === convId);
+          if (conv) await openConversation(conv);
+        }}
+      />
+
+      <CallsModal
+        activeCall={activeCall}
+        localStream={localStream}
+        remoteStream={remoteStream}
+        audioEnabled={audioEnabled}
+        videoEnabled={videoEnabled}
+        screenSharing={screenSharing}
+        t={t}
+        onAccept={() => void acceptCall()}
+        onReject={rejectCall}
+        onEnd={endCall}
+        onToggleAudio={toggleAudio}
+        onToggleVideo={toggleVideo}
+        onToggleScreenShare={() => void toggleScreenShare()}
+        onSwitchCamera={() => void switchCamera()}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}
