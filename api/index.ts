@@ -222,12 +222,7 @@ async function flushSaveToSupabase(): Promise<void> {
   }
 }
 
-        if (res.ok) return;
-    } catch (err) {
-      console.error(`Supabase save attempt ${attempt} failed:`, err);
-    }
-  }
-}
+        
 
 
 
