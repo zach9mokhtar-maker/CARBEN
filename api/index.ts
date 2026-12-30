@@ -220,10 +220,15 @@ async function flushSaveToSupabase(): Promise<void> {
   }
 }
 
-    },
-    body: JSON.stringify({id: 'main', data: store}),
-  }).catch((err) => console.error('Failed to save to Supabase:', err));
+        if (res.ok) return;
+    } catch (err) {
+      console.error(`Supabase save attempt ${attempt} failed:`, err);
+    }
+  }
 }
+
+function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
+
 
 
 function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
