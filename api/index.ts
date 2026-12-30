@@ -129,6 +129,8 @@ const DEFAULT_STORE: StoreData = {
   messages: [],
   calls: [],
   uploads: {},
+  };
+
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -227,7 +229,6 @@ async function flushSaveToSupabase(): Promise<void> {
   }
 }
 
-function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
 
 
 
