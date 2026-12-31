@@ -74,6 +74,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Message | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -115,6 +117,21 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to send');
     } finally {
       setSending(false);
+    }
+  };
+  const handleConfirmDelete = async (scope: 'me' | 'everyone') => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteMessage(conversation.id, deleteTarget.id, scope);
+      onDeleteMessage(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete message');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -374,16 +391,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                   >
                     <Share2 className="w-3.5 h-3.5" />
                   </button>
-                  {mine && (
+                
                     <button
-                      onClick={() => onDeleteMessage(msg.id)}
+                 onClick={() => setDeleteTarget(msg)}
+
                       className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-500 transition"
                       title={t.delete}
                       aria-label={t.delete}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  )}
+              
                 </div>
               </div>
             );
@@ -488,6 +506,50 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />
         </button>
       </form>
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !deleting && setDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#1b2342] text-[#141d3c] dark:text-white p-5 shadow-2xl border border-black/10 dark:border-white/10 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-bold text-base text-center">
+              {isRtl ? 'حذف الرسالة؟' : 'Delete message?'}
+            </h3>
+            <div className="flex flex-col gap-2 pt-1">
+              {(deleteTarget.senderId === currentUser.id ||
+                (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id))) && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDelete('everyone')}
+                  className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm transition disabled:opacity-50"
+                >
+                  {isRtl ? 'حذف لدى الجميع' : 'Delete for everyone'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete('me')}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 font-semibold text-sm transition disabled:opacity-50"
+              >
+                {isRtl ? 'حذف لدي فقط' : 'Delete for me'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="w-full py-2 px-4 rounded-xl text-slate-500 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/5 text-sm transition"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Image Lightbox */}
       {lightboxUrl && (
