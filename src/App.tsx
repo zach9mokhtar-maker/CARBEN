@@ -69,8 +69,23 @@ export default function App() {
  const [view, setView] = useState<'onboarding' | 'auth' | 'app'>(() => (getAuthToken() ? 'app' : 'onboarding'));
 
 
-  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+   const [currentUser, setCurrentUser] = useState<PublicUser | null>(() => {
+    try {
+      const raw = localStorage.getItem('corben_cached_user_v1');
+      return raw ? (JSON.parse(raw) as PublicUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [conversations, setConversations] = useState<Conversation[]>(() => {
+    try {
+      const raw = localStorage.getItem('corben_cached_convs_v1');
+      return raw ? (JSON.parse(raw) as Conversation[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
@@ -393,31 +408,52 @@ export default function App() {
   }, [currentUser, cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
-  const loadConversations = useCallback(async () => {
+    const loadConversations = useCallback(async () => {
     try {
       const {conversations: list} = await api.getConversations();
       setConversations(list);
+      try {
+        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+      } catch {
+        // ignore storage quota errors
+      }
     } catch {
-      // ignore
+      // ignore transient network errors
     }
   }, []);
+
   // Restore saved session automatically on app load / refresh
   useEffect(() => {
     const savedToken = getAuthToken();
-    if (!savedToken) return;
+    if (!savedToken) {
+      setCurrentUser(null);
+      localStorage.removeItem('corben_cached_user_v1');
+      localStorage.removeItem('corben_cached_convs_v1');
+      return;
+    }
+    tokenRef.current = savedToken;
     let cancelled = false;
     (async () => {
       try {
         const {user} = await api.me();
         if (cancelled) return;
-        tokenRef.current = savedToken;
         setCurrentUser(user);
+        try {
+          localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
+        } catch {
+          // ignore
+        }
         setView('app');
         await loadConversations();
-      } catch {
-        if (!cancelled) {
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('401') || msg.toLowerCase().includes('session') || msg.toLowerCase().includes('auth')) {
           tokenRef.current = null;
           setAuthToken(null);
+          setCurrentUser(null);
+          localStorage.removeItem('corben_cached_user_v1');
+          localStorage.removeItem('corben_cached_convs_v1');
           setView('auth');
         }
       }
@@ -437,6 +473,11 @@ export default function App() {
       try {
         const {conversations: list} = await api.getConversations();
         setConversations(list);
+        try {
+          localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+        } catch {
+          // ignore
+        }
         const currentConvId = activeConvIdRef.current;
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
@@ -460,6 +501,11 @@ export default function App() {
       tokenRef.current = token;
       setAuthToken(token);
       setCurrentUser(user);
+      try {
+        localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
+      } catch {
+        // ignore
+      }
       setView('app');
       await loadConversations();
     },
@@ -475,8 +521,11 @@ export default function App() {
     setConversations([]);
     setMessagesByConv({});
     setActiveConvId(null);
+    localStorage.removeItem('corben_cached_user_v1');
+    localStorage.removeItem('corben_cached_convs_v1');
     setView('auth');
   }, [cleanupCallMedia]);
+
 
   // Select conversation & fetch messages
   const openConversation = useCallback(async (conv: Conversation) => {
