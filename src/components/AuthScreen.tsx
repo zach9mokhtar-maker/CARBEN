@@ -1,5 +1,5 @@
-import React, {useMemo, useState} from 'react';
-import {ArrowLeft, ArrowRight, ChevronDown, Globe, Mail, Moon, Phone, Search, Sun, X} from 'lucide-react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {ArrowLeft, ArrowRight, ChevronDown, Globe, Mail, Moon, Phone, RefreshCw, Search, ShieldCheck, Sun, X} from 'lucide-react';
 import {api} from '../api';
 import {COUNTRIES, getLanguageOption, type CountryOption, type TranslationKeys} from '../i18n';
 import type {AuthMethod, PublicUser, ThemeMode} from '../types';
@@ -14,6 +14,15 @@ interface AuthScreenProps {
   onAuthenticated: (token: string, user: PublicUser, contactIds: string[]) => void;
 }
 
+function validatePhoneByCountry(dial: string, rawDigits: string): boolean {
+  const clean = rawDigits.replace(/^0+/, '');
+  if (dial === '+20') return /^1[0125]\d{8}$/.test(clean);
+  if (dial === '+966') return /^5\d{8}$/.test(clean);
+  if (dial === '+971') return /^5\d{8}$/.test(clean);
+  if (dial === '+1') return /^[2-9]\d{9}$/.test(clean);
+  return clean.length >= 7 && clean.length <= 14;
+}
+
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   lang,
   theme,
@@ -23,8 +32,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onBack,
   onAuthenticated,
 }) => {
-  const [method, setMethod] = useState<AuthMethod>('phone');
-  const [country, setCountry] = useState<CountryOption>(COUNTRIES[0]); // Egypt +20
+  const [method, setMethod] = useState<AuthMethod>('email');
+  const [country, setCountry] = useState<CountryOption>(COUNTRIES[0]);
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [countryQuery, setCountryQuery] = useState('');
 
@@ -32,6 +41,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [emailInput, setEmailInput] = useState('');
 
   const [step, setStep] = useState<'identifier' | 'login' | 'register'>('identifier');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpDelivery, setOtpDelivery] = useState<'email' | 'sms' | 'pending_sms' | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -40,6 +52,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const langOption = getLanguageOption(lang);
   const isRtl = langOption.dir === 'rtl';
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
 
   const filteredCountries = useMemo(() => {
     const q = countryQuery.trim().toLowerCase();
@@ -54,19 +72,60 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [countryQuery]);
 
   const rawIdentifier = method === 'phone' ? phoneInput.trim() : emailInput.trim();
+  const phoneDigits = rawIdentifier.replace(/[^\d]/g, '');
   const canContinue =
-    method === 'phone' ? rawIdentifier.replace(/[^\d]/g, '').length >= 7 : /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawIdentifier);
+    method === 'phone'
+      ? validatePhoneByCountry(country.dial, phoneDigits)
+      : /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawIdentifier);
+
+  const triggerSendOtp = async () => {
+    const otpRes = await api.sendOtp(
+      rawIdentifier,
+      method,
+      method === 'phone' ? country.dial : undefined,
+      lang,
+    );
+    setOtpDelivery(otpRes.delivery);
+    setResendCooldown(60);
+  };
 
   const handleContinue = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!canContinue) return;
+    if (!canContinue) {
+      if (method === 'phone') {
+        setError(
+          lang === 'ar'
+            ? 'يرجى إدخال رقم هاتف صحيح ومطابق للدولة المختارة.'
+            : 'Please enter a valid phone number for the selected country.',
+        );
+      }
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.checkIdentifier(rawIdentifier, method, method === 'phone' ? country.dial : undefined);
-      setStep(res.exists ? 'login' : 'register');
+      if (res.exists) {
+        setStep('login');
+      } else {
+        await triggerSendOtp();
+        setStep('register');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || loading) return;
+    setError(null);
+    setLoading(true);
+    try {
+      await triggerSendOtp();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to resend code');
     } finally {
       setLoading(false);
     }
@@ -80,6 +139,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
     if (step === 'register') {
+      if (otpDelivery !== 'pending_sms' && otpCode.trim().length !== 6) {
+        setError(
+          lang === 'ar'
+            ? 'يرجى إدخال كود التحقق المكون من 6 أرقام المرسل إليك.'
+            : 'Please enter the 6-digit verification code sent to you.',
+        );
+        return;
+      }
       if (displayName.trim().length < 2) {
         setError(lang === 'ar' ? 'يرجى إدخال الاسم المعروض.' : 'Please enter your display name.');
         return;
@@ -100,6 +167,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           password,
           displayName: displayName.trim(),
           language: lang,
+          otp: otpCode.trim(),
         });
         onAuthenticated(res.token, res.user, res.contactIds);
       } else {
@@ -121,6 +189,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleBackAction = () => {
     if (step !== 'identifier') {
       setStep('identifier');
+      setOtpCode('');
+      setOtpDelivery(null);
       setPassword('');
       setConfirmPassword('');
       setError(null);
@@ -129,7 +199,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     onBack();
   };
 
-  return (
+return (
     <div
       className={`min-h-screen w-full flex flex-col transition-colors ${
         theme === 'dark' ? 'corben-dark-canvas text-white' : 'corben-light-canvas text-[#141d3c]'
@@ -294,6 +364,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-300 tabular-nums" dir="ltr">
                 {method === 'phone' ? `${country.dial} ${phoneInput}` : emailInput}
               </p>
+              {step === 'register' && otpDelivery !== 'pending_sms' && (
+                <div className="text-start space-y-1.5 p-3.5 rounded-2xl bg-slate-100/90 dark:bg-[#141b35] border border-slate-200/80 dark:border-white/10">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold inline-flex items-center gap-1.5 text-[#172041] dark:text-indigo-300">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                      <span>{lang === 'ar' ? 'كود التحقق (6 أرقام)' : 'Verification Code (6 digits)'}</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleResendOtp}
+                      disabled={resendCooldown > 0 || loading}
+                      className="text-[11px] font-semibold inline-flex items-center gap-1 text-[#172041] dark:text-indigo-300 disabled:opacity-45"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>
+                        {resendCooldown > 0
+                          ? lang === 'ar'
+                            ? `إعادة الإرسال (${resendCooldown}ث)`
+                            : `Resend (${resendCooldown}s)`
+                          : lang === 'ar'
+                          ? 'إعادة إرسال الكود'
+                          : 'Resend code'}
+                      </span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    dir="ltr"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-white dark:bg-[#1c2444] border border-slate-200 dark:border-white/15 text-center text-lg font-extrabold tracking-[0.35em] outline-none focus:border-[#172041]"
+                    autoFocus
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
+                    {lang === 'ar'
+                      ? 'تم إرسال كود التحقق إلى بريدك الإلكتروني (تحقق من البريد الوارد أو الرسائل غير المرغوب فيها).'
+                      : 'A 6-digit verification code was sent to your email (check Inbox or Spam).'}
+                  </p>
+                </div>
+              )}
+
 
               {step === 'register' && (
                 <div className="text-start space-y-1.5">
