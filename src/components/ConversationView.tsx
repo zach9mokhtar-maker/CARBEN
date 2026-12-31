@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Info,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Phone,
@@ -82,12 +83,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   const [deleting, setDeleting] = useState(false);
   const [contextMenu, setContextMenu] = useState<{message: Message; x: number; y: number} | null>(null);
   const [editTarget, setEditTarget] = useState<Message | null>(null);
+  const [toast, setToast] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({behavior: 'smooth'});
@@ -102,6 +105,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     setError(null);
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
   }, [conversation.id]);
+
+  useEffect(
+    () => () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
@@ -192,12 +203,37 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
+  const peerName =
+    conversation.type === 'group'
+      ? conversation.name
+      : memberById.get(conversation.memberIds.find((id) => id !== currentUser.id) || '')?.displayName || conversation.name;
+  const deleteEveryoneLabel = isRtl
+    ? conversation.type === 'group' ? 'حذف لدى الجميع' : `حذف لدى ${peerName}`
+    : conversation.type === 'group' ? 'Delete for everyone' : `Delete for ${peerName}`;
+  const deleteEveryoneHint = isRtl
+    ? conversation.type === 'group' ? 'سيتم حذفها لدى جميع الأعضاء' : 'سيتم حذفها لدى الطرف الآخر'
+    : conversation.type === 'group' ? 'Remove this message for all members' : 'Also remove this message for the other person';
   const openMessageMenu = (message: Message, x: number, y: number) => {
     setContextMenu({
       message,
-      x: Math.max(8, Math.min(x, window.innerWidth - 200)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 230)),
+      x: Math.max(8, Math.min(x, window.innerWidth - 240)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 330)),
     });
+  };
+  const deleteFromMenu = async (message: Message, scope: 'me' | 'everyone') => {
+    setContextMenu(null);
+    setError(null);
+    try {
+      await api.deleteMessage(conversation.id, message.id, scope);
+      onDeleteMessage(message.id, scope);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete message');
+    }
+  };
+  const showCopiedToast = () => {
+    setToast(t.copied);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 1800);
   };
   const clearLongPress = () => {
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -334,7 +370,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                   clearLongPress();
                   longPressTimerRef.current = setTimeout(
                     () => openMessageMenu(msg, touch.clientX, touch.clientY),
-                    500,
+                    400,
                   );
                 }}
                 onTouchMove={(event) => {
@@ -353,6 +389,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                       ? 'bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] rounded-ee-md'
                       : 'bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white rounded-es-md'
                   }`}
+                  onClick={(event) => {
+                    if ((event.target as HTMLElement).closest('button, a')) return;
+                    openMessageMenu(msg, event.clientX, event.clientY);
+                  }}
                 >
                   {!mine && conversation.type === 'group' && (
                     <div className="text-[11px] font-bold mb-1" style={{color: sender?.avatarColor || '#a79df0'}}>
@@ -378,7 +418,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                       {msg.attachment.kind === 'image' ? (
                         <button
                           type="button"
-                          onClick={() => setLightboxUrl(safeUrl(msg.attachment!.url))}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setLightboxUrl(safeUrl(msg.attachment!.url));
+                          }}
                           className="block overflow-hidden rounded-xl max-w-full"
                         >
                           <img
@@ -392,6 +435,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                         <a
                           href={safeUrl(msg.attachment.url)}
                           download={msg.attachment.name}
+                          onClick={(event) => event.stopPropagation()}
                           className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition ${
                             mine ? 'bg-white/10 hover:bg-white/18 dark:bg-black/8' : 'bg-black/5 hover:bg-black/10 dark:bg-white/10'
                           }`}
@@ -464,17 +508,25 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                   >
                     <Share2 className="w-3.5 h-3.5" />
                   </button>
-                
-                    <button
-                 onClick={() => setDeleteTarget(msg)}
-
-                      className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-500 transition"
-                      title={t.delete}
-                      aria-label={t.delete}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-              
+                  <button
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      openMessageMenu(msg, rect.left, rect.bottom + 4);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
+                    aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setDeleteTarget(msg)}
+                    className="p-1.5 rounded-lg hover:bg-rose-500/15 hover:text-rose-500 transition"
+                    title={t.delete}
+                    aria-label={t.delete}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             );
@@ -485,45 +537,72 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
       {contextMenu && (
         <>
-        <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default" onClick={() => setContextMenu(null)} />
+        <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default bg-black/20 backdrop-blur-[2px]" onClick={() => setContextMenu(null)} />
         <div
           role="menu"
-          className="fixed z-40 min-w-48 rounded-2xl bg-white dark:bg-[#232d52] text-[#141d3c] dark:text-white border border-black/10 dark:border-white/10 shadow-2xl p-1.5"
+          className="fixed z-40 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] rounded-2xl bg-white/95 dark:bg-[#232d52]/95 text-[#141d3c] dark:text-white border border-black/10 dark:border-white/10 shadow-2xl backdrop-blur-xl p-1.5"
           style={{left: contextMenu.x, top: contextMenu.y}}
           onClick={(event) => event.stopPropagation()}
         >
           <button role="menuitem" type="button" onClick={() => { setEditTarget(null); setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
             <Reply className="w-4 h-4" /> {t.reply}
           </button>
-          <button
+          {contextMenu.message.text && <button
             role="menuitem"
             type="button"
-            onClick={() => {
-              const content = contextMenu.message.text || contextMenu.message.attachment?.name || '';
-              if (!navigator.clipboard?.writeText) {
-                setError(isRtl ? 'تعذر النسخ في هذا المتصفح' : 'Clipboard is unavailable in this browser');
+            onClick={async () => {
+              const content = contextMenu.message.text;
+              try {
+                if (navigator.clipboard?.writeText) {
+                  await navigator.clipboard.writeText(content);
+                } else {
+                  const field = document.createElement('textarea');
+                  field.value = content;
+                  field.style.position = 'fixed';
+                  field.style.opacity = '0';
+                  document.body.appendChild(field);
+                  field.select();
+                  const copied = document.execCommand('copy');
+                  field.remove();
+                  if (!copied) throw new Error('Clipboard is unavailable');
+                }
                 setContextMenu(null);
-                return;
+                showCopiedToast();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : (isRtl ? 'تعذر النسخ' : 'Could not copy message'));
+                setContextMenu(null);
               }
-              void navigator.clipboard.writeText(content).then(() => setContextMenu(null)).catch((err: unknown) => {
-                setError(err instanceof Error ? err.message : 'Could not copy message');
-                setContextMenu(null);
-              });
             }}
             className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm"
           >
-            <Copy className="w-4 h-4" /> {isRtl ? 'نسخ' : 'Copy'}
-          </button>
+            <Copy className="w-4 h-4" /> {isRtl ? 'نسخ' : t.copyText}
+          </button>}
           {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
             <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
               <Pencil className="w-4 h-4" /> {isRtl ? 'تعديل' : 'Edit'}
             </button>
           )}
-          <button role="menuitem" type="button" onClick={() => { setDeleteTarget(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
-            <Trash2 className="w-4 h-4" /> {t.delete}
+          {(contextMenu.message.senderId === currentUser.id ||
+            (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id))) && (
+            <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span className="text-start">
+                <span className="block">{deleteEveryoneLabel}</span>
+                <span className="block text-[10px] opacity-65">{deleteEveryoneHint}</span>
+              </span>
+            </button>
+          )}
+          <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'me')} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <span>{isRtl ? 'حذف لدي فقط' : 'Delete for me'}</span>
           </button>
         </div>
         </>
+      )}
+      {toast && (
+        <div role="status" className="fixed bottom-24 left-1/2 z-[70] -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-sm font-medium text-white shadow-xl backdrop-blur">
+          {toast}
+        </div>
       )}
 
       {/* Reply Bar / Error */}

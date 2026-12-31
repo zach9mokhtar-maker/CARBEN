@@ -159,6 +159,7 @@ const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 
 let store: StoreData = structuredClone(DEFAULT_STORE);
 let isDirty = false;
+let saveInProgress: Promise<void> | null = null;
 
 function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
   const map = new Map<string, T>();
@@ -201,11 +202,11 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
 }
 
 async function syncFromSupabase() {
+  if (isDirty || saveInProgress) return;
   const cloud = await fetchLatestCloudStore();
-  if (cloud) {
+  if (cloud && !isDirty && !saveInProgress) {
     store = cloud;
   }
-  isDirty = false;
 }
 
 function scheduleSave() {
@@ -213,40 +214,71 @@ function scheduleSave() {
 }
 
 async function flushSaveToSupabase(): Promise<void> {
+  if (saveInProgress) {
+    await saveInProgress;
+    if (isDirty) await flushSaveToSupabase();
+    return;
+  }
   if (!isDirty || !SUPABASE_URL || !SUPABASE_KEY) return;
   isDirty = false;
 
-  const latestCloud = await fetchLatestCloudStore();
-  if (latestCloud) {
-    store = {
-      users: mergeById(latestCloud.users, store.users),
-      conversations: mergeById(latestCloud.conversations, store.conversations),
-      messages: mergeById(latestCloud.messages, store.messages),
-      calls: mergeById(latestCloud.calls, store.calls),
-      stories: mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
-      uploads: {...latestCloud.uploads, ...store.uploads},
-      callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
-        (signal) => signal.createdAt > Date.now() - 60_000,
-      ),
-    };
-  }
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
-        method: 'POST',
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          'Content-Type': 'application/json',
-          Prefer: 'resolution=merge-duplicates',
-        },
-        body: JSON.stringify({id: 'main', data: store}),
-      });
-      if (res.ok) return;
-    } catch (err) {
-      console.error(`Supabase save attempt ${attempt} failed:`, err);
+  saveInProgress = (async () => {
+    const latestCloud = await fetchLatestCloudStore();
+    if (latestCloud) {
+      store = {
+        users: mergeById(latestCloud.users, store.users),
+        conversations: mergeById(latestCloud.conversations, store.conversations),
+        messages: mergeById(latestCloud.messages, store.messages),
+        calls: mergeById(latestCloud.calls, store.calls),
+        stories: mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+        uploads: {...latestCloud.uploads, ...store.uploads},
+        callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
+          (signal) => signal.createdAt > Date.now() - 60_000,
+        ),
+      };
     }
+
+    let lastError: Error | null = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify({id: 'main', data: store}),
+        });
+        if (res.ok) return;
+        lastError = new Error(`Supabase save failed with HTTP ${res.status}`);
+        console.error(`Supabase save attempt ${attempt} failed:`, lastError.message);
+      } catch (err) {
+        console.error(`Supabase save attempt ${attempt} failed:`, err);
+        lastError = err instanceof Error ? err : new Error('Supabase save failed');
+      }
+    }
+    isDirty = true;
+    throw lastError || new Error('Supabase save failed');
+  })();
+
+  try {
+    await saveInProgress;
+  } finally {
+    saveInProgress = null;
+  }
+  if (isDirty) await flushSaveToSupabase();
+}
+
+async function persistChanges(res: Response): Promise<boolean> {
+  try {
+    await flushSaveToSupabase();
+    return true;
+  } catch (err) {
+    console.error('Could not persist request changes:', err);
+    res.status(503).json({error: 'Could not persist changes. Please retry.'});
+    return false;
   }
 }
 
@@ -408,8 +440,14 @@ app.use(async (req, res, next) => {
 
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
-    if (!isDirty) return originalJson(body);
-    flushSaveToSupabase().finally(() => originalJson(body));
+    if (!isDirty || res.statusCode >= 400) return originalJson(body);
+    flushSaveToSupabase()
+      .then(() => originalJson(body))
+      .catch((err: unknown) => {
+        console.error('Could not persist response changes:', err);
+        res.status(503);
+        originalJson({error: 'Could not persist changes. Please retry.'});
+      });
     return res;
   }) as typeof res.json;
 
@@ -932,7 +970,7 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
   res.json({messages: items});
 });
 
-app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
@@ -985,6 +1023,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest,
   conv.updatedAt = msg.createdAt;
   scheduleSave();
 
+  if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:created', message: msg});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -1016,7 +1055,7 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
   res.json({ok: true});
 });
 
-app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: AuthedRequest, res) => {
+app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const scope = req.query.scope === 'me' ? 'me' : 'everyone';
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
@@ -1032,6 +1071,7 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
   if (scope === 'me') {
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
     scheduleSave();
+    if (!(await persistChanges(res))) return;
     res.json({ok: true, scope: 'me'});
     return;
   }
@@ -1041,6 +1081,7 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
   }
   msg.deleted = true;
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -1048,7 +1089,7 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
   res.json({ok: true, scope: 'everyone'});
 });
 
-app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
@@ -1072,6 +1113,7 @@ app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, (req: Au
   msg.text = text;
   msg.editedAt = Date.now();
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:updated', message: msg});
   res.json({message: msg});
 });
@@ -1358,7 +1400,7 @@ app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
   });
 });
 
-app.post('/api/calls/signal', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) => {
   const senderId = req.userId!;
   const data = (req.body || {}) as Record<string, unknown>;
   const type = String(data.type || '');
@@ -1397,6 +1439,7 @@ app.post('/api/calls/signal', authMiddleware, (req: AuthedRequest, res) => {
       fromUser: toPublicUser(caller),
     });
     scheduleSave();
+    if (!(await persistChanges(res))) return;
     res.json({ok: true, callId});
     return;
   }
@@ -1436,6 +1479,7 @@ app.post('/api/calls/signal', authMiddleware, (req: AuthedRequest, res) => {
 
     pushCallSignal(peerId, {...data, fromUserId: senderId, callId});
     scheduleSave();
+    if (!(await persistChanges(res))) return;
     res.json({ok: true});
     return;
   }
