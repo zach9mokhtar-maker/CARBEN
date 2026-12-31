@@ -130,7 +130,8 @@ interface AuthedRequest extends Request {
   userId?: string;
 }
 
-const DEFAULT_STORE: StoreData = 
+const DEFAULT_STORE: StoreData = {
+
   users: [],
   conversations: [],
   messages: [],
