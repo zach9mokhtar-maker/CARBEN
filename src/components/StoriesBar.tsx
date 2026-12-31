@@ -90,9 +90,14 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const [reply, setReply] = useState('');
   const [viewersOpen, setViewersOpen] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
+  const [liveCamera, setLiveCamera] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const musicRef = useRef<HTMLInputElement>(null);
+  const liveVideoRef = useRef<HTMLVideoElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const recorderTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -101,14 +106,91 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
 
   const owners = useMemo(() => {
     const grouped = new Map<string, Story[]>();
-    for (const story of stories) grouped.set(story.userId, [...(grouped.get(story.userId) || []), story]);
+    for (const story of stories) {
+      if (story.expiresAt > Date.now()) {
+        grouped.set(story.userId, [...(grouped.get(story.userId) || []), story]);
+      }
+    }
     return Array.from(grouped.values()).map((items) => items.sort((a, b) => a.createdAt - b.createdAt));
   }, [stories]);
-  const ownStories = owners.find((items) => items[0]?.userId === currentUser.id);
+
+  const ownStories = useMemo(() => {
+    const s = (stories || []).filter(s => s.userId === currentUser.id && s.expiresAt > Date.now());
+    return s.length > 0 ? s.sort((a, b) => a.createdAt - b.createdAt) : null;
+  }, [stories, currentUser.id]);
+
   const selectedRef = viewer?.items[viewer.index];
   const selected = selectedRef ? stories.find((story) => story.id === selectedRef.id) || selectedRef : null;
   const durationMs = selected?.attachment?.kind === 'video' ? mediaDuration : selected?.attachment || selected?.audioAttachment ? 7000 : 5000;
   const durationLabel = `${Math.floor(mediaDuration / 60_000)}:${String(Math.floor(mediaDuration / 1000) % 60).padStart(2, '0')}`;
+
+  const startLiveCamera = async () => {
+    setError('');
+    try {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {facingMode: cameraFacing},
+        audio: true
+      });
+      setCameraStream(stream);
+      setLiveCamera(true);
+      if (liveVideoRef.current) liveVideoRef.current.srcObject = stream;
+    } catch (err) {
+      setError(isRtl ? 'تعذر الوصول إلى الكاميرا' : 'Camera access failed');
+      setLiveCamera(false);
+    }
+  };
+
+  const stopLiveCamera = () => {
+    if (cameraStream) {
+      cameraStream.getTracks().forEach(t => t.stop());
+    }
+    setCameraStream(null);
+    setLiveCamera(false);
+  };
+
+  const takePhoto = () => {
+    if (!liveVideoRef.current || !cameraStream) return;
+    const video = liveVideoRef.current;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      if (blob) {
+        const file = new File([blob], 'snap.jpg', {type: 'image/jpeg'});
+        setImage(file);
+        setMode('photo');
+        stopLiveCamera();
+      }
+    }, 'image/jpeg', 0.9);
+  };
+
+  const toggleRecording = () => {
+    if (recorderRef.current?.state === 'recording') {
+      recorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    if (!cameraStream) return;
+    const recorder = new MediaRecorder(cameraStream);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => chunks.push(e.data);
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, {type: 'video/webm'});
+      const file = new File([blob], 'story-video.webm', {type: 'video/webm'});
+      setImage(file);
+      setMode('photo');
+      stopLiveCamera();
+    };
+    recorderRef.current = recorder;
+    recorder.start();
+    setRecording(true);
+  };
 
   const showStory = (items: Story[], index: number) => {
     const story = items[index];
@@ -341,8 +423,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     <>
       <div className="flex gap-4 overflow-x-auto corben-scroll px-4 py-4 border-b border-black/5 dark:border-white/10">
         <div className="relative w-[72px] shrink-0 flex flex-col items-center gap-1.5">
-          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={isRtl ? 'عرض حالتي' : 'View my status'} className="relative rounded-full p-[3px] bg-slate-300/80 dark:bg-white/20">
-            <span className="block rounded-full bg-[#edf0f6] dark:bg-[#151c38] p-[2px]">
+          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={t.viewMyStatus} className={`relative rounded-full ${ownStories?.some((story) => story.expiresAt > Date.now()) ? 'p-[3px] bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600' : ''}`}>
+            <span className={`block rounded-full ${ownStories?.some((story) => story.expiresAt > Date.now()) ? 'bg-[#edf0f6] p-[2px] dark:bg-[#151c38]' : ''}`}>
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} />
             </span>
           </button>
@@ -427,11 +509,26 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
               ) : (
                 <>
                   {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} className="h-full w-full object-contain" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} className="h-full w-full object-contain" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
-                  {!image && <div className="grid grid-cols-3 gap-2.5">
-                    <button type="button" onClick={() => cameraRef.current?.click()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
+                  {!image && !liveCamera && <div className="grid grid-cols-3 gap-2.5">
+                    <button type="button" onClick={() => void startLiveCamera()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
                     <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-white/55 text-xs font-semibold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:bg-white/[0.04]"><ImagePlus className="h-6 w-6" />{isRtl ? 'المعرض' : 'Gallery'}</button>
                     <button type="button" onClick={() => { setMode('text'); setStudioOpen(true); }} style={{background: TEXT_BACKGROUNDS[2]}} className="relative flex aspect-square flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border border-white/50 text-xs font-bold text-white shadow-sm transition-transform hover:scale-[1.02]"><span className="text-2xl">Aa</span><span>{isRtl ? 'قالب نصي' : 'Text template'}</span></button>
                   </div>}
+                  
+                  {liveCamera && (
+                    <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] bg-black shadow-2xl border border-white/20">
+                      <video ref={liveVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+                      <div className="absolute inset-x-0 bottom-4 flex items-center justify-center gap-6 px-4">
+                        <button type="button" onClick={() => { setCameraFacing(f => f === 'user' ? 'environment' : 'user'); void startLiveCamera(); }} className="w-12 h-12 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center text-white border border-white/30 hover:bg-white/30 transition active:scale-90"><RefreshCw className="w-5 h-5" /></button>
+                        <button type="button" onClick={takePhoto} onLongPress={toggleRecording} className={`w-16 h-16 rounded-full border-4 ${recording ? 'border-rose-500 bg-rose-500/30' : 'border-white bg-white/10'} shadow-lg transition transform active:scale-90`} />
+                        <button type="button" onClick={toggleRecording} className={`w-12 h-12 rounded-full flex items-center justify-center border border-white/30 backdrop-blur-md transition ${recording ? 'bg-rose-500 text-white' : 'bg-white/20 text-white hover:bg-white/30'}`}>{recording ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}</button>
+                        <button type="button" onClick={stopLiveCamera} className="absolute -top-32 right-4 w-10 h-10 rounded-full bg-black/40 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/60 transition"><X className="w-5 h-5" /></button>
+                      </div>
+                      <div className="absolute top-4 left-4">
+                        <span className="px-2 py-1 rounded-full bg-rose-600 text-[10px] font-bold text-white shadow-sm uppercase tracking-wider">{isRtl ? 'بث مباشر' : 'Live'}</span>
+                      </div>
+                    </div>
+                  )}
                   <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption…'} rows={2} className="w-full rounded-2xl border border-white/70 bg-white/70 p-3.5 text-sm outline-none resize-none dark:border-white/10 dark:bg-white/[0.05]" />
                   {music && <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/55 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.04]"><Music2 className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{music.name}</span><audio controls src={musicPreview || undefined} className="h-8 max-w-28" /><button type="button" onClick={() => setMusic(null)} aria-label={isRtl ? 'إزالة الموسيقى' : 'Remove music'}><X className="h-4 w-4" /></button></div>}
                 </>

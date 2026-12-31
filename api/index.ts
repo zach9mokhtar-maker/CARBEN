@@ -306,6 +306,52 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   return crypto.timingSafeEqual(actual, expected);
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function sanitize(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/\//g, '&#47;')
+    .trim();
+}
+
+function isValidUrl(url: string): boolean {
+  try {
+    const p = new URL(url, 'http://localhost');
+    return ['http:', 'https:'].includes(p.protocol) || url.startsWith('/api/uploads/');
+  } catch {
+    return false;
+  }
+}
+
+const rateLimits = new Map<string, {count: number; resetAt: number}>();
+function rateLimitMiddleware(limit: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = `${req.ip}:${req.path}`;
+    const now = Date.now();
+    const record = rateLimits.get(key);
+    if (!record || now > record.resetAt) {
+      rateLimits.set(key, {count: 1, resetAt: now + windowMs});
+      return next();
+    }
+    if (record.count >= limit) {
+      res.status(429).json({error: 'Too many requests. Please try again later.'});
+      return;
+    }
+    record.count++;
+    next();
+  };
+}
+
 function signToken(userId: string): string {
   const payload = Buffer.from(JSON.stringify({sub: userId, iat: Date.now(), exp: Date.now() + 1000 * 60 * 60 * 24 * 30})).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
@@ -442,12 +488,36 @@ function sanitizeFileName(raw: string): string {
 }
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
 app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   await syncFromSupabase();
 
   const originalJson = res.json.bind(res);
-  res.json = ((body?: unknown) => {
+  res.json = ((body?: any) => {
+    // Strip sensitive fields from outgoing JSON
+    if (body && typeof body === 'object') {
+      const clean = (obj: any) => {
+        if (Array.isArray(obj)) obj.forEach(clean);
+        else if (obj && typeof obj === 'object') {
+          delete obj.passwordHash;
+          delete obj.passwordSalt;
+          Object.values(obj).forEach(clean);
+        }
+      };
+      clean(body);
+    }
+
     if (!isDirty || res.statusCode >= 400) return originalJson(body);
     flushSaveToSupabase()
       .then(() => originalJson(body))
@@ -462,9 +532,6 @@ app.use(async (req, res, next) => {
   next();
 });
 
-
-app.disable('x-powered-by');
-app.set('trust proxy', 1);
 app.use(express.json({limit: '8mb'}));
 
 function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -498,7 +565,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Auth routes
-app.post('/api/auth/check-identifier', (req, res) => {
+app.post('/api/auth/check-identifier', rateLimitMiddleware(20, 60000), (req, res) => {
   const {identifier, authMethod, phoneCode} = req.body || {};
   if (typeof identifier !== 'string' || (authMethod !== 'email' && authMethod !== 'phone')) {
     res.status(400).json({error: 'Invalid input'});
@@ -520,7 +587,7 @@ function hashOtp(identifier: string, code: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(`${identifier}:${code}`).digest('hex');
 }
 
-app.post('/api/auth/send-otp', async (req, res) => {
+app.post('/api/auth/send-otp', rateLimitMiddleware(5, 600000), async (req, res) => {
   const {identifier, authMethod, phoneCode, language} = req.body || {};
   if (typeof identifier !== 'string' || (authMethod !== 'email' && authMethod !== 'phone')) {
     res.status(400).json({error: 'Invalid input'});
@@ -592,8 +659,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
     res.status(502).json({error: `Email delivery failed: ${detail}`});
   }
 });
-app.post('/api/auth/register', (req, res) => {
 
+app.post('/api/auth/register', rateLimitMiddleware(5, 600000), (req, res) => {
   const {identifier, authMethod, phoneCode, password, displayName, language, otp} = req.body || {};
   if (
     typeof identifier !== 'string' ||
@@ -622,7 +689,7 @@ app.post('/api/auth/register', (req, res) => {
       res.status(429).json({error: language === 'ar' ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
       return;
     }
-    if (hashOtp(norm, cleanOtp) !== record.hash) {
+    if (!timingSafeEqual(hashOtp(norm, cleanOtp), record.hash)) {
       record.attempts += 1;
       res.status(400).json({error: language === 'ar' ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
       return;
@@ -634,7 +701,7 @@ app.post('/api/auth/register', (req, res) => {
     res.status(400).json({error: 'Password must be between 6 and 128 characters'});
     return;
   }
-  const cleanName = displayName.trim().slice(0, 60);
+  const cleanName = sanitize(displayName.trim()).slice(0, 60);
   if (cleanName.length < 2) {
     res.status(400).json({error: 'Display name must be at least 2 characters'});
     return;
@@ -667,7 +734,7 @@ app.post('/api/auth/register', (req, res) => {
   res.status(201).json({token, user: toPublicUser(user), contactIds: user.contactIds});
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', rateLimitMiddleware(10, 60000), (req, res) => {
   const {identifier, authMethod, phoneCode, password} = req.body || {};
   if (
     typeof identifier !== 'string' ||
@@ -695,17 +762,17 @@ app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
   res.json({user: toPublicUser(user), contactIds: user.contactIds});
 });
 
-app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
   const {displayName, bio, avatarColor, language} = req.body || {};
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
   if (typeof displayName === 'string') {
-    const clean = displayName.trim().slice(0, 60);
+    const clean = sanitize(displayName.trim()).slice(0, 60);
     if (clean.length >= 2) user.displayName = clean;
   }
   if (typeof bio === 'string') {
-    user.bio = bio.trim().slice(0, 180);
+    user.bio = sanitize(bio.trim()).slice(0, 180);
   }
   if (typeof avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(avatarColor)) {
     user.avatarColor = avatarColor;
@@ -714,10 +781,11 @@ app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
     user.language = language;
   }
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   res.json({user: toPublicUser(user)});
 });
 
-app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/auth/change-password', authMiddleware, async (req: AuthedRequest, res) => {
   const user = store.users.find((item) => item.id === req.userId)!;
   const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
@@ -733,6 +801,7 @@ app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) 
   user.passwordSalt = next.salt;
   user.passwordHash = next.hash;
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   res.json({ok: true});
 });
 
@@ -882,7 +951,7 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
   res.json({conversation: buildConversationDto(existing, uid)});
 });
 
-app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/group', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {name, description, memberIds} = req.body || {};
   if (typeof name !== 'string' || name.trim().length < 2) {
@@ -897,8 +966,8 @@ app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) =
   const conv: StoredConversation = {
     id: crypto.randomUUID(),
     type: 'group',
-    name: name.trim().slice(0, 80),
-    description: typeof description === 'string' ? description.trim().slice(0, 240) : '',
+    name: sanitize(name.trim()).slice(0, 80),
+    description: typeof description === 'string' ? sanitize(description.trim()).slice(0, 240) : '',
     avatarColor: '#7261e6',
     memberIds: validMembers,
     adminIds: [uid],
@@ -909,13 +978,14 @@ app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) =
   store.conversations.push(conv);
   scheduleSave();
 
+  if (!(await persistChanges(res))) return;
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
   res.status(201).json({conversation: buildConversationDto(conv, uid)});
 });
 
-app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/conversations/:id', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
@@ -927,10 +997,11 @@ app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) =>
     return;
   }
   const {name, description} = req.body || {};
-  if (typeof name === 'string' && name.trim().length >= 2) conv.name = name.trim().slice(0, 80);
-  if (typeof description === 'string') conv.description = description.trim().slice(0, 240);
+  if (typeof name === 'string' && name.trim().length >= 2) conv.name = sanitize(name.trim()).slice(0, 80);
+  if (typeof description === 'string') conv.description = sanitize(description.trim()).slice(0, 240);
   conv.updatedAt = Date.now();
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
@@ -1041,7 +1112,7 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
   res.json({messages: items});
 });
 
-app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/messages', authMiddleware, rateLimitMiddleware(60, 60000), async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
@@ -1058,7 +1129,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     }
   }
   const {text, attachmentId, replyToId} = req.body || {};
-  const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
+  const cleanText = typeof text === 'string' ? sanitize(text.trim()).slice(0, 4000) : '';
   let attachment: StoredAttachment | undefined;
 
   if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
@@ -1111,7 +1182,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   res.status(201).json({message: msg});
 });
 
-app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/read', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
@@ -1127,6 +1198,7 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
   }
   if (changed) {
     scheduleSave();
+    if (!(await persistChanges(res))) return;
     broadcastToUsers(conv.memberIds, {type: 'conversation:read', conversationId: conv.id, userId: uid});
     for (const mid of conv.memberIds) {
       sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -1200,7 +1272,7 @@ app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (r
 
 
 // Secure Uploads (<= 5MB)
-app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/uploads', authMiddleware, rateLimitMiddleware(20, 60000), async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {name, mimeType, base64} = req.body || {};
   if (typeof name !== 'string' || typeof mimeType !== 'string' || typeof base64 !== 'string') {
@@ -1228,6 +1300,7 @@ app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
   const safeName = sanitizeFileName(name);
   store.uploads[id] = {name: safeName, mimeType, size: buf.length, ownerId: uid, fileName};
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   res.status(201).json({
     id,
     name: safeName,
@@ -1252,6 +1325,7 @@ app.get('/api/uploads/:id', (req, res) => {
   const allowed = ALLOWED_UPLOAD_TYPES[meta.mimeType];
   res.setHeader('Content-Type', meta.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader(
     'Content-Disposition',
     `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
@@ -1307,9 +1381,9 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   res.json({stories});
 });
 
-app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/stories', authMiddleware, rateLimitMiddleware(10, 60000), async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
+  const text = typeof req.body?.text === 'string' ? sanitize(req.body.text.trim()).slice(0, 500) : '';
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
   const allowedBackgrounds = new Set([
     'linear-gradient(135deg,#673de6,#c026d3)',
@@ -1377,6 +1451,7 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   };
   store.stories = [...(store.stories || []).filter((item) => item.expiresAt > now), story];
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   const dto = toStoryDto(story, uid);
   if (!dto) {
     res.status(500).json({error: 'Could not load story owner'});
@@ -1385,7 +1460,7 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   res.status(201).json({story: dto});
 });
 
-app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/stories/:id/view', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const story = (store.stories || []).find(
     (item) => item.id === String(req.params.id) && item.expiresAt > Date.now(),
@@ -1404,14 +1479,15 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
     story.viewerIds.push(uid);
     story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
     scheduleSave();
+    if (!(await persistChanges(res))) return;
   }
   res.json({ok: true});
 });
 
-app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/stories/reply', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const targetId = typeof req.body?.userId === 'string' ? req.body.userId : '';
-  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+  const text = typeof req.body?.text === 'string' ? sanitize(req.body.text.trim()).slice(0, 1000) : '';
   if (!text || !targetId || targetId === uid) {
     res.status(400).json({error: 'A story reply and recipient are required'});
     return;
@@ -1452,6 +1528,7 @@ app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
   store.messages.push(message);
   conv.updatedAt = message.createdAt;
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   for (const memberId of conv.memberIds) {
     sendToUser(memberId, {type: 'message:created', message});
     sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conv, memberId)});
@@ -1500,7 +1577,7 @@ app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
   });
 });
 
-app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) => {
+app.post('/api/calls/signal', authMiddleware, rateLimitMiddleware(100, 60000), async (req: AuthedRequest, res) => {
   const senderId = req.userId!;
   const data = (req.body || {}) as Record<string, unknown>;
   const type = String(data.type || '');
