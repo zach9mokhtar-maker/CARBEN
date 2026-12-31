@@ -69,10 +69,16 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  checkIdentifier(identifier: string, authMethod: AuthMethod, phoneCode?: string) {
+   checkIdentifier(identifier: string, authMethod: AuthMethod, phoneCode?: string) {
     return apiRequest<{exists: boolean; normalizedIdentifier: string}>('/api/auth/check-identifier', {
       method: 'POST',
       body: JSON.stringify({identifier, authMethod, phoneCode}),
+    });
+  },
+  sendOtp(identifier: string, authMethod: AuthMethod, phoneCode?: string, language = 'ar') {
+    return apiRequest<{ok: boolean; delivery: 'email' | 'sms' | 'pending_sms'}>('/api/auth/send-otp', {
+      method: 'POST',
+      body: JSON.stringify({identifier, authMethod, phoneCode, language}),
     });
   },
   register(payload: {
@@ -82,12 +88,14 @@ export const api = {
     password: string;
     displayName: string;
     language: string;
+    otp?: string;
   }) {
     return apiRequest<{token: string; user: PublicUser; contactIds: string[]}>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
+
   login(payload: {identifier: string; authMethod: AuthMethod; phoneCode?: string; password: string}) {
     return apiRequest<{token: string; user: PublicUser; contactIds: string[]}>('/api/auth/login', {
       method: 'POST',
