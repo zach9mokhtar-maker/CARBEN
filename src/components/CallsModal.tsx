@@ -94,12 +94,14 @@ export const CallsModal: React.FC<CallsModalProps> = ({
     activeCall.phase === 'ended'
       ? activeCall.endReason || t.callEnded
       : activeCall.phase === 'active'
-        ? formatDuration(elapsed)
+        ? `${t.connected} · ${formatDuration(elapsed)}`
         : activeCall.phase === 'connecting'
-          ? t.connecting
+          ? isVideo
+            ? t.connectingVideo
+            : t.connectingAudio
           : activeCall.direction === 'incoming'
             ? t.incomingCall
-            : t.calling;
+            : t.callsRinging;
 
   return (
     <div className="fixed inset-0 z-[70] corben-dark-canvas text-white flex flex-col justify-between">

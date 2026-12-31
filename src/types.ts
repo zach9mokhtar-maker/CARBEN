@@ -49,6 +49,16 @@ export interface Story {
   createdAt: number;
   expiresAt: number;
   viewerCount: number;
+  viewedByMe?: boolean;
+  viewers?: StoryViewer[];
+  background?: string;
+  fontStyle?: 'sans' | 'serif';
+}
+
+export interface StoryViewer {
+  userId: string;
+  user: PublicUser;
+  viewedAt: number;
 }
 
 export interface Conversation {
@@ -100,6 +110,7 @@ export interface ActiveCallState {
   startedAt?: number;
   error?: string;
   endReason?: string;
+  connectionState?: RTCPeerConnectionState;
 }
 
 export interface SharePayload {
