@@ -41,6 +41,8 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'audio/mpeg': {ext: '.mp3', inlineSafe: false},
   'audio/mp4': {ext: '.m4a', inlineSafe: false},
   'audio/webm': {ext: '.webm', inlineSafe: false},
+  'audio/ogg': {ext: '.ogg', inlineSafe: false},
+  'audio/wav': {ext: '.wav', inlineSafe: false},
   'video/mp4': {ext: '.mp4', inlineSafe: false},
   'video/webm': {ext: '.webm', inlineSafe: false},
 };
@@ -64,6 +66,9 @@ interface StoredUser {
   createdAt: number;
   lastSeen: number;
   contactIds: string[];
+  blockedIds?: string[];
+  showLastSeen?: boolean;
+  showOnline?: boolean;
 }
 
 interface StoredAttachment {
@@ -94,6 +99,7 @@ interface StoredStory {
   userId: string;
   text: string;
   attachment?: StoredAttachment;
+  audioAttachment?: StoredAttachment;
   createdAt: number;
   expiresAt: number;
   viewerIds: string[];
@@ -385,9 +391,11 @@ function toPublicUser(u: StoredUser) {
     bio: u.bio,
     avatarColor: u.avatarColor,
     language: u.language,
-    online: isUserOnline(u.id),
-    lastSeen: u.lastSeen,
+    online: u.showOnline !== false && isUserOnline(u.id),
+    lastSeen: u.showLastSeen === false ? 0 : u.lastSeen,
     createdAt: u.createdAt,
+    showLastSeen: u.showLastSeen !== false,
+    showOnline: u.showOnline !== false,
   };
 }
 
@@ -690,6 +698,8 @@ app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
 app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
   const {displayName, bio, avatarColor, language} = req.body || {};
+  if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
+  if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
   if (typeof displayName === 'string') {
     const clean = displayName.trim().slice(0, 60);
     if (clean.length >= 2) user.displayName = clean;
@@ -707,12 +717,61 @@ app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
   res.json({user: toPublicUser(user)});
 });
 
+app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (!verifyPassword(currentPassword, user.passwordSalt, user.passwordHash)) {
+    res.status(403).json({error: 'Current password is incorrect'});
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({error: 'New password must be between 8 and 128 characters'});
+    return;
+  }
+  const next = hashPassword(newPassword);
+  user.passwordSalt = next.salt;
+  user.passwordHash = next.hash;
+  scheduleSave();
+  res.json({ok: true});
+});
+
+app.get('/api/blocked', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const blocked = (user.blockedIds || [])
+    .map((id) => store.users.find((item) => item.id === id))
+    .filter((item): item is StoredUser => Boolean(item))
+    .map(toPublicUser);
+  res.json({users: blocked});
+});
+
+app.post('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const targetId = String(req.params.userId);
+  if (targetId === user.id || !store.users.some((item) => item.id === targetId)) {
+    res.status(400).json({error: 'Invalid user to block'});
+    return;
+  }
+  user.blockedIds = Array.from(new Set([...(user.blockedIds || []), targetId]));
+  scheduleSave();
+  res.json({ok: true});
+});
+
+app.delete('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  user.blockedIds = (user.blockedIds || []).filter((id) => id !== String(req.params.userId));
+  scheduleSave();
+  res.json({ok: true});
+});
+
 // Users & Contacts
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const me = store.users.find((u) => u.id === req.userId)!;
+  const blockedIds = new Set([...(me.blockedIds || [])]);
   const matches = store.users
     .filter((u) => u.id !== me.id)
+    .filter((u) => !blockedIds.has(u.id) && !(u.blockedIds || []).includes(me.id))
     .filter((u) => {
       if (!q) return true;
       return (
@@ -734,6 +793,7 @@ app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {
   const contacts = me.contactIds
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
+    .filter((u) => !(me.blockedIds || []).includes(u.id) && !(u.blockedIds || []).includes(me.id))
     .map((u) => ({...toPublicUser(u), isContact: true}));
   res.json({contacts});
 });
@@ -748,6 +808,10 @@ app.post('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) =
   const target = store.users.find((u) => u.id === targetId);
   if (!target) {
     res.status(404).json({error: 'User not found'});
+    return;
+  }
+  if ((me.blockedIds || []).includes(target.id) || (target.blockedIds || []).includes(me.id)) {
+    res.status(403).json({error: 'This user is blocked'});
     return;
   }
   if (!me.contactIds.includes(targetId)) {
@@ -768,8 +832,10 @@ app.delete('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res)
 // Conversations
 app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const user = store.users.find((item) => item.id === uid)!;
   const items = store.conversations
     .filter((c) => c.memberIds.includes(uid))
+    .filter((c) => c.type !== 'direct' || !c.memberIds.some((id) => id !== uid && ((user.blockedIds || []).includes(id) || (store.users.find((item) => item.id === id)?.blockedIds || []).includes(uid))))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((c) => buildConversationDto(c, uid));
   res.json({conversations: items});
@@ -785,6 +851,11 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
   const target = store.users.find((u) => u.id === targetUserId);
   if (!target) {
     res.status(404).json({error: 'User not found'});
+    return;
+  }
+  const user = store.users.find((item) => item.id === uid)!;
+  if ((user.blockedIds || []).includes(target.id) || (target.blockedIds || []).includes(uid)) {
+    res.status(403).json({error: 'This user is blocked'});
     return;
   }
   let existing = store.conversations.find(
@@ -976,6 +1047,15 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   if (!conv || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
+  }
+  if (conv.type === 'direct') {
+    const peerId = conv.memberIds.find((id) => id !== uid);
+    const sender = store.users.find((item) => item.id === uid);
+    const peer = store.users.find((item) => item.id === peerId);
+    if (peerId && (sender?.blockedIds?.includes(peerId) || peer?.blockedIds?.includes(uid))) {
+      res.status(403).json({error: 'This conversation is unavailable'});
+      return;
+    }
   }
   const {text, attachmentId, replyToId} = req.body || {};
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
@@ -1189,6 +1269,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
     user: toPublicUser(user),
     text: story.text,
     attachment: story.attachment,
+    audioAttachment: story.audioAttachment,
     createdAt: story.createdAt,
     expiresAt: story.expiresAt,
     viewerCount: viewerIds.length,
@@ -1219,7 +1300,7 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     scheduleSave();
   }
   const stories = active
-    .filter((story) => story.userId === uid || user.contactIds.includes(story.userId))
+    .filter((story) => story.userId === uid || (user.contactIds.includes(story.userId) && !(user.blockedIds || []).includes(story.userId) && !(store.users.find((item) => item.id === story.userId)?.blockedIds || []).includes(uid)))
     .map((story) => toStoryDto(story, uid))
     .filter((story): story is NonNullable<typeof story> => Boolean(story))
     .sort((a, b) => a.createdAt - b.createdAt);
@@ -1245,21 +1326,39 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   let attachment: StoredAttachment | undefined;
   if (attachmentId) {
     const meta = store.uploads[attachmentId];
-    if (!meta || meta.ownerId !== uid || !meta.mimeType.startsWith('image/')) {
-      res.status(400).json({error: 'Story image is invalid'});
+    if (!meta || meta.ownerId !== uid || !(meta.mimeType.startsWith('image/') || meta.mimeType.startsWith('video/'))) {
+      res.status(400).json({error: 'Story photo or video is invalid'});
       return;
     }
+    const kind = meta.mimeType.startsWith('video/') ? 'video' : 'image';
     attachment = {
       id: attachmentId,
       name: meta.name,
       mimeType: meta.mimeType,
       size: meta.size,
       url: `/api/uploads/${attachmentId}`,
-      kind: 'image',
+      kind,
     };
   }
-  if (!text && !attachment) {
-    res.status(400).json({error: 'A story needs text or an image'});
+  const audioAttachmentId = typeof req.body?.audioAttachmentId === 'string' ? req.body.audioAttachmentId : '';
+  let audioAttachment: StoredAttachment | undefined;
+  if (audioAttachmentId) {
+    const meta = store.uploads[audioAttachmentId];
+    if (!meta || meta.ownerId !== uid || !meta.mimeType.startsWith('audio/')) {
+      res.status(400).json({error: 'Story audio is invalid'});
+      return;
+    }
+    audioAttachment = {
+      id: audioAttachmentId,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: meta.size,
+      url: `/api/uploads/${audioAttachmentId}`,
+      kind: 'audio',
+    };
+  }
+  if (!text && !attachment && !audioAttachment) {
+    res.status(400).json({error: 'A story needs text, a photo, video, or audio'});
     return;
   }
   const now = Date.now();
@@ -1268,6 +1367,7 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     userId: uid,
     text,
     attachment,
+    audioAttachment,
     createdAt: now,
     expiresAt: now + 24 * 60 * 60 * 1000,
     viewerIds: [],
@@ -1296,7 +1396,7 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
   }
   const owner = store.users.find((item) => item.id === story.userId);
   const viewer = store.users.find((item) => item.id === uid);
-  if (story.userId !== uid && (!owner || !viewer?.contactIds.includes(owner.id))) {
+  if (story.userId !== uid && (!owner || !viewer?.contactIds.includes(owner.id) || viewer.blockedIds?.includes(owner.id) || owner.blockedIds?.includes(uid))) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -1318,7 +1418,7 @@ app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
   }
   const target = store.users.find((user) => user.id === targetId);
   const sender = store.users.find((user) => user.id === uid);
-  if (!target || !sender?.contactIds.includes(targetId)) {
+  if (!target || !sender?.contactIds.includes(targetId) || sender.blockedIds?.includes(targetId) || target.blockedIds?.includes(uid)) {
     res.status(403).json({error: 'Story owner is not a friend'});
     return;
   }
@@ -1518,11 +1618,15 @@ function broadcastPresence(userId: string) {
     }
   }
   for (const cid of user.contactIds) related.add(cid);
-  broadcastToUsers(Array.from(related), {
+  const recipients = Array.from(related).filter((recipientId) => {
+    const recipient = store.users.find((item) => item.id === recipientId);
+    return recipient && !(user.blockedIds || []).includes(recipientId) && !(recipient.blockedIds || []).includes(userId);
+  });
+  broadcastToUsers(recipients, {
     type: 'presence:update',
     userId,
-    online: isUserOnline(userId),
-    lastSeen: user.lastSeen,
+    online: user.showOnline !== false && isUserOnline(userId),
+    lastSeen: user.showLastSeen === false ? 0 : user.lastSeen,
   });
 }
 

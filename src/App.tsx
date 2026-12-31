@@ -4,7 +4,7 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Menu, MessageSquare, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
+import {ContactRound, Menu, MessageSquare, Pencil, PhoneCall, Search, Settings2, UserPlus, Users, X} from 'lucide-react';
 import {api, getAuthToken, setAuthToken} from './api';
 import {getLanguageOption, getStrings} from './i18n';
 import type {
@@ -66,6 +66,89 @@ function mergeMessages(serverMessages: Message[], localMessages: Message[], now 
   }
   return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
 }
+
+function sameMessages(left: Message[], right: Message[]): boolean {
+  return left.length === right.length && left.every((message, index) => {
+    const other = right[index];
+    return message.id === other.id && message.text === other.text && message.createdAt === other.createdAt &&
+      message.editedAt === other.editedAt && message.deleted === other.deleted &&
+      message.attachment?.id === other.attachment?.id && message.readBy.length === other.readBy.length &&
+      message.readBy.every((id, readIndex) => id === other.readBy[readIndex]);
+  });
+}
+
+function sameConversation(left: Conversation, right: Conversation): boolean {
+  return left.id === right.id && left.updatedAt === right.updatedAt && left.unreadCount === right.unreadCount &&
+    left.name === right.name && left.lastMessage?.id === right.lastMessage?.id &&
+    left.lastMessage?.createdAt === right.lastMessage?.createdAt && left.lastMessage?.text === right.lastMessage?.text &&
+    left.peer?.online === right.peer?.online && left.peer?.lastSeen === right.peer?.lastSeen &&
+    left.members.length === right.members.length && left.members.every((member, index) =>
+      member.id === right.members[index].id && member.online === right.members[index].online &&
+      member.lastSeen === right.members[index].lastSeen && member.displayName === right.members[index].displayName);
+}
+
+function sameConversationList(left: Conversation[], right: Conversation[]): boolean {
+  return left.length === right.length && left.every((item, index) => sameConversation(item, right[index]));
+}
+
+function sameStories(left: Story[], right: Story[]): boolean {
+  return left.length === right.length && left.every((story, index) => {
+    const other = right[index];
+    return story.id === other.id && story.viewerCount === other.viewerCount &&
+      story.viewedByMe === other.viewedByMe && story.expiresAt === other.expiresAt;
+  });
+}
+
+const ConversationListItem = React.memo(({
+  conversation,
+  selected,
+  isDark,
+  membersLabel,
+  unreadCount,
+  onSelect,
+}: {
+  conversation: Conversation;
+  selected: boolean;
+  isDark: boolean;
+  membersLabel: string;
+  unreadCount: number;
+  onSelect: (conversation: Conversation) => void;
+}) => {
+  const lastPreview = conversation.lastMessage
+    ? conversation.lastMessage.text || conversation.lastMessage.attachmentName || '📎'
+    : conversation.type === 'group'
+      ? `${conversation.members.length} ${membersLabel}`
+      : '';
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(conversation)}
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.99] ${
+        selected
+          ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
+          : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
+      }`}
+    >
+      <Avatar
+        name={conversation.name}
+        color={conversation.avatarColor}
+        size={50}
+        isGroup={conversation.type === 'group'}
+        online={conversation.peer?.online}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-bold text-[15px] truncate">{conversation.name}</span>
+          {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{new Date(conversation.lastMessage.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span>}
+        </div>
+        <div className="mt-0.5 flex items-center justify-between gap-2">
+          <span className="truncate text-xs opacity-65">{lastPreview}</span>
+          {unreadCount > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full border border-white/75 bg-gradient-to-b from-[#2c3a65] to-[#141d3c] px-1.5 text-[10px] font-bold text-white shadow-sm dark:border-white/15">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+        </div>
+      </div>
+    </button>
+  );
+});
 
 function playChime() {
   try {
@@ -129,6 +212,7 @@ export default function App() {
   const [showContacts, setShowContacts] = useState(false);
   const [showCallsHistory, setShowCallsHistory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [bottomTab, setBottomTab] = useState<'contacts' | 'calls' | 'chats' | 'settings'>('chats');
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const [incomingShare, setIncomingShare] = useState<SharePayload | null>(null);
 
@@ -173,6 +257,8 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.classList.toggle('corben-reduced-motion', localStorage.getItem('corben_reduced_motion') === 'true');
+    document.documentElement.style.setProperty('--corben-message-font-size', `${localStorage.getItem('corben_message_font_size') || '14'}px`);
     localStorage.setItem('corben_theme', theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#141b35' : '#edf0f6');
@@ -430,7 +516,10 @@ export default function App() {
         const conversationId = String(data.conversationId || '');
         const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
         if (activeCallRef.current?.callId === callId) return;
-        playChime();
+        if (localStorage.getItem('corben_calls_sound') !== 'false') playChime();
+        if (localStorage.getItem('corben_browser_alerts') === 'true' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('CORBEN', {body: fromUser.displayName, tag: `call-${callId}`});
+        }
         setActiveCall({
           callId,
           conversationId,
@@ -529,8 +618,9 @@ export default function App() {
         if (type === 'conversation:updated' && data.conversation) {
           const conv = data.conversation as Conversation;
           setConversations((prev) => {
-            const exists = prev.some((c) => c.id === conv.id);
-            const next = exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+            const existing = prev.find((item) => item.id === conv.id);
+            if (existing && sameConversation(existing, conv)) return prev;
+            const next = existing ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
             return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
           });
         } else if (type === 'conversation:removed') {
@@ -539,54 +629,65 @@ export default function App() {
           if (activeConvIdRef.current === convId) setActiveConvId(null);
         } else if (type === 'message:created' && data.message) {
           const msg = data.message as Message;
+          if (msg.senderId !== currentUser.id) {
+            if (localStorage.getItem('corben_calls_sound') !== 'false') playChime();
+            if (document.hidden && localStorage.getItem('corben_browser_alerts') === 'true' && 'Notification' in window && Notification.permission === 'granted') {
+              new Notification('CORBEN', {body: msg.text || msg.attachment?.name || 'New message', tag: `message-${msg.id}`});
+            }
+          }
           setMessagesByConv((prev) => {
             const list = prev[msg.conversationId] || [];
             if (list.some((m) => m.id === msg.id)) return prev;
-            return {...prev, [msg.conversationId]: [...list, msg]};
+            return {...prev, [msg.conversationId]: [...list, msg].sort((a, b) => a.createdAt - b.createdAt)};
           });
           if (activeConvIdRef.current === msg.conversationId && msg.senderId !== currentUser.id) {
             void api.markRead(msg.conversationId);
           }
         } else if (type === 'message:updated' && data.message) {
           const message = data.message as Message;
-          setMessagesByConv((prev) => ({
-            ...prev,
-            [message.conversationId]: (prev[message.conversationId] || []).map((item) =>
-              item.id === message.id ? message : item,
-            ),
-          }));
+          setMessagesByConv((prev) => {
+            const current = prev[message.conversationId] || [];
+            if (!current.some((item) => item.id === message.id && (
+              item.text !== message.text || item.editedAt !== message.editedAt
+            ))) return prev;
+            return {...prev, [message.conversationId]: current.map((item) => item.id === message.id ? message : item)};
+          });
         } else if (type === 'message:deleted') {
           const convId = String(data.conversationId || '');
           const msgId = String(data.messageId || '');
-          setMessagesByConv((prev) => ({
-            ...prev,
-            [convId]: (prev[convId] || []).filter((m) => m.id !== msgId),
-          }));
+          setMessagesByConv((prev) => {
+            const current = prev[convId] || [];
+            const next = current.filter((m) => m.id !== msgId);
+            return next.length === current.length ? prev : {...prev, [convId]: next};
+          });
         } else if (type === 'conversation:read') {
           const convId = String(data.conversationId || '');
           const readerId = String(data.userId || '');
-          setMessagesByConv((prev) => ({
-            ...prev,
-            [convId]: (prev[convId] || []).map((m) =>
-              m.readBy.includes(readerId) ? m : {...m, readBy: [...m.readBy, readerId]},
-            ),
-          }));
+          setMessagesByConv((prev) => {
+            const current = prev[convId] || [];
+            if (!current.some((message) => !message.readBy.includes(readerId))) return prev;
+            return {...prev, [convId]: current.map((message) =>
+              message.readBy.includes(readerId) ? message : {...message, readBy: [...message.readBy, readerId]},
+            )};
+          });
         } else if (type === 'presence:update') {
           const uid = String(data.userId || '');
           const online = Boolean(data.online);
           const lastSeen = Number(data.lastSeen || Date.now());
-          setConversations((prev) =>
-            prev.map((c) => ({
+          setConversations((prev) => {
+            const next = prev.map((c) => ({
               ...c,
               peer: c.peer && c.peer.id === uid ? {...c.peer, online, lastSeen} : c.peer,
               members: c.members.map((m) => (m.id === uid ? {...m, online, lastSeen} : m)),
-            })),
-          );
+            }));
+            return sameConversationList(prev, next) ? prev : next;
+          });
         } else if (type === 'typing:start' || type === 'typing:stop') {
           const convId = String(data.conversationId || '');
           const uid = String(data.userId || '');
           setTypingByConv((prev) => {
             const curr = new Set(prev[convId] || []);
+            if (curr.has(uid) === (type === 'typing:start')) return prev;
             if (type === 'typing:start') curr.add(uid);
             else curr.delete(uid);
             return {...prev, [convId]: Array.from(curr)};
@@ -620,7 +721,7 @@ export default function App() {
     const loadConversations = useCallback(async () => {
     try {
       const {conversations: list} = await api.getConversations();
-      setConversations(list);
+      setConversations((prev) => sameConversationList(prev, list) ? prev : list);
       try {
         localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
       } catch {
@@ -634,7 +735,7 @@ export default function App() {
   const loadStories = useCallback(async () => {
     try {
       const {stories: storyList} = await api.getStories();
-      setStories(storyList);
+      setStories((prev) => sameStories(prev, storyList) ? prev : storyList);
     } catch {
       // Story polling should not block chat and call synchronization.
     }
@@ -726,7 +827,7 @@ export default function App() {
       inFlight = true;
       try {
         const {conversations: list} = await api.getConversations();
-        setConversations(list);
+        setConversations((prev) => sameConversationList(prev, list) ? prev : list);
         try {
           localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
         } catch {
@@ -738,7 +839,9 @@ export default function App() {
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
           setMessagesByConv((prev) => {
-            return {...prev, [currentConvId]: mergeMessages(messages, prev[currentConvId] || [])};
+            const merged = mergeMessages(messages, prev[currentConvId] || []);
+            if (sameMessages(prev[currentConvId] || [], merged)) return prev;
+            return {...prev, [currentConvId]: merged};
           });
           if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
             void api.markRead(currentConvId);
@@ -793,7 +896,10 @@ export default function App() {
     setFabOpen(false);
     try {
       const {messages} = await api.getMessages(conv.id);
-      setMessagesByConv((prev) => ({...prev, [conv.id]: mergeMessages(messages, prev[conv.id] || [])}));
+      setMessagesByConv((prev) => {
+        const merged = mergeMessages(messages, prev[conv.id] || []);
+        return sameMessages(prev[conv.id] || [], merged) ? prev : {...prev, [conv.id]: merged};
+      });
       if (conv.unreadCount > 0) {
         await api.markRead(conv.id);
       }
@@ -1014,6 +1120,48 @@ export default function App() {
     () => conversations.find((c) => c.id === activeConvId) || null,
     [conversations, activeConvId],
   );
+  const handleMessageSent = useCallback((message: Message) => {
+    setMessagesByConv((prev) => {
+      const current = prev[message.conversationId] || [];
+      if (current.some((item) => item.id === message.id)) return prev;
+      return {...prev, [message.conversationId]: [...current, message].sort((a, b) => a.createdAt - b.createdAt)};
+    });
+  }, []);
+  const handleMessageUpdated = useCallback((message: Message) => {
+    setMessagesByConv((prev) => {
+      const current = prev[message.conversationId] || [];
+      if (!current.some((item) => item.id === message.id && (item.text !== message.text || item.editedAt !== message.editedAt))) return prev;
+      return {...prev, [message.conversationId]: current.map((item) => item.id === message.id ? message : item)};
+    });
+  }, []);
+  const handleMessageDeleted = useCallback((messageId: string) => {
+    if (!activeConvId) return;
+    setMessagesByConv((prev) => {
+      const current = prev[activeConvId] || [];
+      const next = current.filter((item) => item.id !== messageId);
+      return next.length === current.length ? prev : {...prev, [activeConvId]: next};
+    });
+  }, [activeConvId]);
+  const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
+  const handleLanguageChanged = useCallback(async (nextLang: string) => {
+    setLang(nextLang);
+    if (!currentUser) return;
+    const {user} = await api.updateProfile({language: nextLang});
+    setCurrentUser(user);
+  }, [currentUser]);
+  const handleStoryReply = useCallback((conversation: Conversation) => {
+    setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
+    void openConversation(conversation);
+  }, [openConversation]);
+  const handleBackConversation = useCallback(() => setActiveConvId(null), []);
+  const handleConversationCall = useCallback((callType: CallType) => {
+    if (activeConv?.peer) void startCall(activeConv.id, activeConv.peer, callType);
+  }, [activeConv, startCall]);
+  const handleOpenGroupInfo = useCallback(() => setShowGroupInfo(true), []);
+  const handleTyping = useCallback((active: boolean) => {
+    if (!activeConv) return;
+    sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: activeConv.id});
+  }, [activeConv, sendWs]);
 
   // Render Onboarding
   if (view === 'onboarding') {
@@ -1185,11 +1333,8 @@ export default function App() {
             stories={stories}
             currentUser={currentUser}
             isRtl={isRtl}
-            onStoriesChanged={() => void loadStories()}
-            onReplySent={(conversation) => {
-              setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
-              void openConversation(conversation);
-            }}
+            onStoriesChanged={handleStoriesChanged}
+            onReplySent={handleStoryReply}
           />
           {filteredConversations.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
@@ -1209,57 +1354,18 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="space-y-1.5 pb-24">
+            <div className="space-y-1.5 pb-32">
               {filteredConversations.map((conv) => {
-                const selected = conv.id === activeConvId;
-                const lastPreview = conv.lastMessage
-                  ? conv.lastMessage.text || conv.lastMessage.attachmentName || '📎'
-                  : conv.type === 'group'
-                    ? `${conv.members.length} ${t.members}`
-                    : '';
                 return (
-                  <button
+                  <ConversationListItem
                     key={conv.id}
-                    onClick={() => void openConversation(conv)}
-                    className={`w-full flex items-center gap-3 p-3 rounded-2xl transition text-start ${
-                      selected
-                        ? isDark
-                          ? 'bg-white/14'
-                          : 'bg-white shadow-sm'
-                        : isDark
-                          ? 'hover:bg-white/7'
-                          : 'hover:bg-white/65'
-                    }`}
-                  >
-                    <Avatar
-                      name={conv.name}
-                      color={conv.avatarColor}
-                      size={50}
-                      isGroup={conv.type === 'group'}
-                      online={conv.peer?.online}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[15px] truncate">{conv.name}</span>
-                        {conv.lastMessage && (
-                          <span className="text-[11px] opacity-60 shrink-0 tabular-nums">
-                            {new Date(conv.lastMessage.createdAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <span className="text-xs opacity-65 truncate">{lastPreview}</span>
-                        {conv.unreadCount > 0 && (
-                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#7261e6] text-white text-[11px] font-bold flex items-center justify-center tabular-nums">
-                            {conv.unreadCount}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </button>
+                    conversation={conv}
+                    selected={conv.id === activeConvId}
+                    isDark={isDark}
+                    membersLabel={t.members}
+                    unreadCount={conv.unreadCount}
+                    onSelect={openConversation}
+                  />
                 );
               })}
             </div>
@@ -1267,7 +1373,7 @@ export default function App() {
         </div>
 
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
-        <div className="absolute bottom-5 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
+        <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
           {fabOpen && (
             <div className="p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
               <button
@@ -1301,6 +1407,38 @@ export default function App() {
             {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
           </button>
         </div>
+
+        <nav
+          aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
+          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[26px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
+        >
+          {([
+            {id: 'contacts', icon: ContactRound, label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
+            {id: 'calls', icon: PhoneCall, label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
+            {id: 'chats', icon: MessageSquare, label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
+            {id: 'settings', icon: Settings2, label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
+          ] as const).map(({id, icon: Icon, label, action}) => {
+            const active = bottomTab === id;
+            const unread = id === 'chats' ? conversations.reduce((sum, item) => sum + item.unreadCount, 0) : 0;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={action}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] duration-200 transform-gpu ${
+                  active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="h-[19px] w-[19px]" />
+                  {unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
+                </span>
+                <span className="max-w-full truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
@@ -1313,38 +1451,14 @@ export default function App() {
             typingUserIds={typingByConv[activeConv.id] || []}
             isRtl={isRtl}
             t={t}
-            onBack={() => setActiveConvId(null)}
-            onCall={(callType) => {
-              if (activeConv.peer) {
-                void startCall(activeConv.id, activeConv.peer, callType);
-              }
-            }}
-            onOpenGroupInfo={() => setShowGroupInfo(true)}
-            onShare={(payload) => void handleShare(payload)}
-            onTyping={(active) =>
-              sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: activeConv.id})
-            }
-            onMessageSent={(msg) => {
-              setMessagesByConv((prev) => {
-                const list = prev[msg.conversationId] || [];
-                if (list.some((m) => m.id === msg.id)) return prev;
-                return {...prev, [msg.conversationId]: [...list, msg]};
-              });
-            }}
-            onMessageUpdated={(message) => {
-              setMessagesByConv((prev) => ({
-                ...prev,
-                [message.conversationId]: (prev[message.conversationId] || []).map((item) =>
-                  item.id === message.id ? message : item,
-                ),
-              }));
-            }}
-            onDeleteMessage={(msgId) => {
-              setMessagesByConv((prev) => ({
-                ...prev,
-                [activeConv.id]: (prev[activeConv.id] || []).filter((item) => item.id !== msgId),
-              }));
-            }}
+            onBack={handleBackConversation}
+            onCall={handleConversationCall}
+            onOpenGroupInfo={handleOpenGroupInfo}
+            onShare={handleShare}
+            onTyping={handleTyping}
+            onMessageSent={handleMessageSent}
+            onMessageUpdated={handleMessageUpdated}
+            onDeleteMessage={handleMessageDeleted}
           />
         ) : (
           <div
@@ -1446,11 +1560,14 @@ export default function App() {
         open={showSettings}
         user={currentUser}
         theme={theme}
+        lang={lang}
+        isRtl={isRtl}
         t={t}
         onClose={() => setShowSettings(false)}
         onToggleTheme={toggleTheme}
         onUserUpdated={setCurrentUser}
         onShareApp={handleShareApp}
+        onLanguageChanged={handleLanguageChanged}
       />
 
       <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} t={t} />

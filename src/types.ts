@@ -16,6 +16,8 @@ export interface PublicUser {
   lastSeen: number;
   createdAt: number;
   isContact?: boolean;
+  showLastSeen?: boolean;
+  showOnline?: boolean;
 }
 
 export interface Attachment {
@@ -46,6 +48,7 @@ export interface Story {
   user: PublicUser;
   text: string;
   attachment?: Attachment;
+  audioAttachment?: Attachment;
   createdAt: number;
   expiresAt: number;
   viewerCount: number;
