@@ -8,6 +8,7 @@ import {safeUrl} from '../utils/share';
 interface StoriesBarProps {
   stories: Story[];
   currentUser: PublicUser;
+  isRtl: boolean;
   onStoriesChanged: () => void;
   onReplySent: (conversation: Conversation) => void;
 }
@@ -33,7 +34,7 @@ function readImage(file: File): Promise<string> {
   });
 }
 
-export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, onStoriesChanged, onReplySent}) => {
+export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isRtl, onStoriesChanged, onReplySent}) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [mode, setMode] = useState<StoryMode>('photo');
@@ -164,25 +165,25 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, onS
   return (
     <>
       <div className="flex gap-4 overflow-x-auto corben-scroll px-4 py-4 border-b border-black/5 dark:border-white/10">
-        <div className="relative w-[68px] shrink-0 flex flex-col items-center gap-1.5">
-          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label="View my status" className="relative rounded-full p-[3px] bg-slate-300/80 dark:bg-white/20">
+        <div className="relative w-[72px] shrink-0 flex flex-col items-center gap-1.5">
+          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={isRtl ? 'عرض حالتي' : 'View my status'} className="relative rounded-full p-[3px] bg-slate-300/80 dark:bg-white/20">
             <span className="block rounded-full bg-[#edf0f6] dark:bg-[#151c38] p-[2px]">
-              <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={54} />
+              <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} />
             </span>
           </button>
-          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setText(''); setComposerOpen(true); }} className="absolute top-[38px] start-[38px] z-10 w-6 h-6 rounded-full bg-[#7261e6] text-white flex items-center justify-center border-2 border-[#edf0f6] dark:border-[#151c38] shadow" aria-label="Add status">
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setText(''); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 w-6 h-6 rounded-full bg-[#7261e6] text-white flex items-center justify-center border-2 border-[#edf0f6] dark:border-[#151c38] shadow" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
             <Plus className="w-4 h-4" />
           </button>
-          <span className="max-w-full truncate text-[11px] font-medium">{ownStories ? 'My Status' : 'Add Status'}</span>
+          <span className="max-w-full truncate text-[11px] font-medium">{isRtl ? 'حالتي' : 'My Status'}</span>
         </div>
         {owners.filter((items) => items[0]?.userId !== currentUser.id).map((items) => {
           const story = items[items.length - 1];
           const viewed = items.every((item) => item.viewedByMe);
           return (
-            <button key={story.userId} type="button" onClick={() => showStory(items, 0)} className="w-[68px] shrink-0 flex flex-col items-center gap-1.5">
+            <button key={story.userId} type="button" onClick={() => showStory(items, 0)} className="w-[72px] shrink-0 flex flex-col items-center gap-1.5">
               <span className={`rounded-full p-[3px] ${viewed ? 'bg-slate-300 dark:bg-white/25' : 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600'}`}>
                 <span className="block rounded-full bg-[#edf0f6] dark:bg-[#151c38] p-[2px]">
-                  <Avatar name={story.user.displayName} color={story.user.avatarColor} size={54} />
+                  <Avatar name={story.user.displayName} color={story.user.avatarColor} size={58} />
                 </span>
               </span>
               <span className="max-w-full truncate text-[11px] font-medium">{story.user.displayName}</span>

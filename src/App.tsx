@@ -57,6 +57,16 @@ const RTC_CONFIG: RTCConfiguration = {
   ],
 };
 
+function mergeMessages(serverMessages: Message[], localMessages: Message[], now = Date.now()): Message[] {
+  const merged = new Map(serverMessages.map((message) => [message.id, message]));
+  for (const local of localMessages) {
+    if (!merged.has(local.id) && now - local.createdAt <= 15_000) {
+      merged.set(local.id, local);
+    }
+  }
+  return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
+}
+
 function playChime() {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
@@ -728,17 +738,7 @@ export default function App() {
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
           setMessagesByConv((prev) => {
-            const merged = new Map(messages.map((message) => [message.id, message]));
-            const now = Date.now();
-            for (const local of prev[currentConvId] || []) {
-              if (local.senderId === currentUser.id && now - local.createdAt <= 6_000 && !merged.has(local.id)) {
-                merged.set(local.id, local);
-              }
-            }
-            return {
-              ...prev,
-              [currentConvId]: Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt),
-            };
+            return {...prev, [currentConvId]: mergeMessages(messages, prev[currentConvId] || [])};
           });
           if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
             void api.markRead(currentConvId);
@@ -793,7 +793,7 @@ export default function App() {
     setFabOpen(false);
     try {
       const {messages} = await api.getMessages(conv.id);
-      setMessagesByConv((prev) => ({...prev, [conv.id]: messages}));
+      setMessagesByConv((prev) => ({...prev, [conv.id]: mergeMessages(messages, prev[conv.id] || [])}));
       if (conv.unreadCount > 0) {
         await api.markRead(conv.id);
       }
@@ -1184,6 +1184,7 @@ export default function App() {
           <StoriesBar
             stories={stories}
             currentUser={currentUser}
+            isRtl={isRtl}
             onStoriesChanged={() => void loadStories()}
             onReplySent={(conversation) => {
               setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
