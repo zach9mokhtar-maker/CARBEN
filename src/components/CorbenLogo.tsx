@@ -6,11 +6,14 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-let cachedTransparentLogo: string | null = null;
+const LOGO_CACHE_KEY = 'corben_transparent_logo_v1';
+
+let cachedTransparentLogo: string | null =
+  typeof window !== 'undefined' ? window.sessionStorage.getItem(LOGO_CACHE_KEY) : null;
 
 /**
- * Official CORBEN 3D emblem using edge flood-fill background removal so the
- * exact 3D metallic artwork, bottom-right pointer, and inner hollow ring stay 100% intact.
+ * Official CORBEN 3D emblem using edge flood-fill background removal with session caching
+ * and zero-flash rendering so the white tile never flashes on page refresh.
  */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
   const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
@@ -61,7 +64,6 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           }
         };
 
-        // Seed flood-fill from all 4 outer edges of the image
         for (let x = 0; x < w; x++) {
           pushIfBg(x, 0);
           pushIfBg(x, h - 1);
@@ -83,7 +85,6 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           pushIfBg(x, y + 1);
         }
 
-        // Soften 1px anti-aliased edge around the removed background
         for (let y = 1; y < h - 1; y++) {
           for (let x = 1; x < w - 1; x++) {
             const idx = y * w + x;
@@ -106,9 +107,15 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         ctx.putImageData(imageData, 0, 0);
         const dataUrl = canvas.toDataURL('image/png');
         cachedTransparentLogo = dataUrl;
+        try {
+          window.sessionStorage.setItem(LOGO_CACHE_KEY, dataUrl);
+        } catch {
+          // ignore storage quota
+        }
         if (!cancelled) setCleanSrc(dataUrl);
       } catch {
-        // Fallback handled via CSS blend
+        // Fallback if canvas fails
+        if (!cancelled) setCleanSrc(RAW_LOGO_SRC);
       }
     };
     img.src = RAW_LOGO_SRC;
@@ -122,16 +129,16 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
       className={`inline-flex items-center justify-center select-none ${className}`}
       style={{width: size, height: size}}
     >
-      <img
-        src={cleanSrc || RAW_LOGO_SRC}
-        alt="CORBEN"
-        width={size}
-        height={size}
-        referrerPolicy="no-referrer"
-        className={`w-full h-full object-contain drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] ${
-          cleanSrc ? 'scale-[1.42]' : 'rounded-full mix-blend-multiply'
-        }`}
-      />
+      {cleanSrc && (
+        <img
+          src={cleanSrc}
+          alt="CORBEN"
+          width={size}
+          height={size}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain scale-[1.42] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
+        />
+      )}
     </div>
   );
 };
