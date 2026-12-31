@@ -518,6 +518,7 @@ app.post('/api/auth/send-otp', async (req, res) => {
     res.status(502).json({error: `Email delivery failed: ${detail}`});
   }
 });
+app.post('/api/auth/register', (req, res) => {
 
   const {identifier, authMethod, phoneCode, password, displayName, language, otp} = req.body || {};
   if (
