@@ -85,6 +85,8 @@ interface StoredMessage {
   readBy: string[];
   createdAt: number;
   deleted?: boolean;
+    deletedForUserIds?: string[];
+
 }
 
 interface StoredConversation {
@@ -898,7 +900,8 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
   }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
   const items = store.messages
-    .filter((m) => m.conversationId === conv.id && !m.deleted)
+      .filter((m) => m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid))
+
     .slice(-limit);
   res.json({messages: items});
 });
@@ -989,6 +992,7 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
 
 app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const scope = req.query.scope === 'me' ? 'me' : 'everyone';
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
@@ -999,8 +1003,14 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
     res.status(404).json({error: 'Message not found'});
     return;
   }
+  if (scope === 'me') {
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+    scheduleSave();
+    res.json({ok: true, scope: 'me'});
+    return;
+  }
   if (msg.senderId !== uid && !conv.adminIds.includes(uid)) {
-    res.status(403).json({error: 'Not allowed to delete this message'});
+    res.status(403).json({error: 'Not allowed to delete for everyone'});
     return;
   }
   msg.deleted = true;
@@ -1009,8 +1019,9 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
-  res.json({ok: true});
+  res.json({ok: true, scope: 'everyone'});
 });
+
 
 // Secure Uploads (<= 5MB)
 app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
