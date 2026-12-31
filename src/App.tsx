@@ -41,7 +41,20 @@ import {
 } from './components/AppModals';
 
 const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [{urls: 'stun:stun.l.google.com:19302'}, {urls: 'stun:stun1.l.google.com:19302'}],
+  iceServers: [
+    {urls: 'stun:stun.l.google.com:19302'},
+    {urls: 'stun:stun1.l.google.com:19302'},
+    {
+      urls: [
+        'turn:openrelay.metered.ca:80',
+        'turn:openrelay.metered.ca:80?transport=tcp',
+        'turn:openrelay.metered.ca:443',
+        'turn:openrelay.metered.ca:443?transport=tcp',
+      ],
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+  ],
 };
 
 function playChime() {
@@ -124,9 +137,15 @@ export default function App() {
   const activeCallRef = useRef<ActiveCallState | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingCandidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outgoingIceRef = useRef<{callId: string; candidates: RTCIceCandidateInit[]}>({callId: '', candidates: []});
+  const iceBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disconnectedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iceRestartingRef = useRef(false);
+  const pendingCallSignalsRef = useRef<Array<Record<string, unknown>>>([]);
+  const flushingCallSignalsRef = useRef(false);
   const tokenRef = useRef<string | null>(null);
   const processedCallSignalsRef = useRef(new Set<string>());
-  const callSignalQueueRef = useRef(Promise.resolve());
 
   activeCallRef.current = activeCall;
   activeConvIdRef.current = activeConvId;
@@ -173,34 +192,118 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const flushOutboundCallSignals = useCallback(async () => {
+    if (flushingCallSignalsRef.current) return;
+    flushingCallSignalsRef.current = true;
+    try {
+      while (pendingCallSignalsRef.current.length) {
+        const signal = pendingCallSignalsRef.current[0];
+        let lastError: unknown;
+        let delivered = false;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            await api.sendCallSignal(signal);
+            delivered = true;
+            break;
+          } catch (err) {
+            lastError = err;
+            if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+          }
+        }
+        if (!delivered) {
+          setActiveCall((prev) =>
+            prev ? {...prev, error: lastError instanceof Error ? lastError.message : 'Call signaling failed; retrying'} : prev,
+          );
+          return;
+        }
+        if (pendingCallSignalsRef.current[0]?.clientSignalId === signal.clientSignalId) {
+          pendingCallSignalsRef.current.shift();
+        }
+      }
+    } finally {
+      flushingCallSignalsRef.current = false;
+    }
+  }, []);
+
   const sendWs = useCallback((payload: unknown) => {
     const data = payload as Record<string, unknown>;
     if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
-      const signal = {...data};
+      const signal: Record<string, unknown> = {...data, clientSignalId: crypto.randomUUID()};
       const candidate = signal.candidate;
       if (candidate && typeof candidate === 'object' && 'toJSON' in candidate && typeof candidate.toJSON === 'function') {
         signal.candidate = candidate.toJSON();
       }
-      callSignalQueueRef.current = callSignalQueueRef.current
-        .then(() => api.sendCallSignal(signal))
-        .then(() => undefined)
-        .catch((err: unknown) => {
-          setActiveCall((prev) =>
-            prev
-              ? {...prev, error: err instanceof Error ? err.message : 'Call signaling failed'}
-              : prev,
-          );
-        });
+      pendingCallSignalsRef.current.push(signal);
+      void flushOutboundCallSignals();
       return;
     }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }
+  }, [flushOutboundCallSignals]);
+
+  const flushIceCandidates = useCallback((callId: string) => {
+    if (iceBatchTimerRef.current) {
+      clearTimeout(iceBatchTimerRef.current);
+      iceBatchTimerRef.current = null;
+    }
+    if (outgoingIceRef.current.callId !== callId || outgoingIceRef.current.candidates.length === 0) return;
+    const candidates = outgoingIceRef.current.candidates.splice(0);
+    sendWs({type: 'call:ice', callId, candidates});
+  }, [sendWs]);
+
+  const restartCallIce = useCallback(async (callId: string) => {
+    const pc = pcRef.current;
+    if (!pc || activeCallRef.current?.callId !== callId || iceRestartingRef.current) return;
+    iceRestartingRef.current = true;
+    try {
+      setActiveCall((prev) => (prev?.callId === callId ? {...prev, phase: 'connecting'} : prev));
+      pc.restartIce();
+      const offer = await pc.createOffer({iceRestart: true});
+      await pc.setLocalDescription(offer);
+      sendWs({type: 'call:offer', callId, sdp: offer});
+    } catch (err) {
+      setActiveCall((prev) =>
+        prev?.callId === callId
+          ? {...prev, error: err instanceof Error ? err.message : 'Could not restart the call connection'}
+          : prev,
+      );
+    } finally {
+      iceRestartingRef.current = false;
+    }
+  }, [sendWs]);
+
+  const applyPendingIceCandidates = useCallback(async (pc: RTCPeerConnection) => {
+    const pending = pendingCandidatesRef.current.splice(0);
+    const failed: RTCIceCandidateInit[] = [];
+    for (const candidate of pending) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        failed.push(candidate);
+      }
+    }
+    if (failed.length) {
+      pendingCandidatesRef.current.unshift(...failed);
+      if (!pendingCandidateTimerRef.current) {
+        pendingCandidateTimerRef.current = setTimeout(() => {
+          pendingCandidateTimerRef.current = null;
+          if (pcRef.current === pc && pc.remoteDescription) void applyPendingIceCandidates(pc);
+        }, 500);
+      }
+    }
   }, []);
 
-
   const cleanupCallMedia = useCallback(() => {
+    if (iceBatchTimerRef.current) clearTimeout(iceBatchTimerRef.current);
+    if (disconnectedTimerRef.current) clearTimeout(disconnectedTimerRef.current);
+    if (pendingCandidateTimerRef.current) clearTimeout(pendingCandidateTimerRef.current);
+    iceBatchTimerRef.current = null;
+    disconnectedTimerRef.current = null;
+    pendingCandidateTimerRef.current = null;
+    outgoingIceRef.current = {callId: '', candidates: []};
+    iceRestartingRef.current = false;
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
@@ -220,20 +323,30 @@ export default function App() {
   }, []);
 
   const acquireLocalMedia = useCallback(async (callType: CallType, facing: 'user' | 'environment' = 'user') => {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error(t.mediaUnavailable);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: callType === 'video' ? {facingMode: facing} : false,
       });
+      if (!stream.getAudioTracks().length || (callType === 'video' && !stream.getVideoTracks().length)) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error(t.mediaPermissionDenied);
+      }
       localStreamRef.current = stream;
       setLocalStream(stream);
       setAudioEnabled(true);
       setVideoEnabled(callType === 'video');
       return stream;
-    } catch {
-      return null;
+    } catch (err) {
+      if (err instanceof Error && err.message === t.mediaPermissionDenied) throw err;
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        throw new Error(t.mediaPermissionDenied);
+      }
+      throw err instanceof Error ? err : new Error(t.mediaUnavailable);
     }
-  }, []);
+  }, [t.mediaPermissionDenied, t.mediaUnavailable]);
 
   const createPeerConnection = useCallback(
     (callId: string) => {
@@ -259,13 +372,44 @@ export default function App() {
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
-          sendWs({type: 'call:ice', callId, candidate: ev.candidate});
+          if (outgoingIceRef.current.callId !== callId) {
+            outgoingIceRef.current = {callId, candidates: []};
+          }
+          outgoingIceRef.current.candidates.push(ev.candidate.toJSON());
+          if (iceBatchTimerRef.current) clearTimeout(iceBatchTimerRef.current);
+          iceBatchTimerRef.current = setTimeout(() => flushIceCandidates(callId), 100);
+        } else {
+          flushIceCandidates(callId);
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        const state = pc.connectionState;
+        setActiveCall((prev) => {
+          if (!prev || prev.callId !== callId) return prev;
+          if (state === 'connected') {
+            return {...prev, phase: 'active', startedAt: prev.startedAt || Date.now(), connectionState: state, error: undefined};
+          }
+          if (state === 'connecting' || state === 'new') {
+            return {...prev, phase: 'connecting', connectionState: state};
+          }
+          if (state === 'disconnected' || state === 'failed') {
+            return {...prev, phase: 'connecting', connectionState: state};
+          }
+          return {...prev, connectionState: state};
+        });
+        if (disconnectedTimerRef.current) clearTimeout(disconnectedTimerRef.current);
+        if (state === 'failed') {
+          void restartCallIce(callId);
+        } else if (state === 'disconnected') {
+          disconnectedTimerRef.current = setTimeout(() => void restartCallIce(callId), 5000);
+        } else if (state === 'connected') {
+          iceRestartingRef.current = false;
         }
       };
 
       return pc;
     },
-    [sendWs],
+    [flushIceCandidates, restartCallIce],
   );
   const handleCallSignalEvent = useCallback(
     async (data: Record<string, unknown>) => {
@@ -306,29 +450,37 @@ export default function App() {
         if (!call || call.callId !== String(data.callId || '')) return;
         const pc = pcRef.current || createPeerConnection(call.callId);
         await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
-        for (const cand of pendingCandidatesRef.current) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
-        }
-        pendingCandidatesRef.current = [];
+        await applyPendingIceCandidates(pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         sendWs({type: 'call:answer', callId: call.callId, sdp: answer});
-        setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+        setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
       } else if (type === 'call:answer') {
         const call = activeCallRef.current;
         if (!call || !pcRef.current || call.callId !== String(data.callId || '')) return;
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
-        for (const cand of pendingCandidatesRef.current) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
-        }
-        pendingCandidatesRef.current = [];
-        setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+        await applyPendingIceCandidates(pcRef.current);
+        setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
       } else if (type === 'call:ice' && data.candidate) {
         const cand = data.candidate as RTCIceCandidateInit;
         if (pcRef.current && pcRef.current.remoteDescription) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          try {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            pendingCandidatesRef.current.push(cand);
+          }
         } else {
           pendingCandidatesRef.current.push(cand);
+        }
+      } else if (type === 'call:ice' && Array.isArray(data.candidates)) {
+        const candidates = data.candidates.filter((candidate): candidate is RTCIceCandidateInit =>
+          Boolean(candidate && typeof candidate === 'object'),
+        );
+        if (pcRef.current && pcRef.current.remoteDescription) {
+          pendingCandidatesRef.current.push(...candidates);
+          await applyPendingIceCandidates(pcRef.current);
+        } else {
+          pendingCandidatesRef.current.push(...candidates);
         }
       } else if (type === 'call:reject' || type === 'call:end') {
         cleanupCallMedia();
@@ -336,7 +488,7 @@ export default function App() {
         setTimeout(() => setActiveCall(null), 900);
       }
     },
-    [cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall],
+    [applyPendingIceCandidates, cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall],
   );
 
   // Connect WebSocket when authenticated
@@ -527,6 +679,7 @@ export default function App() {
       if (inFlight) return;
       inFlight = true;
       try {
+        await flushOutboundCallSignals();
         const {events} = await api.pollCallSignals();
         for (const event of events) {
           if (processedCallSignalsRef.current.has(event.signalId)) continue;
@@ -552,7 +705,7 @@ export default function App() {
     void pollSignals();
     const interval = setInterval(pollSignals, 1000);
     return () => clearInterval(interval);
-  }, [currentUser, handleCallSignalEvent]);
+  }, [currentUser, flushOutboundCallSignals, handleCallSignalEvent]);
 
   // Real-time chat and story polling for Vercel serverless
   useEffect(() => {
@@ -686,31 +839,33 @@ export default function App() {
         callType,
         peer,
         direction: 'outgoing',
-        phase: 'ringing',
+        phase: 'connecting',
       });
-      const stream = await acquireLocalMedia(callType, 'user');
-      if (!stream) {
+      try {
+        await acquireLocalMedia(callType, 'user');
         setActiveCall((prev) =>
-          prev
+          prev?.callId === callId ? {...prev, phase: 'ringing'} : prev,
+        );
+        sendWs({
+          type: 'call:invite',
+          callId,
+          conversationId: convId,
+          toUserId: peer.id,
+          callType,
+        });
+      } catch (err) {
+        setActiveCall((prev) =>
+          prev?.callId === callId
             ? {
                 ...prev,
-                error:
-                  lang === 'ar'
-                    ? 'تعذر الوصول إلى الميكروفون أو الكاميرا — تأكد من منح الإذن.'
-                    : 'Could not access microphone/camera — check browser permissions.',
+                phase: 'ended',
+                endReason: err instanceof Error ? err.message : t.mediaUnavailable,
               }
-            : null,
+            : prev,
         );
       }
-      sendWs({
-        type: 'call:invite',
-        callId,
-        conversationId: convId,
-        toUserId: peer.id,
-        callType,
-      });
     },
-    [acquireLocalMedia, lang, sendWs],
+    [acquireLocalMedia, sendWs, t.mediaUnavailable],
   );
 
   const startCallWithUser = useCallback(
@@ -728,9 +883,23 @@ export default function App() {
     const call = activeCallRef.current;
     if (!call) return;
     setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
-    await acquireLocalMedia(call.callType, facingMode);
-    sendWs({type: 'call:accept', callId: call.callId});
-  }, [acquireLocalMedia, facingMode, sendWs]);
+    try {
+      await acquireLocalMedia(call.callType, facingMode);
+      sendWs({type: 'call:accept', callId: call.callId});
+    } catch (err) {
+      sendWs({type: 'call:reject', callId: call.callId});
+      cleanupCallMedia();
+      setActiveCall((prev) =>
+        prev?.callId === call.callId
+          ? {
+              ...prev,
+              phase: 'ended',
+              endReason: err instanceof Error ? err.message : t.mediaUnavailable,
+            }
+          : prev,
+      );
+    }
+  }, [acquireLocalMedia, cleanupCallMedia, facingMode, sendWs, t.mediaUnavailable]);
 
   const rejectCall = useCallback(() => {
     const call = activeCallRef.current;
@@ -1012,7 +1181,15 @@ export default function App() {
 
         {/* Chats List or Exact Screenshot Empty State */}
         <div className="flex-1 overflow-y-auto corben-scroll px-3 py-3">
-          <StoriesBar stories={stories} currentUser={currentUser} onStoriesChanged={() => void loadStories()} />
+          <StoriesBar
+            stories={stories}
+            currentUser={currentUser}
+            onStoriesChanged={() => void loadStories()}
+            onReplySent={(conversation) => {
+              setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
+              void openConversation(conversation);
+            }}
+          />
           {filteredConversations.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
               <div className="corben-metal-icon w-16 h-16 rounded-[20px] flex items-center justify-center mb-5">
@@ -1250,6 +1427,11 @@ export default function App() {
         onStartChat={(u) => void startDirectWithUser(u)}
         onStartCall={(u, type) => void startCallWithUser(u, type)}
         onOpenPeople={() => setShowPeople(true)}
+        onToggleContact={async (u) => {
+          if (u.isContact) await api.removeContact(u.id);
+          else await api.addContact(u.id);
+        }}
+        stories={stories}
       />
 
       <CallHistoryModal

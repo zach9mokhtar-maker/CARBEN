@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   Check,
   MessageSquare,
@@ -20,7 +20,7 @@ import {api} from '../api';
 import {Avatar} from './Avatar';
 import {PWAInstallButton} from './PWAInstallButton';
 import type {TranslationKeys} from '../i18n';
-import type {CallLogEntry, CallType, Conversation, PublicUser, SharePayload, ThemeMode} from '../types';
+import type {CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 
 const AVATAR_COLORS = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#3b82f6', '#ec4899', '#64748b'];
 
@@ -31,7 +31,7 @@ interface PeopleModalProps {
   onClose: () => void;
   onStartChat: (user: PublicUser) => void;
   onStartCall: (user: PublicUser, type: CallType) => void;
-  onToggleContact: (user: PublicUser) => void;
+  onToggleContact: (user: PublicUser) => Promise<void>;
 }
 
 export const PeopleModal: React.FC<PeopleModalProps> = ({
@@ -45,6 +45,8 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PublicUser[]>([]);
   const [loading, setLoading] = useState(false);
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -127,13 +129,29 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                 </button>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
-                    onClick={() => onToggleContact(u)}
+                    disabled={pendingIds.includes(u.id)}
+                    onClick={async () => {
+                      if (pendingIds.includes(u.id)) return;
+                      setPendingIds((ids) => [...ids, u.id]);
+                      setActionError('');
+                      try {
+                        await onToggleContact(u);
+                        setResults((users) => users.map((item) =>
+                          item.id === u.id ? {...item, isContact: !item.isContact} : item,
+                        ));
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : 'Could not update friend');
+                      } finally {
+                        setPendingIds((ids) => ids.filter((id) => id !== u.id));
+                      }
+                    }}
                     className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
                       u.isContact ? 'bg-[#172041] text-white dark:bg-[#e8edf6] dark:text-[#141d3c]' : 'hover:bg-black/5 dark:hover:bg-white/10'
                     }`}
-                    title={u.isContact ? t.removeContact : t.addContact}
+                    title={u.isContact ? t.removeContact : t.addFriend}
+                    aria-label={u.isContact ? t.removeContact : t.addFriend}
                   >
-                    {u.isContact ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                    {pendingIds.includes(u.id) ? <span className="w-3 h-3 rounded-full border-2 border-current border-t-transparent animate-spin" /> : u.isContact ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
                   </button>
                   <button
                     onClick={() => {
@@ -159,6 +177,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
               </div>
             ))
           )}
+          {actionError && <p role="alert" className="px-3 pb-3 text-sm text-rose-500">{actionError}</p>}
         </div>
       </div>
     </div>
@@ -447,6 +466,8 @@ interface ContactsModalProps {
   onStartChat: (u: PublicUser) => void;
   onStartCall: (u: PublicUser, type: CallType) => void;
   onOpenPeople: () => void;
+  onToggleContact: (user: PublicUser) => Promise<void>;
+  stories: Story[];
 }
 
 export const ContactsModal: React.FC<ContactsModalProps> = ({
@@ -456,9 +477,22 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   onStartChat,
   onStartCall,
   onOpenPeople,
+  onToggleContact,
+  stories,
 }) => {
   const [contacts, setContacts] = useState<PublicUser[]>([]);
   const [loading, setLoading] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const storyStateByUser = useMemo(() => {
+    const state = new Map<string, {unseen: boolean}>();
+    for (const story of stories) {
+      if (story.userId === '') continue;
+      const current = state.get(story.userId) || {unseen: false};
+      current.unseen ||= !story.viewedByMe;
+      state.set(story.userId, current);
+    }
+    return state;
+  }, [stories]);
 
   useEffect(() => {
     if (!open) return;
@@ -479,10 +513,15 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
-          <h2 className="text-lg font-bold">{t.contacts}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
-            <X className="w-5 h-5" />
-          </button>
+          <div><h2 className="text-lg font-bold">{t.contacts}</h2><p className="text-xs opacity-60">{contacts.length} {t.friends}</p></div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => { onClose(); onOpenPeople(); }} className="min-h-10 px-3 rounded-xl bg-[#7261e6] text-white flex items-center gap-2 text-sm font-bold">
+              <UserPlus className="w-4 h-4" /><span>{t.addFriend}</span>
+            </button>
+            <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10" aria-label={t.close}>
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
@@ -491,22 +530,14 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           ) : contacts.length === 0 ? (
             <div className="py-10 flex flex-col items-center gap-3 text-center">
               <p className="text-sm opacity-70">{t.noContactsYet}</p>
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenPeople();
-                }}
-                className="corben-metal-btn px-5 min-h-[44px] rounded-2xl text-sm font-bold flex items-center gap-2"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{t.findPeople}</span>
-              </button>
             </div>
           ) : (
-            contacts.map((u) => (
+            [...contacts].sort((a, b) => Number(b.online) - Number(a.online) || a.displayName.localeCompare(b.displayName)).map((u) => (
               <div key={u.id} className="flex items-center justify-between p-3 rounded-2xl bg-white/80 dark:bg-white/5">
                 <div className="flex items-center gap-3 min-w-0">
-                  <Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} />
+                  <span className={`rounded-full p-[3px] ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600' : storyStateByUser.has(u.id) ? 'bg-slate-300 dark:bg-white/25' : ''}`}>
+                    <span className="block rounded-full bg-[#f7f8fc] dark:bg-[#1c2444] p-[2px]"><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} /></span>
+                  </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.displayName}</div>
                     <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">
@@ -521,6 +552,8 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                       onClose();
                     }}
                     className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    title={t.startChat}
+                    aria-label={t.startChat}
                   >
                     <MessageSquare className="w-4 h-4" />
                   </button>
@@ -530,6 +563,8 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                       onClose();
                     }}
                     className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    title={t.voiceCall}
+                    aria-label={t.voiceCall}
                   >
                     <Phone className="w-4 h-4" />
                   </button>
@@ -539,13 +574,27 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                       onClose();
                     }}
                     className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    title={t.videoCall}
+                    aria-label={t.videoCall}
                   >
                     <Video className="w-4 h-4" />
+                  </button>
+                  <button type="button" onClick={async () => {
+                    setActionError('');
+                    try {
+                      await onToggleContact(u);
+                      setContacts((prev) => prev.filter((friend) => friend.id !== u.id));
+                    } catch (err) {
+                      setActionError(err instanceof Error ? err.message : 'Could not remove friend');
+                    }
+                  }} title={t.removeContact} aria-label={t.removeContact} className="w-9 h-9 rounded-full flex items-center justify-center text-rose-500 hover:bg-rose-500/10">
+                    <UserMinus className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             ))
           )}
+          {actionError && <p role="alert" className="px-3 text-sm text-rose-500">{actionError}</p>}
         </div>
       </div>
     </div>

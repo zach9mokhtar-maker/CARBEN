@@ -97,6 +97,9 @@ interface StoredStory {
   createdAt: number;
   expiresAt: number;
   viewerIds: string[];
+  viewerTimestamps?: Record<string, number>;
+  background?: string;
+  fontStyle?: 'sans' | 'serif';
 }
 
 interface StoredConversation {
@@ -1134,9 +1137,10 @@ app.get('/api/uploads/:id', (req, res) => {
   res.sendFile(fullPath);
 });
 
-function toStoryDto(story: StoredStory) {
+function toStoryDto(story: StoredStory, viewerId: string) {
   const user = store.users.find((item) => item.id === story.userId);
   if (!user) return null;
+  const viewerIds = story.viewerIds || [];
   return {
     id: story.id,
     userId: story.userId,
@@ -1145,7 +1149,21 @@ function toStoryDto(story: StoredStory) {
     attachment: story.attachment,
     createdAt: story.createdAt,
     expiresAt: story.expiresAt,
-    viewerCount: story.viewerIds.length,
+    viewerCount: viewerIds.length,
+    background: story.background,
+    fontStyle: story.fontStyle,
+    viewedByMe: viewerIds.includes(viewerId),
+    viewers: story.userId === viewerId
+      ? viewerIds
+          .map((id) => {
+            const viewer = store.users.find((item) => item.id === id);
+            return viewer
+              ? {userId: id, user: toPublicUser(viewer), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
+              : null;
+          })
+          .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+          .sort((a, b) => b.viewedAt - a.viewedAt)
+      : undefined,
   };
 }
 
@@ -1160,7 +1178,7 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   }
   const stories = active
     .filter((story) => story.userId === uid || user.contactIds.includes(story.userId))
-    .map(toStoryDto)
+    .map((story) => toStoryDto(story, uid))
     .filter((story): story is NonNullable<typeof story> => Boolean(story))
     .sort((a, b) => a.createdAt - b.createdAt);
   res.json({stories});
@@ -1170,6 +1188,18 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
+  const allowedBackgrounds = new Set([
+    'linear-gradient(135deg,#673de6,#c026d3)',
+    'linear-gradient(135deg,#ec4899,#f97316)',
+    'linear-gradient(135deg,#0f766e,#22c55e)',
+    'linear-gradient(135deg,#1d4ed8,#06b6d4)',
+    'linear-gradient(135deg,#111827,#4b5563)',
+    'linear-gradient(135deg,#b45309,#facc15)',
+  ]);
+  const background = typeof req.body?.background === 'string' && allowedBackgrounds.has(req.body.background)
+    ? req.body.background
+    : undefined;
+  const fontStyle = req.body?.fontStyle === 'serif' ? 'serif' : 'sans';
   let attachment: StoredAttachment | undefined;
   if (attachmentId) {
     const meta = store.uploads[attachmentId];
@@ -1199,10 +1229,13 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     createdAt: now,
     expiresAt: now + 24 * 60 * 60 * 1000,
     viewerIds: [],
+    viewerTimestamps: {},
+    background,
+    fontStyle,
   };
   store.stories = [...(store.stories || []).filter((item) => item.expiresAt > now), story];
   scheduleSave();
-  const dto = toStoryDto(story);
+  const dto = toStoryDto(story, uid);
   if (!dto) {
     res.status(500).json({error: 'Could not load story owner'});
     return;
@@ -1227,17 +1260,71 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
   }
   if (!story.viewerIds.includes(uid)) {
     story.viewerIds.push(uid);
+    story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
     scheduleSave();
   }
   res.json({ok: true});
+});
+
+app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const targetId = typeof req.body?.userId === 'string' ? req.body.userId : '';
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+  if (!text || !targetId || targetId === uid) {
+    res.status(400).json({error: 'A story reply and recipient are required'});
+    return;
+  }
+  const target = store.users.find((user) => user.id === targetId);
+  const sender = store.users.find((user) => user.id === uid);
+  if (!target || !sender?.contactIds.includes(targetId)) {
+    res.status(403).json({error: 'Story owner is not a friend'});
+    return;
+  }
+  let conv = store.conversations.find(
+    (item) => item.type === 'direct' && item.memberIds.includes(uid) && item.memberIds.includes(targetId),
+  );
+  if (!conv) {
+    const now = Date.now();
+    conv = {
+      id: crypto.randomUUID(),
+      type: 'direct',
+      name: target.displayName,
+      description: '',
+      avatarColor: target.avatarColor,
+      memberIds: [uid, targetId],
+      adminIds: [],
+      createdBy: uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.conversations.push(conv);
+  }
+  const message: StoredMessage = {
+    id: crypto.randomUUID(),
+    conversationId: conv.id,
+    senderId: uid,
+    text,
+    readBy: [uid],
+    createdAt: Date.now(),
+  };
+  store.messages.push(message);
+  conv.updatedAt = message.createdAt;
+  scheduleSave();
+  for (const memberId of conv.memberIds) {
+    sendToUser(memberId, {type: 'message:created', message});
+    sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conv, memberId)});
+  }
+  res.status(201).json({conversation: buildConversationDto(conv, uid), message});
 });
 
 function pushCallSignal(toUserId: string, event: Record<string, unknown>) {
   if (!Array.isArray(store.callSignals)) store.callSignals = [];
   const cutoff = Date.now() - 60_000;
   store.callSignals = store.callSignals.filter((s) => s.createdAt > cutoff);
+  const requestedId = typeof event.clientSignalId === 'string' ? event.clientSignalId : '';
+  if (requestedId && store.callSignals.some((signal) => signal.id === requestedId)) return;
   store.callSignals.push({
-    id: crypto.randomUUID(),
+    id: requestedId || crypto.randomUUID(),
     toUserId,
     event,
     createdAt: Date.now(),
