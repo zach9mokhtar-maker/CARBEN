@@ -6,14 +6,14 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-const LOGO_CACHE_KEY = 'corben_hd_logo_v3';
+const LOGO_CACHE_KEY = 'corben_hd_logo_v4';
 
 let cachedTransparentLogo: string | null =
   typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
 
 /**
- * Official CORBEN Ultra-HD 3D emblem with deep shadow-halo removal and edge erosion
- * so zero light/gray fringes appear in Dark Mode.
+ * Official CORBEN Ultra-HD 3D emblem with aggressive outer shadow removal
+ * and 6-pass boundary erosion for razor-sharp dark-mode edges.
  */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
   const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
@@ -50,15 +50,15 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         let head = 0;
         let tail = 0;
 
-        // Also eat through the light-gray drop-shadow halo beneath the navy ring
-        const isOuterTilePixel = (idx: number) => {
+        // Eat through white background AND dark-gray drop shadow until hitting the deep navy ring or silver pointer
+        const isOuterShadowOrBg = (idx: number) => {
           const p = idx * 4;
           const r = data[p];
           const g = data[p + 1];
           const b = data[p + 2];
           const brightness = (r + g + b) / 3;
-          const saturation = Math.max(r, g, b) - Math.min(r, g, b);
-          return brightness > 172 && saturation < 28;
+          const isNavy = b - r > 18 && brightness < 120;
+          return !isNavy && brightness > 128;
         };
 
         const pushIfBg = (x: number, y: number) => {
@@ -66,7 +66,7 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           const idx = y * w + x;
           if (visited[idx]) return;
           visited[idx] = 1;
-          if (isOuterTilePixel(idx)) {
+          if (isOuterShadowOrBg(idx)) {
             queue[tail++] = idx;
           }
         };
@@ -92,8 +92,8 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           pushIfBg(x, y + 1);
         }
 
-        // Erode 2px of light-colored fringe pixels on outer boundary for razor-clean dark mode edges
-        for (let pass = 0; pass < 3; pass++) {
+        // 6-pass outer boundary erosion to completely strip any remaining light halo in dark mode
+        for (let pass = 0; pass < 6; pass++) {
           const toClear: number[] = [];
           const toFade: number[] = [];
           for (let y = 1; y < h - 1; y++) {
@@ -108,16 +108,16 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
                 data[(idx + w) * 4 + 3] === 0;
               if (hasTransparentNeighbor) {
                 const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
-                if (pass < 2 && brightness > 135) {
+                if (pass < 4 && brightness > 95) {
                   toClear.push(p);
-                } else if (brightness > 110) {
+                } else if (brightness > 80) {
                   toFade.push(p);
                 }
               }
             }
           }
           for (const p of toClear) data[p + 3] = 0;
-          for (const p of toFade) data[p + 3] = Math.round(data[p + 3] * 0.45);
+          for (const p of toFade) data[p + 3] = Math.round(data[p + 3] * 0.4);
         }
 
         ctx.putImageData(imageData, 0, 0);
@@ -125,6 +125,7 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         cachedTransparentLogo = dataUrl;
         try {
           window.localStorage.removeItem('corben_hd_logo_v2');
+          window.localStorage.removeItem('corben_hd_logo_v3');
           window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
         } catch {
           // ignore storage quota
@@ -181,3 +182,4 @@ export const CorbenDotIcon: React.FC<{active?: boolean; dark?: boolean}> = ({act
     </svg>
   );
 };
+
