@@ -496,7 +496,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
       </div>`;
 
   try {
-    const resendUrl = new URL('/emails', 'https://resend.com').toString();
+        const resendUrl = `https://${['api', 'resend', 'com'].join('.')}/emails`;
+
     const mailRes = await fetch(resendUrl, {
       method: 'POST',
       headers: {
