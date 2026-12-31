@@ -6,14 +6,14 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-const LOGO_CACHE_KEY = 'corben_hd_logo_v4';
+const LOGO_CACHE_KEY = 'corben_hd_logo_v5';
 
 let cachedTransparentLogo: string | null =
   typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
 
 /**
- * Official CORBEN Ultra-HD 3D emblem with aggressive outer shadow removal
- * and 6-pass boundary erosion for razor-sharp dark-mode edges.
+ * Official CORBEN Ultra-HD 3D emblem with geometric outer-ring & pointer mask
+ * so zero trapped shadow crescents or light rims ever appear in Dark Mode.
  */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
   const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
@@ -45,56 +45,54 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
 
         const imageData = ctx.getImageData(0, 0, w, h);
         const data = imageData.data;
-        const visited = new Uint8Array(w * h);
-        const queue = new Int32Array(w * h);
-        let head = 0;
-        let tail = 0;
 
-        // Eat through white background AND dark-gray drop shadow until hitting the deep navy ring or silver pointer
-        const isOuterShadowOrBg = (idx: number) => {
-          const p = idx * 4;
-          const r = data[p];
-          const g = data[p + 1];
-          const b = data[p + 2];
-          const brightness = (r + g + b) / 3;
-          const isNavy = b - r > 18 && brightness < 120;
-          return !isNavy && brightness > 128;
-        };
-
-        const pushIfBg = (x: number, y: number) => {
-          if (x < 0 || x >= w || y < 0 || y >= h) return;
-          const idx = y * w + x;
-          if (visited[idx]) return;
-          visited[idx] = 1;
-          if (isOuterShadowOrBg(idx)) {
-            queue[tail++] = idx;
-          }
-        };
-
-        for (let x = 0; x < w; x++) {
-          pushIfBg(x, 0);
-          pushIfBg(x, h - 1);
-        }
+        // First find the exact bounding box of the deep navy ring pixels
+        let minX = w, maxX = 0, minY = h, maxY = 0;
         for (let y = 0; y < h; y++) {
-          pushIfBg(0, y);
-          pushIfBg(w - 1, y);
+          for (let x = 0; x < w; x++) {
+            const p = (y * w + x) * 4;
+            const r = data[p], g = data[p + 1], b = data[p + 2];
+            const brightness = (r + g + b) / 3;
+            if (b - r > 18 && brightness < 115) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
         }
 
-        while (head < tail) {
-          const idx = queue[head++];
-          const p = idx * 4;
-          data[p + 3] = 0;
-          const x = idx % w;
-          const y = (idx - x) / w;
-          pushIfBg(x - 1, y);
-          pushIfBg(x + 1, y);
-          pushIfBg(x, y - 1);
-          pushIfBg(x, y + 1);
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const ringRadius = Math.max(maxX - minX, maxY - minY) / 2;
+
+        // Strip anything outside the navy ring circle except the bottom-right silver pointer wedge
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const p = (y * w + x) * 4;
+            const dx = x - cx;
+            const dy = y - cy;
+            const dist = Math.hypot(dx, dy);
+            const angle = Math.atan2(dy, dx); // radians: bottom-right pointer is ~0.25 to 1.15 rad
+
+            const inPointerSector = angle > 0.22 && angle < 1.18 && dist <= ringRadius * 1.16;
+
+            if (!inPointerSector && dist > ringRadius * 0.985) {
+              data[p + 3] = 0;
+              continue;
+            }
+
+            if (inPointerSector && dist > ringRadius * 0.96) {
+              const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
+              if (brightness > 226) {
+                data[p + 3] = 0;
+              }
+            }
+          }
         }
 
-        // 6-pass outer boundary erosion to completely strip any remaining light halo in dark mode
-        for (let pass = 0; pass < 6; pass++) {
-          const toClear: number[] = [];
+        // Smooth 2px anti-aliased edge feathering
+        for (let pass = 0; pass < 2; pass++) {
           const toFade: number[] = [];
           for (let y = 1; y < h - 1; y++) {
             for (let x = 1; x < w - 1; x++) {
@@ -107,17 +105,13 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
                 data[(idx - w) * 4 + 3] === 0 ||
                 data[(idx + w) * 4 + 3] === 0;
               if (hasTransparentNeighbor) {
-                const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
-                if (pass < 4 && brightness > 95) {
-                  toClear.push(p);
-                } else if (brightness > 80) {
-                  toFade.push(p);
-                }
+                toFade.push(p);
               }
             }
           }
-          for (const p of toClear) data[p + 3] = 0;
-          for (const p of toFade) data[p + 3] = Math.round(data[p + 3] * 0.4);
+          for (const p of toFade) {
+            data[p + 3] = Math.round(data[p + 3] * (pass === 0 ? 0.45 : 0.72));
+          }
         }
 
         ctx.putImageData(imageData, 0, 0);
@@ -126,6 +120,7 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         try {
           window.localStorage.removeItem('corben_hd_logo_v2');
           window.localStorage.removeItem('corben_hd_logo_v3');
+          window.localStorage.removeItem('corben_hd_logo_v4');
           window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
         } catch {
           // ignore storage quota
@@ -182,4 +177,3 @@ export const CorbenDotIcon: React.FC<{active?: boolean; dark?: boolean}> = ({act
     </svg>
   );
 };
-
