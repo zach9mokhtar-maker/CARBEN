@@ -1,29 +1,71 @@
 import type {AuthMethod, CallLogEntry, Conversation, Message, PublicUser} from './types';
 
-let memoryToken: string | null = null;
+const TOKEN_STORAGE_KEY = 'corben_auth_token_v1';
+
+let memoryToken: string | null =
+  typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
 
 export function setAuthToken(token: string | null) {
   memoryToken = token;
+  if (typeof window !== 'undefined') {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  }
 }
 
 export function getAuthToken(): string | null {
+  if (!memoryToken && typeof window !== 'undefined') {
+    memoryToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  }
   return memoryToken;
 }
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache',
     ...((init.headers as Record<string, string>) || {}),
   };
-  if (memoryToken) {
-    headers.Authorization = `Bearer ${memoryToken}`;
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(path, {...init, headers});
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
+
+  const method = (init.method || 'GET').toUpperCase();
+  const separator = path.includes('?') ? '&' : '?';
+  const finalUrl = method === 'GET' ? `${path}${separator}_t=${Date.now()}` : path;
+
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(finalUrl, {
+        ...init,
+        cache: 'no-store',
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401) {
+          setAuthToken(null);
+        }
+        throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
+      }
+      return data as T;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Network error');
+      if (attempt < 2 && method === 'GET') {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw lastError;
+    }
   }
-  return data as T;
+  throw lastError || new Error('Request failed');
 }
 
 export const api = {
