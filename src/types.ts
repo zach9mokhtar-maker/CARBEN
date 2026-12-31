@@ -37,6 +37,18 @@ export interface Message {
   readBy: string[];
   createdAt: number;
   deleted?: boolean;
+  editedAt?: number;
+}
+
+export interface Story {
+  id: string;
+  userId: string;
+  user: PublicUser;
+  text: string;
+  attachment?: Attachment;
+  createdAt: number;
+  expiresAt: number;
+  viewerCount: number;
 }
 
 export interface Conversation {

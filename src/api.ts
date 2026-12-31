@@ -1,4 +1,4 @@
-import type {AuthMethod, CallLogEntry, Conversation, Message, PublicUser} from './types';
+import type {AuthMethod, CallLogEntry, Conversation, Message, PublicUser, Story} from './types';
 
 const TOKEN_STORAGE_KEY = 'corben_auth_token_v1';
 
@@ -177,6 +177,12 @@ export const api = {
       {method: 'DELETE'},
     );
   },
+  editMessage(convId: string, msgId: string, text: string) {
+    return apiRequest<{message: Message}>(
+      `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+      {method: 'PATCH', body: JSON.stringify({text})},
+    );
+  },
   uploadFile(name: string, mimeType: string, base64: string) {
     return apiRequest<{id: string; name: string; mimeType: string; size: number; url: string}>('/api/uploads', {
       method: 'POST',
@@ -193,7 +199,19 @@ export const api = {
     });
   },
   pollCallSignals() {
-    return apiRequest<{events: Array<Record<string, unknown>>}>('/api/calls/signals');
+    return apiRequest<{events: Array<Record<string, unknown> & {signalId: string}>}>('/api/calls/signals');
+  },
+  getStories() {
+    return apiRequest<{stories: Story[]}>('/api/stories');
+  },
+  createStory(payload: {text?: string; attachmentId?: string}) {
+    return apiRequest<{story: Story}>('/api/stories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  viewStory(storyId: string) {
+    return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}/view`, {method: 'POST'});
   },
 
 };

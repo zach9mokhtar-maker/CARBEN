@@ -15,6 +15,7 @@ import type {
   Message,
   PublicUser,
   SharePayload,
+  Story,
   ThemeMode,
 } from './types';
 import {tryNativeShare} from './utils/share';
@@ -24,6 +25,7 @@ import {OnboardingScreen} from './components/OnboardingScreen';
 import {AuthScreen} from './components/AuthScreen';
 import {SideDrawer} from './components/SideDrawer';
 import {ConversationView} from './components/ConversationView';
+import {StoriesBar} from './components/StoriesBar';
 import {CallsModal} from './components/CallsModal';
 import {LanguageModal} from './components/LanguageModal';
 import {ShareModal} from './components/ShareModal';
@@ -88,6 +90,7 @@ export default function App() {
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [stories, setStories] = useState<Story[]>([]);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -122,6 +125,8 @@ export default function App() {
   const activeConvIdRef = useRef<string | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const tokenRef = useRef<string | null>(null);
+  const processedCallSignalsRef = useRef(new Set<string>());
+  const callSignalQueueRef = useRef(Promise.resolve());
 
   activeCallRef.current = activeCall;
   activeConvIdRef.current = activeConvId;
@@ -168,10 +173,24 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-   const sendWs = useCallback((payload: unknown) => {
+  const sendWs = useCallback((payload: unknown) => {
     const data = payload as Record<string, unknown>;
     if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
-      void api.sendCallSignal(data).catch(() => undefined);
+      const signal = {...data};
+      const candidate = signal.candidate;
+      if (candidate && typeof candidate === 'object' && 'toJSON' in candidate && typeof candidate.toJSON === 'function') {
+        signal.candidate = candidate.toJSON();
+      }
+      callSignalQueueRef.current = callSignalQueueRef.current
+        .then(() => api.sendCallSignal(signal))
+        .then(() => undefined)
+        .catch((err: unknown) => {
+          setActiveCall((prev) =>
+            prev
+              ? {...prev, error: err instanceof Error ? err.message : 'Call signaling failed'}
+              : prev,
+          );
+        });
       return;
     }
     const ws = wsRef.current;
@@ -266,6 +285,14 @@ export default function App() {
           direction: 'incoming',
           phase: 'ringing',
         });
+      } else if (type === 'call:unavailable') {
+        setActiveCall((prev) =>
+          prev ? {...prev, phase: 'ended', endReason: t.userOfflineForCall} : null,
+        );
+        setTimeout(() => {
+          cleanupCallMedia();
+          setActiveCall(null);
+        }, 1800);
       } else if (type === 'call:accept') {
         const call = activeCallRef.current;
         if (!call || call.callId !== String(data.callId || '')) return;
@@ -309,7 +336,7 @@ export default function App() {
         setTimeout(() => setActiveCall(null), 900);
       }
     },
-    [cleanupCallMedia, createPeerConnection, sendWs, t.callEnded],
+    [cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall],
   );
 
   // Connect WebSocket when authenticated
@@ -358,6 +385,14 @@ export default function App() {
           if (activeConvIdRef.current === msg.conversationId && msg.senderId !== currentUser.id) {
             void api.markRead(msg.conversationId);
           }
+        } else if (type === 'message:updated' && data.message) {
+          const message = data.message as Message;
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [message.conversationId]: (prev[message.conversationId] || []).map((item) =>
+              item.id === message.id ? message : item,
+            ),
+          }));
         } else if (type === 'message:deleted') {
           const convId = String(data.conversationId || '');
           const msgId = String(data.messageId || '');
@@ -394,69 +429,12 @@ export default function App() {
             else curr.delete(uid);
             return {...prev, [convId]: Array.from(curr)};
           });
-        } else if (type === 'call:incoming') {
-          const fromUser = data.fromUser as PublicUser;
-          const callId = String(data.callId || '');
-          const conversationId = String(data.conversationId || '');
-          const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
-          playChime();
-          setActiveCall({
-            callId,
-            conversationId,
-            callType,
-            peer: fromUser,
-            direction: 'incoming',
-            phase: 'ringing',
+        } else if (type.startsWith('call:')) {
+          void handleCallSignalEvent(data).catch((err: unknown) => {
+            setActiveCall((prev) =>
+              prev ? {...prev, error: err instanceof Error ? err.message : 'Call signaling failed'} : prev,
+            );
           });
-        } else if (type === 'call:unavailable') {
-          setActiveCall((prev) =>
-            prev ? {...prev, phase: 'ended', endReason: t.userOfflineForCall} : null,
-          );
-          setTimeout(() => {
-            cleanupCallMedia();
-            setActiveCall(null);
-          }, 1800);
-        } else if (type === 'call:accept') {
-          const call = activeCallRef.current;
-          if (!call || call.callId !== String(data.callId || '')) return;
-          setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
-          const pc = createPeerConnection(call.callId);
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          sendWs({type: 'call:offer', callId: call.callId, sdp: offer});
-        } else if (type === 'call:offer') {
-          const call = activeCallRef.current;
-          if (!call || call.callId !== String(data.callId || '')) return;
-          const pc = pcRef.current || createPeerConnection(call.callId);
-          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
-          for (const cand of pendingCandidatesRef.current) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
-          }
-          pendingCandidatesRef.current = [];
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          sendWs({type: 'call:answer', callId: call.callId, sdp: answer});
-          setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
-        } else if (type === 'call:answer') {
-          const call = activeCallRef.current;
-          if (!call || !pcRef.current || call.callId !== String(data.callId || '')) return;
-          await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
-          for (const cand of pendingCandidatesRef.current) {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
-          }
-          pendingCandidatesRef.current = [];
-          setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
-        } else if (type === 'call:ice' && data.candidate) {
-          const cand = data.candidate as RTCIceCandidateInit;
-          if (pcRef.current && pcRef.current.remoteDescription) {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
-          } else {
-            pendingCandidatesRef.current.push(cand);
-          }
-        } else if (type === 'call:reject' || type === 'call:end') {
-          cleanupCallMedia();
-          setActiveCall((prev) => (prev ? {...prev, phase: 'ended', endReason: t.callEnded} : null));
-          setTimeout(() => setActiveCall(null), 900);
         }
       };
 
@@ -474,7 +452,7 @@ export default function App() {
       if (wsRef.current) wsRef.current.close();
       wsRef.current = null;
     };
-  }, [currentUser, cleanupCallMedia, createPeerConnection, sendWs, t.callEnded, t.userOfflineForCall]);
+  }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
     const loadConversations = useCallback(async () => {
@@ -488,6 +466,15 @@ export default function App() {
       }
     } catch {
       // ignore transient network errors
+    }
+  }, []);
+
+  const loadStories = useCallback(async () => {
+    try {
+      const {stories: storyList} = await api.getStories();
+      setStories(storyList);
+    } catch {
+      // Story polling should not block chat and call synchronization.
     }
   }, []);
 
@@ -532,7 +519,42 @@ export default function App() {
     };
   }, [loadConversations]);
 
-  // Real-time Cloud Sync Polling (every 2 seconds) for Vercel serverless
+  // Keep signaling on a short HTTP poll so it does not wait for chat synchronization.
+  useEffect(() => {
+    if (!currentUser) return;
+    let inFlight = false;
+    const pollSignals = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const {events} = await api.pollCallSignals();
+        for (const event of events) {
+          if (processedCallSignalsRef.current.has(event.signalId)) continue;
+          try {
+            await handleCallSignalEvent(event);
+            processedCallSignalsRef.current.add(event.signalId);
+            if (processedCallSignalsRef.current.size > 1000) {
+              const oldest = processedCallSignalsRef.current.values().next().value;
+              if (oldest) processedCallSignalsRef.current.delete(oldest);
+            }
+          } catch (err) {
+            setActiveCall((prev) =>
+              prev ? {...prev, error: err instanceof Error ? err.message : 'Call signaling failed'} : prev,
+            );
+          }
+        }
+      } catch {
+        // Keep retrying on the next poll.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pollSignals();
+    const interval = setInterval(pollSignals, 1000);
+    return () => clearInterval(interval);
+  }, [currentUser, handleCallSignalEvent]);
+
+  // Real-time chat and story polling for Vercel serverless
   useEffect(() => {
     if (!currentUser) return;
     let inFlight = false;
@@ -547,15 +569,24 @@ export default function App() {
         } catch {
           // ignore
         }
-             const {events} = await api.pollCallSignals();
-     for (const ev of events) {
-       await handleCallSignalEvent(ev);
-     }
+        await loadStories();
 
         const currentConvId = activeConvIdRef.current;
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
-          setMessagesByConv((prev) => ({...prev, [currentConvId]: messages}));
+          setMessagesByConv((prev) => {
+            const merged = new Map(messages.map((message) => [message.id, message]));
+            const now = Date.now();
+            for (const local of prev[currentConvId] || []) {
+              if (local.senderId === currentUser.id && now - local.createdAt <= 6_000 && !merged.has(local.id)) {
+                merged.set(local.id, local);
+              }
+            }
+            return {
+              ...prev,
+              [currentConvId]: Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt),
+            };
+          });
           if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
             void api.markRead(currentConvId);
           }
@@ -566,9 +597,10 @@ export default function App() {
         inFlight = false;
       }
     };
+    void syncNow();
     const interval = setInterval(syncNow, 2000);
     return () => clearInterval(interval);
-}, [currentUser, handleCallSignalEvent]);
+}, [currentUser, loadStories]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -594,6 +626,7 @@ export default function App() {
     setCurrentUser(null);
     setConversations([]);
     setMessagesByConv({});
+    processedCallSignalsRef.current.clear();
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
     localStorage.removeItem('corben_cached_convs_v1');
@@ -979,6 +1012,7 @@ export default function App() {
 
         {/* Chats List or Exact Screenshot Empty State */}
         <div className="flex-1 overflow-y-auto corben-scroll px-3 py-3">
+          <StoriesBar stories={stories} currentUser={currentUser} onStoriesChanged={() => void loadStories()} />
           {filteredConversations.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
               <div className="corben-metal-icon w-16 h-16 rounded-[20px] flex items-center justify-center mb-5">
@@ -1119,8 +1153,19 @@ export default function App() {
                 return {...prev, [msg.conversationId]: [...list, msg]};
               });
             }}
+            onMessageUpdated={(message) => {
+              setMessagesByConv((prev) => ({
+                ...prev,
+                [message.conversationId]: (prev[message.conversationId] || []).map((item) =>
+                  item.id === message.id ? message : item,
+                ),
+              }));
+            }}
             onDeleteMessage={(msgId) => {
-              void api.deleteMessage(activeConv.id, msgId);
+              setMessagesByConv((prev) => ({
+                ...prev,
+                [activeConv.id]: (prev[activeConv.id] || []).filter((item) => item.id !== msgId),
+              }));
             }}
           />
         ) : (
