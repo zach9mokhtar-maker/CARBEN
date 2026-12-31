@@ -66,7 +66,8 @@ function playChime() {
 export default function App() {
   const [lang, setLang] = useState<string>(() => localStorage.getItem('corben_lang') || 'ar');
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('corben_theme') as ThemeMode) || 'light');
-  const [view, setView] = useState<'onboarding' | 'auth' | 'app'>('onboarding');
+ const [view, setView] = useState<'onboarding' | 'auth' | 'app'>(() => (getAuthToken() ? 'app' : 'onboarding'));
+
 
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
