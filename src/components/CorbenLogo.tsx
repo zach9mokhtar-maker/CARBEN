@@ -136,7 +136,8 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           width={size}
           height={size}
           referrerPolicy="no-referrer"
-          className="w-full h-full object-contain scale-[1.42] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
+         className="w-full h-full object-contain scale-[1.28] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
+
         />
       )}
     </div>
