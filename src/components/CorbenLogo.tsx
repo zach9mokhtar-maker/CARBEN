@@ -6,15 +6,11 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-const LOGO_CACHE_KEY = 'corben_hd_logo_v5';
+const LOGO_CACHE_KEY = 'corben_hd_logo_v6';
 
 let cachedTransparentLogo: string | null =
   typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
 
-/**
- * Official CORBEN Ultra-HD 3D emblem with geometric outer-ring & pointer mask
- * so zero trapped shadow crescents or light rims ever appear in Dark Mode.
- */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
   const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
 
@@ -46,7 +42,6 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         const imageData = ctx.getImageData(0, 0, w, h);
         const data = imageData.data;
 
-        // First find the exact bounding box of the deep navy ring pixels
         let minX = w, maxX = 0, minY = h, maxY = 0;
         for (let y = 0; y < h; y++) {
           for (let x = 0; x < w; x++) {
@@ -66,32 +61,34 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         const cy = (minY + maxY) / 2;
         const ringRadius = Math.max(maxX - minX, maxY - minY) / 2;
 
-        // Strip anything outside the navy ring circle except the bottom-right silver pointer wedge
         for (let y = 0; y < h; y++) {
           for (let x = 0; x < w; x++) {
             const p = (y * w + x) * 4;
             const dx = x - cx;
             const dy = y - cy;
             const dist = Math.hypot(dx, dy);
-            const angle = Math.atan2(dy, dx); // radians: bottom-right pointer is ~0.25 to 1.15 rad
+            const angle = Math.atan2(dy, dx);
 
-            const inPointerSector = angle > 0.22 && angle < 1.18 && dist <= ringRadius * 1.16;
+            // Narrow pointer sector only for the silver arrow tip (0.38 to 0.92 rad)
+            const inArrowTip = angle > 0.36 && angle < 0.92 && dist <= ringRadius * 1.15;
 
-            if (!inPointerSector && dist > ringRadius * 0.985) {
+            if (!inArrowTip && dist > ringRadius * 0.972) {
               data[p + 3] = 0;
               continue;
             }
 
-            if (inPointerSector && dist > ringRadius * 0.96) {
+            if (inArrowTip && dist > ringRadius * 0.94) {
               const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
-              if (brightness > 226) {
+              const saturation = Math.max(data[p], data[p + 1], data[p + 2]) - Math.min(data[p], data[p + 1], data[p + 2]);
+              // Remove any light/shadow pixels around the arrow tip
+              if (brightness > 218 || (brightness > 188 && saturation < 10 && dist > ringRadius * 1.03)) {
                 data[p + 3] = 0;
               }
             }
           }
         }
 
-        // Smooth 2px anti-aliased edge feathering
+        // Smooth 2px anti-aliased edge
         for (let pass = 0; pass < 2; pass++) {
           const toFade: number[] = [];
           for (let y = 1; y < h - 1; y++) {
@@ -104,9 +101,7 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
                 data[(idx + 1) * 4 + 3] === 0 ||
                 data[(idx - w) * 4 + 3] === 0 ||
                 data[(idx + w) * 4 + 3] === 0;
-              if (hasTransparentNeighbor) {
-                toFade.push(p);
-              }
+              if (hasTransparentNeighbor) toFade.push(p);
             }
           }
           for (const p of toFade) {
@@ -118,12 +113,12 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
         const dataUrl = canvas.toDataURL('image/png', 1.0);
         cachedTransparentLogo = dataUrl;
         try {
-          window.localStorage.removeItem('corben_hd_logo_v2');
-          window.localStorage.removeItem('corben_hd_logo_v3');
-          window.localStorage.removeItem('corben_hd_logo_v4');
+          ['corben_hd_logo_v2', 'corben_hd_logo_v3', 'corben_hd_logo_v4', 'corben_hd_logo_v5'].forEach((k) =>
+            window.localStorage.removeItem(k),
+          );
           window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
         } catch {
-          // ignore storage quota
+          // ignore
         }
         if (!cancelled) setCleanSrc(dataUrl);
       } catch {
