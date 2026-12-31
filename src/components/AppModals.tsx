@@ -1,12 +1,23 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   Check,
+  BellRing,
+  Database,
+  Eye,
+  Globe2,
+  HelpCircle,
+  KeyRound,
+  Languages,
   MessageSquare,
+  Moon,
+  Palette,
+  ShieldCheck,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
   Search,
+  Sparkles,
   Share2,
   Shield,
   Trash2,
@@ -14,6 +25,7 @@ import {
   UserPlus,
   Users,
   Video,
+  Volume2,
   X,
 } from 'lucide-react';
 import {api} from '../api';
@@ -688,64 +700,204 @@ interface SettingsModalProps {
   open: boolean;
   user: PublicUser;
   theme: ThemeMode;
+  lang: string;
+  isRtl: boolean;
   t: TranslationKeys;
   onClose: () => void;
   onToggleTheme: () => void;
   onUserUpdated: (user: PublicUser) => void;
   onShareApp: () => void;
+  onLanguageChanged: (lang: string) => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   user,
   theme,
+  lang,
+  isRtl,
   t,
   onClose,
   onToggleTheme,
   onUserUpdated,
   onShareApp,
+  onLanguageChanged,
 }) => {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [bio, setBio] = useState(user.bio);
   const [avatarColor, setAvatarColor] = useState(user.avatarColor);
   const [saving, setSaving] = useState(false);
+  const [sounds, setSounds] = useState(() => localStorage.getItem('corben_calls_sound') !== 'false');
+  const [browserAlerts, setBrowserAlerts] = useState(() => localStorage.getItem('corben_browser_alerts') === 'true');
+  const [reducedMotion, setReducedMotion] = useState(() => localStorage.getItem('corben_reduced_motion') === 'true');
+  const [fontSize, setFontSize] = useState(() => localStorage.getItem('corben_message_font_size') || '14');
+  const [cacheBytes, setCacheBytes] = useState(0);
+  const [cleared, setCleared] = useState(false);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [blockedUsers, setBlockedUsers] = useState<PublicUser[]>([]);
+  const [blockQuery, setBlockQuery] = useState('');
+  const [blockResults, setBlockResults] = useState<PublicUser[]>([]);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [passwordMessage, setPasswordMessage] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [infoModal, setInfoModal] = useState<'faq' | 'features' | null>(null);
+  const [settingsError, setSettingsError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setDisplayName(user.displayName);
     setBio(user.bio);
     setAvatarColor(user.avatarColor);
+    setSettingsError('');
+    void api.getBlockedUsers().then(({users}) => setBlockedUsers(users)).catch((error: unknown) => {
+      setSettingsError(error instanceof Error ? error.message : 'Could not load blocked users');
+    });
+    const bytes = ['corben_cached_convs_v1', 'corben_cached_user_v1'].reduce((sum, key) => {
+      const value = localStorage.getItem(key) || '';
+      return sum + new Blob([value]).size;
+    }, 0);
+    setCacheBytes(bytes);
   }, [open, user]);
+
+  useEffect(() => {
+    if (!blockQuery.trim()) {
+      setBlockResults([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      void api.searchUsers(blockQuery).then(({users}) => {
+        if (active) setBlockResults(users.filter((candidate) => !blockedUsers.some((item) => item.id === candidate.id)));
+      }).catch((error: unknown) => {
+        if (active) setSettingsError(error instanceof Error ? error.message : 'Could not search users');
+      });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [blockQuery, blockedUsers]);
 
   if (!open) return null;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setSettingsError('');
     try {
       const {user: updated} = await api.updateProfile({displayName, bio, avatarColor});
       onUserUpdated(updated);
       onClose();
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not save profile');
     } finally {
       setSaving(false);
     }
   };
 
+  const setPreference = (key: string, value: boolean, update: (next: boolean) => void) => {
+    update(value);
+    localStorage.setItem(key, String(value));
+  };
+
+  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean}) => {
+    setPrivacyBusy(true);
+    setSettingsError('');
+    try {
+      const {user: updated} = await api.updateProfile(patch);
+      onUserUpdated(updated);
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not update privacy');
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const clearCache = async () => {
+    localStorage.removeItem('corben_cached_convs_v1');
+    localStorage.removeItem('corben_cached_user_v1');
+    if ('caches' in window) {
+      const names = await caches.keys();
+      await Promise.all(names.filter((name) => name.startsWith('corben-api-')).map((name) => caches.delete(name)));
+    }
+    setCacheBytes(0);
+    setCleared(true);
+  };
+
+  const toggleBrowserAlerts = async () => {
+    if (!browserAlerts && 'Notification' in window && Notification.permission === 'default') {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setSettingsError(isRtl ? 'لم يتم السماح بإشعارات المتصفح' : 'Browser notification permission was not granted');
+        return;
+      }
+    }
+    setPreference('corben_browser_alerts', !browserAlerts, setBrowserAlerts);
+  };
+
+  const changePassword = async () => {
+    setPasswordMessage('');
+    setSettingsError('');
+    setPasswordBusy(true);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setPasswordMessage(isRtl ? 'تم تغيير كلمة المرور' : 'Password updated');
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not change password');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const toggleBlock = async (target: PublicUser, blocked: boolean) => {
+    setSettingsError('');
+    try {
+      if (blocked) {
+        await api.unblockUser(target.id);
+        setBlockedUsers((prev) => prev.filter((item) => item.id !== target.id));
+      } else {
+        await api.blockUser(target.id);
+        setBlockedUsers((prev) => [...prev, target]);
+        setBlockQuery('');
+        setBlockResults([]);
+      }
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not update blocked users');
+    }
+  };
+
+  const sectionClass = 'overflow-hidden rounded-[22px] border border-white/65 bg-white/70 shadow-[0_8px_24px_rgba(20,29,60,0.07)] backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/55';
+  const itemClass = 'flex w-full items-center gap-3 px-4 py-3.5 text-start transition-colors hover:bg-[#141d3c]/[0.04] dark:hover:bg-white/[0.05]';
+  const toggle = (checked: boolean, onChange: () => void, label: string) => (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? 'bg-[#1f2c56]' : 'bg-slate-300 dark:bg-slate-600'}`}>
+      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+    </button>
+  );
+  const heading = (Icon: typeof BellRing, title: string) => (
+    <h3 className="flex items-center gap-2 px-1 pb-2 text-xs font-bold uppercase tracking-[.12em] text-[#52607f] dark:text-slate-300">
+      <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/80 bg-gradient-to-br from-white to-[#dce2ee] text-[#1f2c56] shadow-sm dark:border-white/15 dark:from-[#435074] dark:to-[#1f2c56] dark:text-white"><Icon className="h-4 w-4" /></span>
+      {title}
+    </h3>
+  );
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleSave}
-        className="w-full sm:max-w-md max-h-[86vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
-          <h2 className="text-lg font-bold">{t.settings}</h2>
-          <button type="button" onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+        <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
+          <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693]">CORBEN</p><h2 className="mt-0.5 text-lg font-bold">{t.settings}</h2></div>
+          <button type="button" onClick={onClose} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto corben-scroll space-y-4">
+        <div className="max-h-[calc(94vh-138px)] space-y-5 overflow-y-auto p-5 corben-scroll">
           <div className="flex flex-col items-center gap-3">
             <Avatar name={displayName || user.displayName} color={avatarColor} size={74} />
             <div className="flex items-center gap-2 flex-wrap justify-center">
@@ -781,16 +933,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-between py-2">
-            <span className="text-sm font-semibold">{t.theme}</span>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="px-4 min-h-[40px] rounded-xl bg-black/8 dark:bg-white/10 text-sm font-semibold"
-            >
-              {theme === 'dark' ? t.darkMode : t.lightMode}
-            </button>
-          </div>
+          <section>
+            {heading(BellRing, isRtl ? 'الإشعارات والأصوات' : 'Notifications & Sounds')}
+            <div className={sectionClass}>
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Volume2 className="h-4 w-4 opacity-65" />{isRtl ? 'أصوات الرسائل والمكالمات' : 'Message & call chimes'}</span>{toggle(sounds, () => setPreference('corben_calls_sound', !sounds, setSounds), 'Call chimes')}</div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><BellRing className="h-4 w-4 opacity-65" />{isRtl ? 'تنبيهات المتصفح' : 'Browser alerts'}</span>{toggle(browserAlerts, () => void toggleBrowserAlerts(), 'Browser notifications')}</div>
+            </div>
+          </section>
+
+          <section>
+            {heading(ShieldCheck, isRtl ? 'الخصوصية والأمان' : 'Privacy & Security')}
+            <div className={sectionClass}>
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Eye className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار آخر ظهور' : 'Show last seen'}</span>{toggle(user.showLastSeen !== false, () => void updatePrivacy({showLastSeen: user.showLastSeen === false}), 'Show last seen')}</div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Eye className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار حالة الاتصال' : 'Show online status'}</span>{toggle(user.showOnline !== false, () => void updatePrivacy({showOnline: user.showOnline === false}), 'Show online status')}</div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className="space-y-2.5 px-4 py-3.5">
+                <p className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="h-4 w-4 opacity-65" />{isRtl ? 'تغيير كلمة المرور' : 'Change password'}</p>
+                <input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الحالية' : 'Current password'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                <input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الجديدة (٨ أحرف على الأقل)' : 'New password (at least 8 characters)'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                <button type="button" disabled={passwordBusy || !currentPassword || newPassword.length < 8} onClick={() => void changePassword()} className="corben-metal-btn rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-50">{isRtl ? 'حفظ كلمة المرور' : 'Update password'}</button>
+                {passwordMessage && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{passwordMessage}</p>}
+              </div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className="space-y-2.5 px-4 py-3.5">
+                <p className="text-sm font-semibold">{isRtl ? 'المستخدمون المحظورون' : 'Blocked users'}</p>
+                <input value={blockQuery} onChange={(event) => setBlockQuery(event.target.value)} placeholder={isRtl ? 'ابحث بالاسم أو البريد أو الهاتف' : 'Search by name, email or phone'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                {blockResults.map((candidate) => <button key={candidate.id} type="button" onClick={() => void toggleBlock(candidate, false)} className="flex w-full items-center justify-between rounded-xl bg-white/60 px-3 py-2 text-start text-sm dark:bg-white/5"><span>{candidate.displayName}</span><span className="text-xs font-bold opacity-60">{isRtl ? 'حظر' : 'Block'}</span></button>)}
+                {blockedUsers.map((candidate) => <div key={candidate.id} className="flex items-center justify-between rounded-xl bg-white/60 px-3 py-2 text-sm dark:bg-white/5"><span>{candidate.displayName}</span><button type="button" onClick={() => void toggleBlock(candidate, true)} className="text-xs font-bold underline opacity-65">{isRtl ? 'إلغاء الحظر' : 'Unblock'}</button></div>)}
+              </div>
+            </div>
+          </section>
+
+          <section>
+            {heading(Database, isRtl ? 'البيانات والتخزين' : 'Data & Storage')}
+            <div className={`${sectionClass} flex items-center justify-between gap-3 px-4 py-3.5`}>
+              <div><p className="text-sm font-semibold">{isRtl ? 'حجم ذاكرة التخزين المؤقت' : 'Cache size'}</p><p className="mt-1 text-xs opacity-60">{cacheBytes < 1024 ? `${cacheBytes} B` : `${(cacheBytes / 1024).toFixed(1)} KB`}</p></div>
+              <button type="button" onClick={() => void clearCache()} className="corben-metal-btn rounded-xl px-3 py-2 text-xs font-bold">{cleared ? (isRtl ? 'تم المسح' : 'Cleared') : (isRtl ? 'مسح ذاكرة التخزين' : 'Clear cache')}</button>
+            </div>
+          </section>
+
+          <section>
+            {heading(Palette, isRtl ? 'المظهر' : 'Appearance')}
+            <div className={sectionClass}>
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Moon className="h-4 w-4 opacity-65" />{isRtl ? 'السمة' : 'Theme'}</span><button type="button" onClick={onToggleTheme} className="corben-metal-btn rounded-xl px-3 py-2 text-xs font-bold">{theme === 'dark' ? t.darkMode : t.lightMode}</button></div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <label className={`${itemClass} justify-between text-sm font-medium`}><span>{isRtl ? 'حجم خط الرسائل' : 'Message font size'}</span><select value={fontSize} onChange={(event) => { setFontSize(event.target.value); localStorage.setItem('corben_message_font_size', event.target.value); document.documentElement.style.setProperty('--corben-message-font-size', `${event.target.value}px`); }} className="rounded-lg border border-[#1f2c56]/10 bg-white/80 px-2 py-1.5 text-xs dark:border-white/10 dark:bg-[#10182f]"><option value="14">Small</option><option value="16">Default</option><option value="18">Large</option></select></label>
+            </div>
+          </section>
+
+          <section>
+            {heading(Sparkles, isRtl ? 'توفير الطاقة' : 'Power Saving')}
+            <div className={`${sectionClass} ${itemClass} justify-between`}><span className="text-sm font-medium">{isRtl ? 'تقليل الحركة' : 'Reduce animations'}</span>{toggle(reducedMotion, () => { const next = !reducedMotion; setPreference('corben_reduced_motion', next, setReducedMotion); document.documentElement.classList.toggle('corben-reduced-motion', next); }, 'Reduce animations')}</div>
+          </section>
+
+          <section>
+            {heading(Languages, isRtl ? 'اللغة' : 'Language')}
+            <div className={`${sectionClass} flex items-center justify-between gap-2 px-4 py-3.5`}>
+              <span className="flex items-center gap-3 text-sm font-medium"><Globe2 className="h-4 w-4 opacity-65" />{isRtl ? 'لغة التطبيق' : 'App language'}</span>
+              <div className="flex rounded-full bg-[#1f2c56]/[0.06] p-1 dark:bg-white/[0.06]">
+                {(['ar', 'en'] as const).map((nextLang) => <button key={nextLang} type="button" onClick={() => { void onLanguageChanged(nextLang).catch((error: unknown) => setSettingsError(error instanceof Error ? error.message : 'Could not save language')); }} className={`rounded-full px-3 py-1.5 text-xs font-bold ${lang.startsWith(nextLang) ? 'corben-metal-btn' : 'opacity-65'}`}>{nextLang === 'ar' ? 'العربية' : 'English'}</button>)}
+              </div>
+            </div>
+          </section>
+
+          <section>
+            {heading(HelpCircle, isRtl ? 'مساعدة ومعلومات' : 'Help & Information')}
+            <div className={sectionClass}>
+              <button type="button" onClick={() => setInfoModal('faq')} className={`${itemClass} text-sm font-medium`}>{isRtl ? 'الأسئلة الشائعة من CORBEN' : 'CORBEN FAQ'}</button>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <button type="button" onClick={() => setInfoModal('features')} className={`${itemClass} text-sm font-medium`}>{isRtl ? 'ميزات CORBEN' : 'CORBEN Features'}</button>
+            </div>
+          </section>
 
           <button
             type="button"
@@ -805,6 +1020,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
 
           <PWAInstallButton t={t} variant="drawer" />
+          {settingsError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{settingsError}</p>}
         </div>
 
         <div className="p-4 border-t border-slate-200 dark:border-white/10">
@@ -817,6 +1033,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
       </form>
+      {infoModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#10182f]/45 p-4 backdrop-blur-sm" onClick={() => setInfoModal(null)}>
+          <section className="w-full max-w-sm rounded-[24px] border border-white/70 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-4 flex items-center justify-between"><h3 className="font-bold">{infoModal === 'faq' ? (isRtl ? 'الأسئلة الشائعة من CORBEN' : 'CORBEN FAQ') : (isRtl ? 'ميزات CORBEN' : 'CORBEN Features')}</h3><button type="button" onClick={() => setInfoModal(null)} className="rounded-lg p-2 hover:bg-black/5 dark:hover:bg-white/10"><X className="h-4 w-4" /></button></div>
+            {infoModal === 'faq' ? <div className="space-y-3 text-sm"><p><strong>{isRtl ? 'كيف أبدأ محادثة؟' : 'How do I start a chat?'}</strong><br />{isRtl ? 'استخدم البحث عن الأشخاص أو زر المحادثة الجديدة.' : 'Use Find People or the new chat button.'}</p><p><strong>{isRtl ? 'كم تبقى الحالة؟' : 'How long do stories last?'}</strong><br />{isRtl ? 'تنتهي الحالات تلقائياً بعد ٢٤ ساعة.' : 'Stories expire automatically after 24 hours.'}</p><p><strong>{isRtl ? 'كيف أغيّر الخصوصية؟' : 'How do I change privacy?'}</strong><br />{isRtl ? 'عدّل خيارات آخر ظهور والاتصال أعلاه.' : 'Adjust last seen and online controls above.'}</p></div> : <div className="space-y-2 text-sm"><p>{isRtl ? 'محادثات مباشرة وجماعية مع إيصالات القراءة.' : 'Direct and group chats with read receipts.'}</p><p>{isRtl ? 'حالات صور وفيديو ونص تنتهي خلال ٢٤ ساعة.' : 'Photo, video, and text stories that expire in 24 hours.'}</p><p>{isRtl ? 'مكالمات صوت وفيديو مع اتصال مشفر.' : 'Voice and video calls with peer-to-peer media.'}</p><p>{isRtl ? 'بحث جهات الاتصال وإعدادات خصوصية قابلة للتحكم.' : 'Contact discovery and privacy controls you manage.'}</p></div>}
+          </section>
+        </div>
+      )}
     </div>
   );
 };

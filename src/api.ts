@@ -104,7 +104,7 @@ export const api = {
   me() {
     return apiRequest<{user: PublicUser; contactIds: string[]}>('/api/auth/me');
   },
-  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'bio' | 'avatarColor' | 'language'>>) {
+  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'bio' | 'avatarColor' | 'language' | 'showLastSeen' | 'showOnline'>>) {
     return apiRequest<{user: PublicUser}>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -121,6 +121,21 @@ export const api = {
   },
   removeContact(contactId: string) {
     return apiRequest<{ok: boolean}>(`/api/contacts/${encodeURIComponent(contactId)}`, {method: 'DELETE'});
+  },
+  getBlockedUsers() {
+    return apiRequest<{users: PublicUser[]}>('/api/blocked');
+  },
+  blockUser(userId: string) {
+    return apiRequest<{ok: boolean}>(`/api/blocked/${encodeURIComponent(userId)}`, {method: 'POST'});
+  },
+  unblockUser(userId: string) {
+    return apiRequest<{ok: boolean}>(`/api/blocked/${encodeURIComponent(userId)}`, {method: 'DELETE'});
+  },
+  changePassword(currentPassword: string, newPassword: string) {
+    return apiRequest<{ok: boolean}>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({currentPassword, newPassword}),
+    });
   },
   getConversations() {
     return apiRequest<{conversations: Conversation[]}>('/api/conversations');
@@ -204,7 +219,7 @@ export const api = {
   getStories() {
     return apiRequest<{stories: Story[]}>('/api/stories');
   },
-  createStory(payload: {text?: string; attachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'}) {
+  createStory(payload: {text?: string; attachmentId?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'}) {
     return apiRequest<{story: Story}>('/api/stories', {
       method: 'POST',
       body: JSON.stringify(payload),

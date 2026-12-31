@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ChevronLeft, ChevronRight, Eye, ImagePlus, Plus, Type, X} from 'lucide-react';
+import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, Mic, Music2, Pause, Play, Plus, Type, Volume2, X} from 'lucide-react';
 import {api} from '../api';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
@@ -13,7 +13,7 @@ interface StoriesBarProps {
   onReplySent: (conversation: Conversation) => void;
 }
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_STORY_MEDIA_BYTES = 5 * 1024 * 1024;
 const TEXT_BACKGROUNDS = [
   'linear-gradient(135deg,#673de6,#c026d3)',
   'linear-gradient(135deg,#ec4899,#f97316)',
@@ -24,6 +24,7 @@ const TEXT_BACKGROUNDS = [
 ];
 type StoryMode = 'photo' | 'text';
 type TextStyle = 'sans' | 'serif';
+type PickerTab = 'media' | 'albums';
 
 function readImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -34,23 +35,69 @@ function readImage(file: File): Promise<string> {
   });
 }
 
-export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isRtl, onStoriesChanged, onReplySent}) => {
+async function createCollage(files: File[]): Promise<File> {
+  const selected = files.slice(0, 3);
+  const images = await Promise.all(selected.map((file) => createImageBitmap(file)));
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080;
+  canvas.height = 1350;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not prepare collage');
+  context.fillStyle = '#141d3c';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const gap = 8;
+  const tileHeight = (canvas.height - gap * (images.length - 1)) / images.length;
+  images.forEach((image, index) => {
+    const scale = Math.max(canvas.width / image.width, tileHeight / image.height);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    context.save();
+    context.beginPath();
+    context.rect(0, index * (tileHeight + gap), canvas.width, tileHeight);
+    context.clip();
+    context.drawImage(image, (canvas.width - width) / 2, index * (tileHeight + gap) + (tileHeight - height) / 2, width, height);
+    context.restore();
+    image.close();
+  });
+  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Could not export collage')), 'image/jpeg', 0.88));
+  return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
+}
+
+export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onReplySent}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [mode, setMode] = useState<StoryMode>('photo');
   const [text, setText] = useState('');
   const [image, setImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [musicPreview, setMusicPreview] = useState<string | null>(null);
+  const [voicePreview, setVoicePreview] = useState<string | null>(null);
+  const [music, setMusic] = useState<File | null>(null);
+  const [voice, setVoice] = useState<File | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [pickerTab, setPickerTab] = useState<PickerTab>('media');
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [layoutCount, setLayoutCount] = useState<2 | 3 | null>(null);
+  const [layoutPickerOpen, setLayoutPickerOpen] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(true);
   const [background, setBackground] = useState(TEXT_BACKGROUNDS[0]);
   const [fontStyle, setFontStyle] = useState<TextStyle>('sans');
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [mediaDuration, setMediaDuration] = useState(20_000);
   const [error, setError] = useState('');
   const [reply, setReply] = useState('');
   const [viewersOpen, setViewersOpen] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const musicRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const recorderTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const storyVideoRef = useRef<HTMLVideoElement>(null);
+  const storyAudioRef = useRef<HTMLAudioElement>(null);
 
   const owners = useMemo(() => {
     const grouped = new Map<string, Story[]>();
@@ -60,7 +107,8 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
   const ownStories = owners.find((items) => items[0]?.userId === currentUser.id);
   const selectedRef = viewer?.items[viewer.index];
   const selected = selectedRef ? stories.find((story) => story.id === selectedRef.id) || selectedRef : null;
-  const durationMs = selected?.attachment ? 7000 : 5000;
+  const durationMs = selected?.attachment?.kind === 'video' ? mediaDuration : selected?.attachment || selected?.audioAttachment ? 7000 : 5000;
+  const durationLabel = `${Math.floor(mediaDuration / 60_000)}:${String(Math.floor(mediaDuration / 1000) % 60).padStart(2, '0')}`;
 
   const showStory = (items: Story[], index: number) => {
     const story = items[index];
@@ -102,24 +150,140 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
   }, [selected?.id, selected?.expiresAt, durationMs, paused, viewersOpen]);
 
   useEffect(() => {
+    if (paused || viewersOpen) {
+      storyVideoRef.current?.pause();
+      storyAudioRef.current?.pause();
+    } else {
+      void storyVideoRef.current?.play().catch(() => undefined);
+      void storyAudioRef.current?.play().catch(() => undefined);
+    }
+  }, [selected?.id, paused, viewersOpen]);
+
+  useEffect(() => {
     if (!image) {
       setImagePreview(null);
       return;
     }
-    let active = true;
-    void readImage(image).then((value) => {
-      if (active) setImagePreview(value);
-    }).catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : 'Could not preview image');
-    });
+    const previewUrl = URL.createObjectURL(image);
+    setImagePreview(previewUrl);
     return () => {
-      active = false;
+      URL.revokeObjectURL(previewUrl);
     };
   }, [image]);
 
+  useEffect(() => {
+    if (!music) {
+      setMusicPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(music);
+    setMusicPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [music]);
+
+  useEffect(() => {
+    if (!voice) {
+      setVoicePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(voice);
+    setVoicePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [voice]);
+
+  useEffect(() => () => {
+    if (recorderTimeoutRef.current) clearTimeout(recorderTimeoutRef.current);
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const toggleVoiceRecording = async () => {
+    if (recording) {
+      recorderRef.current?.stop();
+      setRecording(false);
+      voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceStreamRef.current = null;
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      voiceStreamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        const type = recorder.mimeType.split(';')[0] || 'audio/webm';
+        const blob = new Blob(chunks, {type});
+        if (blob.size > MAX_STORY_MEDIA_BYTES) {
+          setError(isRtl ? 'التسجيل أكبر من ٥ ميغابايت' : 'Recording exceeds 5 MB');
+          return;
+        }
+        setVoice(new File([blob], 'corben-voice-story.webm', {type}));
+        setMusic(null);
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setError('');
+      recorderTimeoutRef.current = setTimeout(() => {
+        if (recorder.state === 'recording') {
+          recorder.stop();
+          setRecording(false);
+          stream.getTracks().forEach((track) => track.stop());
+        }
+      }, 60_000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isRtl ? 'تعذر الوصول إلى الميكروفون' : 'Microphone access failed'));
+    }
+  };
+
+  const pickMedia = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const selectedFiles = Array.from(files);
+    const first = selectedFiles[0];
+    const valid = (file: File) =>
+      (file.type.startsWith('image/') || file.type === 'video/mp4' || file.type === 'video/webm') &&
+      file.size <= MAX_STORY_MEDIA_BYTES;
+    if (selectedFiles.some((file) => !valid(file))) {
+      setError(isRtl ? 'اختر صورة أو فيديو MP4/WebM حتى ٥ ميغابايت' : 'Choose an image or MP4/WebM video up to 5 MB');
+      return;
+    }
+    try {
+      const selectedImages = selectedFiles.filter((file) => file.type.startsWith('image/')).slice(0, layoutCount || 1);
+      if (layoutCount && selectedImages.length !== layoutCount) {
+        setError(isRtl ? 'يتطلب التخطيط صورتين أو ثلاث صور' : 'Choose two or three images for a collage');
+        return;
+      }
+      const storyFile = layoutCount ? await createCollage(selectedImages) : first;
+      setImage(storyFile);
+      setVoice(null);
+      setMode('photo');
+      setLayoutCount(null);
+      setLayoutPickerOpen(false);
+      setError('');
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not prepare the selected media');
+    }
+    if (fileRef.current) fileRef.current.value = '';
+    if (cameraRef.current) cameraRef.current.value = '';
+  };
+
+  const pickMusic = async (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/') || file.size > MAX_STORY_MEDIA_BYTES) {
+      setError(isRtl ? 'اختر ملفاً صوتياً حتى ٥ ميغابايت' : 'Choose an audio file up to 5 MB');
+      return;
+    }
+    setMusic(file);
+    setVoice(null);
+    setError('');
+  };
+
   const createStory = async () => {
     const caption = text.trim();
-    if ((!caption && (mode === 'text' || !image)) || (mode === 'photo' && !image) || busy) return;
+    if ((!caption && (mode === 'text' || (!image && !voice))) || (mode === 'photo' && !image && !voice) || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -129,14 +293,25 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
         const upload = await api.uploadFile(image.name, image.type, base64);
         attachmentId = upload.id;
       }
+      const soundtrack = music || voice;
+      let audioAttachmentId: string | undefined;
+      if (soundtrack) {
+        const base64 = (await readImage(soundtrack)).split(',')[1] || '';
+        const upload = await api.uploadFile(soundtrack.name, soundtrack.type || 'audio/webm', base64);
+        audioAttachmentId = upload.id;
+      }
       await api.createStory({
         text: caption || undefined,
         attachmentId,
+        audioAttachmentId,
         background: mode === 'text' ? background : undefined,
         fontStyle: mode === 'text' ? fontStyle : undefined,
       });
       setText('');
       setImage(null);
+      setMusic(null);
+      setVoice(null);
+      setLayoutCount(null);
       setComposerOpen(false);
       onStoriesChanged();
     } catch (err) {
@@ -171,7 +346,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} />
             </span>
           </button>
-          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setText(''); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 w-6 h-6 rounded-full bg-[#7261e6] text-white flex items-center justify-center border-2 border-[#edf0f6] dark:border-[#151c38] shadow" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMusic(null); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} style={{background: 'linear-gradient(135deg, #dce2ee, #9aa5b8)'}} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[#fff] shadow-[0_2px_8px_rgba(20,29,60,0.28)] dark:border-[#151c38]" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
             <Plus className="w-4 h-4" />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">{isRtl ? 'حالتي' : 'My Status'}</span>
@@ -193,56 +368,77 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
       </div>
 
       {composerOpen && (
-        <div className="fixed inset-0 z-[80] bg-[#090b16]/75 backdrop-blur-md flex items-center justify-center p-4" onClick={() => setComposerOpen(false)}>
-          <section className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-[28px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white shadow-2xl border border-white/10" onClick={(event) => event.stopPropagation()}>
-            <header className="flex items-center justify-between p-5 border-b border-black/5 dark:border-white/10">
-              <div><p className="text-xs uppercase tracking-[.18em] text-violet-500 font-bold">Your moment</p><h2 className="text-xl font-bold mt-1">Create a status</h2></div>
-              <button type="button" onClick={() => setComposerOpen(false)} aria-label="Close creator" className="w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"><X className="w-5 h-5" /></button>
-            </header>
-            <div className="p-5 space-y-4">
-              <div className="flex p-1 rounded-2xl bg-slate-100 dark:bg-black/20">
-                {(['photo', 'text'] as const).map((nextMode) => (
-                  <button key={nextMode} type="button" onClick={() => setMode(nextMode)} className={`flex-1 rounded-xl py-2.5 text-sm font-semibold transition ${mode === nextMode ? 'bg-white dark:bg-white/10 shadow' : 'opacity-65'}`}>
-                    {nextMode === 'photo' ? 'Photo' : 'Text status'}
-                  </button>
-                ))}
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#10182f]/60 p-3 backdrop-blur-lg sm:p-5" onClick={() => setComposerOpen(false)}>
+          <section className="w-full max-w-xl max-h-[94vh] overflow-y-auto rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
+            <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90">
+              <button type="button" onClick={() => setComposerOpen(false)} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition hover:scale-105 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
+              <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
+                {([
+                  {id: 'media', label: isRtl ? 'الصور والفيديو' : 'Photos & Videos'},
+                  {id: 'albums', label: isRtl ? 'الألبومات' : 'Albums'},
+                ] as const).map(({id, label}) => <button key={id} type="button" onClick={() => { setPickerTab(id); setStudioOpen(false); }} className={`rounded-full px-3 py-2 text-xs font-bold transition-all sm:px-4 ${pickerTab === id ? 'corben-metal-btn' : 'opacity-60 hover:opacity-100'}`}>{label}</button>)}
               </div>
-              {mode === 'photo' ? (
+              <div className="w-10 shrink-0" />
+            </header>
+
+            <div className="space-y-5 p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693]">CORBEN MOMENTS</p><h2 className="mt-1 text-xl font-bold">{studioOpen ? (isRtl ? 'استوديو النص' : 'Text story studio') : (isRtl ? 'إنشاء حالة' : 'Create a story')}</h2></div>
+                {(image || voice || music) && <button type="button" onClick={() => { setImage(null); setVoice(null); setMusic(null); }} className="text-xs font-semibold opacity-60 underline">{isRtl ? 'مسح التحديد' : 'Clear selection'}</button>}
+              </div>
+
+              <div className="grid grid-cols-4 gap-2.5">
+                {([
+                  {icon: Type, title: 'Aa', label: isRtl ? 'نص' : 'Text', action: () => { setMode('text'); setImage(null); setVoice(null); setStudioOpen(true); }},
+                  {icon: Music2, title: '', label: isRtl ? 'موسيقى' : 'Music', action: () => musicRef.current?.click()},
+                  {icon: Layout, title: '', label: isRtl ? 'تخطيط' : 'Layout', action: () => setLayoutPickerOpen((open) => !open)},
+                  {icon: Mic, title: '', label: recording ? (isRtl ? 'إيقاف' : 'Stop') : (isRtl ? 'صوت' : 'Voice'), action: () => void toggleVoiceRecording()},
+                ]).map(({icon: Icon, title, label, action}) => <button key={label} type="button" onClick={action} className="group flex flex-col items-center gap-1.5">
+                  <span className={`flex h-[58px] w-[58px] items-center justify-center rounded-[19px] border border-white/80 bg-white/65 shadow-[0_8px_20px_rgba(20,29,60,.08)] backdrop-blur-lg transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 group-hover:shadow-md dark:border-white/10 dark:bg-white/[0.06] ${recording && label.includes('Stop') ? 'ring-2 ring-[#9aa5b8]' : ''}`}>
+                    {title ? <span className="text-xl font-bold">{title}</span> : <Icon className={`h-5 w-5 ${recording && Icon === Mic ? 'animate-pulse' : ''}`} />}
+                  </span><span className="text-[10px] font-semibold">{label}</span>
+                </button>)}
+              </div>
+              {layoutPickerOpen && <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[#9aa5b8]/35 bg-white/45 p-2 dark:bg-white/[0.03]">
+                {([2, 3] as const).map((count) => <button key={count} type="button" onClick={() => { setLayoutCount(count); if (fileRef.current) fileRef.current.multiple = true; fileRef.current?.click(); }} className="rounded-xl border border-white/80 bg-white/65 px-3 py-3 text-sm font-bold shadow-sm dark:border-white/10 dark:bg-white/[0.05]">{count} {isRtl ? 'صور' : 'photos'}</button>)}
+              </div>}
+              {recording && <div className="flex items-center justify-center gap-1 rounded-2xl border border-[#9aa5b8]/40 bg-white/45 py-3 dark:bg-white/[0.04]" aria-label={isRtl ? 'جارٍ تسجيل الصوت' : 'Recording voice story'}>{Array.from({length: 32}, (_, index) => <span key={index} className="w-1 rounded-full bg-[#1f2c56] dark:bg-slate-200 animate-pulse" style={{height: `${8 + ((index * 17) % 22)}px`, animationDelay: `${index * 22}ms`}} />)}</div>}
+              {voice && <div className="flex items-center gap-2 rounded-2xl border border-[#1f2c56]/10 bg-white/60 p-3 text-sm dark:border-white/10 dark:bg-white/[0.04]"><Mic className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{voice.name}</span><audio controls src={voicePreview || undefined} className="h-9 max-w-36" /></div>}
+
+              <input ref={fileRef} type="file" accept="image/*,video/mp4,video/webm" multiple={Boolean(layoutCount)} className="hidden" onChange={(event) => void pickMedia(event.target.files)} />
+              <input ref={cameraRef} type="file" accept="image/*,video/mp4,video/webm" capture="environment" className="hidden" onChange={(event) => void pickMedia(event.target.files)} />
+              <input ref={musicRef} type="file" accept="audio/*" className="hidden" onChange={(event) => void pickMusic(event.target.files?.[0] || null)} />
+
+              {studioOpen ? (
                 <div className="space-y-3">
-                  <button type="button" onClick={() => fileRef.current?.click()} className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden border border-dashed border-slate-300 dark:border-white/20 bg-slate-50 dark:bg-black/15 flex items-center justify-center">
-                    {imagePreview ? <img src={imagePreview} alt="Status preview" className="absolute inset-0 w-full h-full object-cover" /> : <span className="flex flex-col items-center gap-2 text-sm opacity-65"><ImagePlus className="w-8 h-8" />Choose a photo</span>}
-                    <span className="absolute bottom-3 end-3 w-10 h-10 rounded-full bg-black/55 text-white flex items-center justify-center"><ImagePlus className="w-5 h-5" /></span>
-                  </button>
-                  <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(event) => {
-                    const file = event.target.files?.[0] || null;
-                    event.target.value = '';
-                    if (file && (file.size > MAX_IMAGE_BYTES || !file.type.startsWith('image/'))) {
-                      setError('Choose an image up to 5 MB.');
-                      return;
-                    }
-                    setError('');
-                    setImage(file);
-                  }} />
-                  <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder="Add a caption…" rows={2} className="w-full rounded-2xl p-3.5 bg-slate-100 dark:bg-black/20 outline-none resize-none text-sm" />
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="relative aspect-[4/3] rounded-2xl overflow-hidden flex items-center justify-center p-8 text-white shadow-inner" style={{background}}>
-                    <textarea autoFocus value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder="Type your status…" rows={4} className={`w-full bg-transparent text-center text-2xl font-bold leading-relaxed placeholder:text-white/65 outline-none resize-none ${fontStyle === 'serif' ? 'font-serif' : 'font-sans'}`} />
+                  <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[24px] border border-white/50 p-8 text-white shadow-inner" style={{background}}>
+                    <textarea autoFocus value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'اكتب حالتك...' : 'Write your story…'} rows={4} className={`w-full resize-none bg-transparent text-center text-2xl font-bold leading-relaxed text-white outline-none placeholder:text-white/70 ${fontStyle === 'serif' ? 'font-serif' : 'font-sans'}`} />
                   </div>
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex gap-2">
-                      {TEXT_BACKGROUNDS.map((color) => (
-                        <button key={color} type="button" onClick={() => setBackground(color)} aria-label="Choose background" className={`w-8 h-8 rounded-full ring-offset-2 ring-offset-white dark:ring-offset-[#171d38] ${background === color ? 'ring-2 ring-violet-500' : ''}`} style={{background: color}} />
-                      ))}
-                    </div>
-                    <button type="button" onClick={() => setFontStyle((style) => style === 'sans' ? 'serif' : 'sans')} className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center gap-2 text-sm"><Type className="w-4 h-4" />{fontStyle === 'sans' ? 'Sans' : 'Serif'}</button>
+                    <div className="flex gap-2">{TEXT_BACKGROUNDS.map((color) => <button key={color} type="button" onClick={() => setBackground(color)} aria-label={isRtl ? 'اختر خلفية' : 'Choose background'} className={`h-8 w-8 rounded-full ring-offset-2 ring-offset-[#edf0f6] dark:ring-offset-[#141d3c] ${background === color ? 'ring-2 ring-[#9aa5b8]' : ''}`} style={{background: color}} />)}</div>
+                    <button type="button" onClick={() => setFontStyle((style) => style === 'sans' ? 'serif' : 'sans')} className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/65 px-3 py-2 text-sm shadow-sm dark:border-white/10 dark:bg-white/5"><Type className="h-4 w-4" />{fontStyle === 'sans' ? 'Sans' : 'Serif'}</button>
                   </div>
                 </div>
+              ) : pickerTab === 'albums' ? (
+                <div className="grid grid-cols-3 gap-2.5">
+                  {TEXT_BACKGROUNDS.map((color, index) => <button key={color} type="button" onClick={() => { setBackground(color); setMode('text'); setImage(null); setVoice(null); setStudioOpen(true); setText(''); }} style={{background: color}} className="relative flex aspect-[4/5] items-end overflow-hidden rounded-2xl border border-white/60 p-3 text-start text-xs font-bold text-white shadow-md transition-transform hover:scale-[1.02]"><span>{isRtl ? `قالب ${index + 1}` : `CORBEN template ${index + 1}`}</span><span className="absolute end-2 top-2 rounded-full bg-white/20 px-2 py-1 text-[9px] backdrop-blur">{isRtl ? 'نص' : 'Text'}</span></button>)}
+                  <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-[4/5] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#9aa5b8] bg-white/45 text-center text-xs font-semibold dark:bg-white/[0.04]"><Album className="h-6 w-6" />{isRtl ? 'استعراض الوسائط' : 'Browse media'}</button>
+                </div>
+              ) : (
+                <>
+                  {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} className="h-full w-full object-contain" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} className="h-full w-full object-contain" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
+                  {!image && <div className="grid grid-cols-3 gap-2.5">
+                    <button type="button" onClick={() => cameraRef.current?.click()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
+                    <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-white/55 text-xs font-semibold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:bg-white/[0.04]"><ImagePlus className="h-6 w-6" />{isRtl ? 'المعرض' : 'Gallery'}</button>
+                    <button type="button" onClick={() => { setMode('text'); setStudioOpen(true); }} style={{background: TEXT_BACKGROUNDS[2]}} className="relative flex aspect-square flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border border-white/50 text-xs font-bold text-white shadow-sm transition-transform hover:scale-[1.02]"><span className="text-2xl">Aa</span><span>{isRtl ? 'قالب نصي' : 'Text template'}</span></button>
+                  </div>}
+                  <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption…'} rows={2} className="w-full rounded-2xl border border-white/70 bg-white/70 p-3.5 text-sm outline-none resize-none dark:border-white/10 dark:bg-white/[0.05]" />
+                  {music && <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/55 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.04]"><Music2 className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{music.name}</span><audio controls src={musicPreview || undefined} className="h-8 max-w-28" /><button type="button" onClick={() => setMusic(null)} aria-label={isRtl ? 'إزالة الموسيقى' : 'Remove music'}><X className="h-4 w-4" /></button></div>}
+                </>
               )}
-              {error && <p role="alert" className="text-sm text-rose-500">{error}</p>}
-              <button type="button" disabled={busy || !text.trim() && (mode === 'text' || !image)} onClick={() => void createStory()} className="w-full min-h-12 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-bold shadow-lg shadow-violet-500/20 disabled:opacity-50">
-                {busy ? 'Sharing…' : 'Share status'}
+              {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{error}</p>}
+              <button type="button" disabled={busy || recording || (!text.trim() && !image && !voice)} onClick={() => void createStory()} className="corben-metal-btn w-full min-h-12 rounded-2xl font-bold disabled:opacity-50">
+                {busy ? (isRtl ? 'جارٍ النشر...' : 'Sharing…') : (isRtl ? 'مشاركة الحالة' : 'Share story')}
               </button>
             </div>
           </section>
@@ -251,7 +447,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
 
       {selected && viewer && (
         <div
-          className="fixed inset-0 z-[80] bg-[#080910] text-white flex flex-col"
+          className="fixed inset-0 z-[80] flex flex-col bg-[#141d3c] text-white"
           onPointerDown={() => setPaused(true)}
           onPointerUp={() => setPaused(false)}
           onPointerCancel={() => setPaused(false)}
@@ -261,8 +457,9 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
             moveStory(event.clientX < rect.left + rect.width * 0.38 ? -1 : 1);
           }}
         >
-          <div className="absolute inset-0" style={{background: selected.attachment ? '#080910' : selected.background || TEXT_BACKGROUNDS[0]}} />
-          {selected.attachment && <img src={safeUrl(selected.attachment.url)} alt="Status" className="absolute inset-0 w-full h-full object-contain" />}
+          <div className="absolute inset-0" style={{background: selected.attachment ? '#141d3c' : selected.background || TEXT_BACKGROUNDS[0]}} />
+          {selected.attachment?.kind === 'image' && <img src={safeUrl(selected.attachment.url)} alt={isRtl ? 'الحالة' : 'Story'} className="absolute inset-0 h-full w-full object-contain" />}
+          {selected.attachment?.kind === 'video' && <video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} className="absolute inset-0 h-full w-full object-contain" />}
           <div className="relative z-10 flex flex-col h-full p-3 sm:p-5">
             <div className="flex gap-1 mb-4">
               {viewer.items.map((item, index) => (
@@ -277,11 +474,13 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
                 <div className="font-semibold text-sm truncate">{selected.user.displayName}</div>
                 <div className="text-xs text-white/65">{new Date(selected.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>
               </div>
+              {selected.attachment?.kind === 'video' && <button data-story-control type="button" onClick={() => setVideoMuted((muted) => !muted)} aria-label={videoMuted ? (isRtl ? 'تشغيل الصوت' : 'Unmute video') : (isRtl ? 'كتم الصوت' : 'Mute video')} className="rounded-full border border-white/25 bg-white/10 p-2 backdrop-blur"><Volume2 className={`h-4 w-4 ${videoMuted ? 'opacity-55' : ''}`} /></button>}
               <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="p-2"><X className="w-6 h-6" /></button>
             </div>
             <div className="flex-1 flex items-center justify-center p-8 pointer-events-none">
               {selected.text && <p className={`max-w-2xl text-center text-3xl sm:text-5xl font-bold leading-relaxed whitespace-pre-wrap break-words drop-shadow-lg ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>}
             </div>
+            {selected.audioAttachment && <audio ref={storyAudioRef} data-story-control autoPlay loop controls src={safeUrl(selected.audioAttachment.url)} className="mx-auto mb-3 h-10 w-full max-w-sm rounded-full" />}
             {selected.userId === currentUser.id ? (
               <button data-story-control type="button" onClick={() => { setPaused(true); setViewersOpen(true); }} className="self-start inline-flex items-center gap-2 rounded-full bg-black/35 px-4 py-2.5 text-sm backdrop-blur">
                 <Eye className="w-4 h-4" /> Viewed by {selected.viewerCount}
@@ -318,4 +517,4 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({stories, currentUser, isR
       )}
     </>
   );
-};
+});
