@@ -115,19 +115,22 @@ interface StoredCall {
   durationSec: number;
 }
 
+
 interface StoreData {
   users: StoredUser[];
   conversations: StoredConversation[];
   messages: StoredMessage[];
   calls: StoredCall[];
   uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string}>;
+  callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
 }
+
 
 interface AuthedRequest extends Request {
   userId?: string;
 }
 
-const DEFAULT_STORE: StoreData = {
+const DEFAULT_STORE: StoreData = 
   users: [],
   conversations: [],
   messages: [],
@@ -1081,6 +1084,116 @@ app.get('/api/uploads/:id', (req, res) => {
     `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
   );
   res.sendFile(fullPath);
+});
+function pushCallSignal(toUserId: string, event: Record<string, unknown>) {
+  if (!Array.isArray(store.callSignals)) store.callSignals = [];
+  const cutoff = Date.now() - 60_000;
+  store.callSignals = store.callSignals.filter((s) => s.createdAt > cutoff);
+  store.callSignals.push({
+    id: crypto.randomUUID(),
+    toUserId,
+    event,
+    createdAt: Date.now(),
+  });
+}
+
+app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  if (!Array.isArray(store.callSignals)) {
+    res.json({events: []});
+    return;
+  }
+  const mine = store.callSignals.filter((s) => s.toUserId === uid);
+  if (mine.length > 0) {
+    store.callSignals = store.callSignals.filter((s) => s.toUserId !== uid);
+    scheduleSave();
+  }
+  res.json({events: mine.map((s) => s.event)});
+});
+
+app.post('/api/calls/signal', authMiddleware, (req: AuthedRequest, res) => {
+  const senderId = req.userId!;
+  const data = (req.body || {}) as Record<string, unknown>;
+  const type = String(data.type || '');
+
+  if (type === 'call:invite') {
+    const toUserId = String(data.toUserId || '');
+    const conversationId = String(data.conversationId || '');
+    const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
+    const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
+    const conv = store.conversations.find((c) => c.id === conversationId);
+    if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
+    const caller = store.users.find((u) => u.id === senderId);
+    if (!caller) {
+      res.status(404).json({error: 'Caller not found'});
+      return;
+    }
+    const callRecord: StoredCall = {
+      id: callId,
+      conversationId,
+      callerId: senderId,
+      calleeId: toUserId,
+      type: callType,
+      status: 'ringing',
+      startedAt: Date.now(),
+      durationSec: 0,
+    };
+    store.calls.push(callRecord);
+    pushCallSignal(toUserId, {
+      type: 'call:incoming',
+      callId,
+      conversationId,
+      callType,
+      fromUser: toPublicUser(caller),
+    });
+    scheduleSave();
+    res.json({ok: true, callId});
+    return;
+  }
+
+  if (
+    type === 'call:accept' ||
+    type === 'call:reject' ||
+    type === 'call:end' ||
+    type === 'call:offer' ||
+    type === 'call:answer' ||
+    type === 'call:ice' ||
+    type === 'call:toggle_media'
+  ) {
+    const callId = String(data.callId || '');
+    const call = store.calls.find((c) => c.id === callId);
+    if (!call || (call.callerId !== senderId && call.calleeId !== senderId)) {
+      res.status(404).json({error: 'Call not found'});
+      return;
+    }
+    const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+
+    if (type === 'call:accept') {
+      call.status = 'active';
+      call.answeredAt = Date.now();
+    } else if (type === 'call:reject') {
+      call.status = 'rejected';
+      call.endedAt = Date.now();
+    } else if (type === 'call:end') {
+      call.endedAt = Date.now();
+      if (call.answeredAt) {
+        call.status = 'completed';
+        call.durationSec = Math.max(1, Math.round((call.endedAt - call.answeredAt) / 1000));
+      } else {
+        call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+      }
+    }
+
+    pushCallSignal(peerId, {...data, fromUserId: senderId, callId});
+    scheduleSave();
+    res.json({ok: true});
+    return;
+  }
+
+  res.json({ok: true});
 });
 
 // Calls History
