@@ -819,10 +819,34 @@ export default function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <CorbenLogo size={36} className="shrink-0" />
-              <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
-                CORBEN
-              </span>
+                           <button
+                type="button"
+                onClick={(e) => {
+                  const icon = e.currentTarget.querySelector('svg');
+                  if (icon) {
+                    icon.animate([{transform: 'rotate(0deg)'}, {transform: 'rotate(360deg)'}], {
+                      duration: 500,
+                      easing: 'ease-out',
+                    });
+                  }
+                  setActiveConvId(null);
+                  setFilter('all');
+                  setSearchOpen(false);
+                  setSearchQuery('');
+                  setFabOpen(false);
+                  setDrawerOpen(false);
+                  void loadConversations();
+                }}
+                className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                aria-label="CORBEN Home"
+                title="تحديث والعودة إلى الرئيسية"
+              >
+                <CorbenLogo size={36} className="shrink-0 pointer-events-none" />
+                <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
+                  CORBEN
+                </span>
+              </button>
+
             </div>
 
             <button
