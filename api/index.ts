@@ -438,8 +438,92 @@ app.post('/api/auth/check-identifier', (req, res) => {
   res.json({exists, normalizedIdentifier: norm});
 });
 
+const otpStore = new Map<string, {hash: string; expiresAt: number; attempts: number}>();
+
+function hashOtp(identifier: string, code: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(`${identifier}:${code}`).digest('hex');
+}
+
+app.post('/api/auth/send-otp', async (req, res) => {
+  const {identifier, authMethod, phoneCode, language} = req.body || {};
+  if (typeof identifier !== 'string' || (authMethod !== 'email' && authMethod !== 'phone')) {
+    res.status(400).json({error: 'Invalid input'});
+    return;
+  }
+  const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
+  const valid = authMethod === 'email' ? isValidEmail(norm) : isValidPhone(norm);
+  if (!valid) {
+    res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
+    return;
+  }
+  if (store.users.some((u) => u.identifier === norm)) {
+    res.status(409).json({error: 'Account already exists'});
+    return;
+  }
+
+  if (authMethod === 'phone') {
+    res.json({ok: true, delivery: 'pending_sms'});
+    return;
+  }
+
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!resendKey) {
+    res.status(500).json({error: 'Email service (RESEND_API_KEY) is not configured on server'});
+    return;
+  }
+
+  const code = String(crypto.randomInt(100000, 999999));
+  otpStore.set(norm, {
+    hash: hashOtp(norm, code),
+    expiresAt: Date.now() + 10 * 60 * 1000,
+    attempts: 0,
+  });
+
+  const isAr = language === 'ar';
+  const subject = isAr ? `كود التحقق الخاص بك في CORBEN: ${code}` : `Your CORBEN verification code: ${code}`;
+  const html = isAr
+    ? `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+        <h2 style="color:#172041;margin-bottom:8px">مرحباً بك في CORBEN</h2>
+        <p style="color:#475569;font-size:15px">استخدم كود التحقق التالي لإكمال إنشاء حسابك (صالح لمدة 10 دقائق):</p>
+        <div style="background:#f1f5f9;padding:16px;border-radius:12px;text-align:center;font-size:28px;font-weight:bold;letter-spacing:8px;color:#172041;margin:20px 0">${code}</div>
+        <p style="color:#94a3b8;font-size:12px">إذا لم تطلب هذا الكود، يمكنك تجاهل هذه الرسالة بأمان.</p>
+      </div>`
+    : `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+        <h2 style="color:#172041;margin-bottom:8px">Welcome to CORBEN</h2>
+        <p style="color:#475569;font-size:15px">Use the following verification code to complete your registration (valid for 10 minutes):</p>
+        <div style="background:#f1f5f9;padding:16px;border-radius:12px;text-align:center;font-size:28px;font-weight:bold;letter-spacing:8px;color:#172041;margin:20px 0">${code}</div>
+        <p style="color:#94a3b8;font-size:12px">If you did not request this code, you can safely ignore this email.</p>
+      </div>`;
+
+  try {
+    const resendUrl = new URL('/emails', 'https://resend.com').toString();
+    const mailRes = await fetch(resendUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM_EMAIL || 'CORBEN <onboarding@resend.dev>',
+        to: [norm],
+        subject,
+        html,
+      }),
+    });
+    if (!mailRes.ok) {
+      const errBody = await mailRes.json().catch(() => ({}));
+      const detail = (errBody as {message?: string}).message || `HTTP ${mailRes.status}`;
+      res.status(502).json({error: `Email delivery failed: ${detail}`});
+      return;
+    }
+    res.json({ok: true, delivery: 'email'});
+  } catch {
+    res.status(502).json({error: 'Failed to reach email verification service'});
+  }
+});
+
 app.post('/api/auth/register', (req, res) => {
-  const {identifier, authMethod, phoneCode, password, displayName, language} = req.body || {};
+  const {identifier, authMethod, phoneCode, password, displayName, language, otp} = req.body || {};
   if (
     typeof identifier !== 'string' ||
     typeof password !== 'string' ||
@@ -454,6 +538,27 @@ app.post('/api/auth/register', (req, res) => {
     res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
     return;
   }
+
+  if (authMethod === 'email') {
+    const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
+    const record = otpStore.get(norm);
+    if (!record || record.expiresAt < Date.now()) {
+      res.status(400).json({error: language === 'ar' ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
+      return;
+    }
+    if (record.attempts >= 5) {
+      otpStore.delete(norm);
+      res.status(429).json({error: language === 'ar' ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
+      return;
+    }
+    if (hashOtp(norm, cleanOtp) !== record.hash) {
+      record.attempts += 1;
+      res.status(400).json({error: language === 'ar' ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
+      return;
+    }
+    otpStore.delete(norm);
+  }
+
   if (password.length < 6 || password.length > 128) {
     res.status(400).json({error: 'Password must be between 6 and 128 characters'});
     return;
