@@ -1,157 +1,171 @@
-import React, {useId} from 'react';
+import React, {useEffect, useState} from 'react';
 
 interface CorbenLogoProps {
   size?: number;
   className?: string;
 }
 
-/**
- * Official CORBEN Ultra-Sharp 3D Vector Emblem.
- * Renders at infinite Retina/4K resolution with realistic metallic brushing,
- * inner 3D drop shadows, full bottom-right pointer, and zero dark-mode halo.
- */
+const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
+const LOGO_CACHE_KEY = 'corben_hd_logo_v9_exact';
+
+let cachedTransparentLogo: string | null =
+  typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
+
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
-  const uid = useId().replace(/:/g, '');
-  const navyGrad = `corben-navy-${uid}`;
-  const navyInnerShadow = `corben-navy-in-${uid}`;
-  const silverBody = `corben-silver-${uid}`;
-  const silverRim = `corben-silver-rim-${uid}`;
-  const pointerGrad = `corben-ptr-${uid}`;
-  const pearlGrad = `corben-pearl-${uid}`;
-  const drop3d = `corben-drop3d-${uid}`;
-  const emblemShadow = `corben-emblem-sh-${uid}`;
+  const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
+
+  useEffect(() => {
+    if (cachedTransparentLogo) {
+      setCleanSrc(cachedTransparentLogo);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 512;
+        const h = img.naturalHeight || 512;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const data = imageData.data;
+        const visited = new Uint8Array(w * h);
+        const queue = new Int32Array(w * h);
+        let head = 0;
+        let tail = 0;
+
+        // Exact edge flood-fill from Screenshot 130947 (preserves full 3D sharpness & arrow)
+        const isOuterTilePixel = (idx: number) => {
+          const p = idx * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          const brightness = (r + g + b) / 3;
+          const saturation = Math.max(r, g, b) - Math.min(r, g, b);
+          return brightness > 218 && saturation < 18;
+        };
+
+        const pushIfBg = (x: number, y: number) => {
+          if (x < 0 || x >= w || y < 0 || y >= h) return;
+          const idx = y * w + x;
+          if (visited[idx]) return;
+          visited[idx] = 1;
+          if (isOuterTilePixel(idx)) {
+            queue[tail++] = idx;
+          }
+        };
+
+        for (let x = 0; x < w; x++) {
+          pushIfBg(x, 0);
+          pushIfBg(x, h - 1);
+        }
+        for (let y = 0; y < h; y++) {
+          pushIfBg(0, y);
+          pushIfBg(w - 1, y);
+        }
+
+        while (head < tail) {
+          const idx = queue[head++];
+          const p = idx * 4;
+          data[p + 3] = 0;
+          const x = idx % w;
+          const y = (idx - x) / w;
+          pushIfBg(x - 1, y);
+          pushIfBg(x + 1, y);
+          pushIfBg(x, y - 1);
+          pushIfBg(x, y + 1);
+        }
+
+        // Remove only the bottom-left outer shadow rim outside the navy circle so Dark Mode stays clean
+        const cx = w / 2;
+        const cy = h / 2;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            const p = idx * 4;
+            if (data[p + 3] === 0) continue;
+            const dist = Math.hypot(x - cx, y - cy);
+            const r = data[p], g = data[p + 1], b = data[p + 2];
+            const brightness = (r + g + b) / 3;
+            const isNavy = b - r > 16 && brightness < 120;
+            if (!isNavy && dist > w * 0.28 && x < cx + w * 0.02 && y > cy) {
+              data[p + 3] = 0;
+            }
+          }
+        }
+
+        // Crisp 1px edge smoothing
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            const p = idx * 4;
+            if (data[p + 3] === 0) continue;
+            const hasTransparentNeighbor =
+              data[(idx - 1) * 4 + 3] === 0 ||
+              data[(idx + 1) * 4 + 3] === 0 ||
+              data[(idx - w) * 4 + 3] === 0 ||
+              data[(idx + w) * 4 + 3] === 0;
+            if (hasTransparentNeighbor) {
+              const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
+              if (brightness > 195) {
+                data[p + 3] = Math.round(data[p + 3] * 0.45);
+              }
+            }
+          }
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png', 1.0);
+        cachedTransparentLogo = dataUrl;
+        try {
+          [
+            'corben_hd_logo_v2',
+            'corben_hd_logo_v3',
+            'corben_hd_logo_v4',
+            'corben_hd_logo_v5',
+            'corben_hd_logo_v6',
+            'corben_hd_logo_v7',
+            'corben_hd_logo_v8_clean',
+          ].forEach((k) => window.localStorage.removeItem(k));
+          window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
+        } catch {
+          // ignore
+        }
+        if (!cancelled) setCleanSrc(dataUrl);
+      } catch {
+        if (!cancelled) setCleanSrc(RAW_LOGO_SRC);
+      }
+    };
+    img.src = RAW_LOGO_SRC;
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 220 220"
-      fill="none"
-      xmlns="http://w3.org"
-      role="img"
-      aria-label="CORBEN"
-      className={`select-none overflow-visible ${className}`}
+    <div
+      className={`inline-flex items-center justify-center select-none ${className}`}
       style={{width: size, height: size}}
     >
-      <defs>
-        {/* Deep 3D Navy Ring Gradient */}
-        <linearGradient id={navyGrad} x1="36" y1="30" x2="168" y2="176" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2b3868" />
-          <stop offset="48%" stopColor="#1c264b" />
-          <stop offset="100%" stopColor="#121936" />
-        </linearGradient>
-
-        {/* Subtle Inner Depth on Navy Ring */}
-        <radialGradient id={navyInnerShadow} cx="45%" cy="42%" r="58%">
-          <stop offset="68%" stopColor="#1c264b" stopOpacity="0" />
-          <stop offset="100%" stopColor="#0c1126" stopOpacity="0.48" />
-        </radialGradient>
-
-        {/* Brushed 3D Metallic Silver Gradient */}
-        <linearGradient id={silverBody} x1="48" y1="54" x2="156" y2="164" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="22%" stopColor="#eef2f8" />
-          <stop offset="48%" stopColor="#cfd6e4" />
-          <stop offset="74%" stopColor="#eef2f8" />
-          <stop offset="100%" stopColor="#a7b2c7" />
-        </linearGradient>
-
-        {/* Crisp Specular Edge Highlight on Silver */}
-        <linearGradient id={silverRim} x1="45" y1="45" x2="165" y2="175" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
-          <stop offset="50%" stopColor="#d8e0ee" stopOpacity="0.5" />
-          <stop offset="100%" stopColor="#7f8ba3" stopOpacity="0.85" />
-        </linearGradient>
-
-        {/* 3D Metallic Pointer Gradient */}
-        <linearGradient id={pointerGrad} x1="126" y1="130" x2="176" y2="180" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#b5bfd3" />
-          <stop offset="45%" stopColor="#e6ebf4" />
-          <stop offset="85%" stopColor="#ffffff" />
-          <stop offset="100%" stopColor="#9aa5bc" />
-        </linearGradient>
-
-        {/* Warm Luminous Pearl Dot */}
-        <radialGradient id={pearlGrad} cx="38%" cy="35%" r="65%">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="58%" stopColor="#fcf7e3" />
-          <stop offset="100%" stopColor="#e5d7b0" />
-        </radialGradient>
-
-        {/* Realistic 3D Elevation Shadow Cast by Silver C onto Navy Ring */}
-        <filter id={drop3d} x="-25%" y="-25%" width="150%" height="150%">
-          <feDropShadow dx="0" dy="5" stdDeviation="4.5" floodColor="#090d1f" floodOpacity="0.52" />
-        </filter>
-
-        {/* Clean Outer Ambient Shadow (works on both Light & Dark mode) */}
-        <filter id={emblemShadow} x="-20%" y="-20%" width="140%" height="145%">
-          <feDropShadow dx="0" dy="8" stdDeviation="6" floodColor="#090d1f" floodOpacity="0.28" />
-        </filter>
-      </defs>
-
-      <g filter={`url(#${emblemShadow})`}>
-        {/* 1. Hollow Deep Navy 3D Ring */}
-        <circle
-          cx="104"
-          cy="106"
-          r="64"
-          stroke={`url(#${navyGrad})`}
-          strokeWidth="30"
-          fill="none"
+      {cleanSrc && (
+        <img
+          src={cleanSrc}
+          alt="CORBEN"
+          width={size}
+          height={size}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain scale-[1.42] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
         />
-        <circle
-          cx="104"
-          cy="106"
-          r="64"
-          stroke={`url(#${navyInnerShadow})`}
-          strokeWidth="30"
-          fill="none"
-        />
-
-        {/* 2. Bottom-Right 3D Silver Pointer (Full intact arrow extending cleanly outside ring) */}
-        <g filter={`url(#${drop3d})`}>
-          <path
-            d="M 122 146 L 168 176 C 173 179 178 174 176 168 L 154 120 Z"
-            fill={`url(#${pointerGrad})`}
-            stroke={`url(#${silverRim})`}
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-          />
-        </g>
-
-        {/* 3. 3D Brushed Metallic Silver "C" Arc */}
-        <g filter={`url(#${drop3d})`}>
-          <path
-            d="M 140 72 A 50 50 0 1 0 140 140"
-            stroke={`url(#${silverBody})`}
-            strokeWidth="25"
-            strokeLinecap="round"
-            fill="none"
-          />
-          {/* Subtle Metallic Bevel Highlight */}
-          <path
-            d="M 140 72 A 50 50 0 1 0 140 140"
-            stroke={`url(#${silverRim})`}
-            strokeWidth="25"
-            strokeLinecap="round"
-            fill="none"
-            opacity="0.45"
-          />
-        </g>
-
-        {/* 4. Warm Pearl Accent Sphere */}
-        <g filter={`url(#${drop3d})`}>
-          <circle
-            cx="140"
-            cy="73"
-            r="12"
-            fill={`url(#${pearlGrad})`}
-            stroke="#ffffff"
-            strokeWidth="1.2"
-          />
-        </g>
-      </g>
-    </svg>
+      )}
+    </div>
   );
 };
 
