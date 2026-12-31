@@ -4,10 +4,12 @@ import {
   ArrowRight,
   Check,
   CheckCheck,
+  Copy,
   Download,
   FileText,
   Info,
   Paperclip,
+  Pencil,
   Phone,
   Reply,
   Send,
@@ -39,7 +41,8 @@ interface ConversationViewProps {
   onShare: (payload: SharePayload) => void;
   onTyping: (active: boolean) => void;
   onMessageSent: (msg: Message) => void;
-  onDeleteMessage: (msgId: string) => void;
+  onMessageUpdated: (msg: Message) => void;
+  onDeleteMessage: (msgId: string, scope: 'me' | 'everyone') => void;
 }
 
 function formatTime(ts: number) {
@@ -65,6 +68,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   onShare,
   onTyping,
   onMessageSent,
+  onMessageUpdated,
   onDeleteMessage,
 }) => {
   const [draft, setDraft] = useState('');
@@ -76,10 +80,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Message | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{message: Message; x: number; y: number} | null>(null);
+  const [editTarget, setEditTarget] = useState<Message | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchOriginRef = useRef<{x: number; y: number} | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({behavior: 'smooth'});
@@ -88,7 +96,11 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   useEffect(() => {
     setReplyTo(null);
     setDraft('');
+    setEditTarget(null);
+    setContextMenu(null);
+    setDeleteTarget(null);
     setError(null);
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
   }, [conversation.id]);
 
   const handleDraftChange = (val: string) => {
@@ -106,13 +118,19 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     setError(null);
     onTyping(false);
     try {
-      const {message} = await api.sendMessage(conversation.id, {
-        text,
-        replyToId: replyTo?.id,
-      });
+      if (editTarget) {
+        const {message} = await api.editMessage(conversation.id, editTarget.id, text);
+        onMessageUpdated(message);
+        setEditTarget(null);
+      } else {
+        const {message} = await api.sendMessage(conversation.id, {
+          text,
+          replyToId: replyTo?.id,
+        });
+        onMessageSent(message);
+      }
       setDraft('');
       setReplyTo(null);
-      onMessageSent(message);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send');
     } finally {
@@ -125,7 +143,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     setError(null);
     try {
       await api.deleteMessage(conversation.id, deleteTarget.id, scope);
-      onDeleteMessage(deleteTarget.id);
+      onDeleteMessage(deleteTarget.id, scope);
       setDeleteTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete message');
@@ -138,7 +156,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || editTarget) return;
     if (file.size > MAX_FILE_BYTES) {
       setError(t.fileTooLarge);
       return;
@@ -174,6 +192,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
+  const openMessageMenu = (message: Message, x: number, y: number) => {
+    setContextMenu({
+      message,
+      x: Math.max(8, Math.min(x, window.innerWidth - 200)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 230)),
+    });
+  };
+  const clearLongPress = () => {
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = null;
+  };
 
   const statusLine = someoneTyping
     ? t.typing
@@ -292,7 +321,32 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
             const readByOther = msg.readBy.some((id) => id !== currentUser.id);
 
             return (
-              <div key={msg.id} className={`flex flex-col ${mine ? 'items-end' : 'items-start'} group`}>
+              <div
+                key={msg.id}
+                className={`flex flex-col ${mine ? 'items-end' : 'items-start'} group`}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  openMessageMenu(msg, event.clientX, event.clientY);
+                }}
+                onTouchStart={(event) => {
+                  const touch = event.touches[0];
+                  touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
+                  clearLongPress();
+                  longPressTimerRef.current = setTimeout(
+                    () => openMessageMenu(msg, touch.clientX, touch.clientY),
+                    500,
+                  );
+                }}
+                onTouchMove={(event) => {
+                  const touch = event.touches[0];
+                  const origin = touchOriginRef.current;
+                  if (origin && Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 12) {
+                    clearLongPress();
+                  }
+                }}
+                onTouchEnd={clearLongPress}
+                onTouchCancel={clearLongPress}
+              >
                 <div
                   className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
                     mine
@@ -357,6 +411,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
                   <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums`}>
                     <span>{formatTime(msg.createdAt)}</span>
+                    {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
                     {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
                   </div>
                 </div>
@@ -364,13 +419,31 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                 {/* Message quick actions: Reply, Share externally, Delete */}
                 <div className="flex items-center gap-1 mt-1 px-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                   <button
-                    onClick={() => setReplyTo(msg)}
+                    onClick={() => {
+                      setEditTarget(null);
+                      setDraft('');
+                      setReplyTo(msg);
+                    }}
                     className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
                     title={t.reply}
                     aria-label={t.reply}
                   >
                     <Reply className="w-3.5 h-3.5" />
                   </button>
+                  {mine && msg.text && (
+                    <button
+                      onClick={() => {
+                        setReplyTo(null);
+                        setEditTarget(msg);
+                        setDraft(msg.text);
+                      }}
+                      className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                      title={isRtl ? 'تعديل' : 'Edit'}
+                      aria-label={isRtl ? 'تعديل' : 'Edit'}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     onClick={() =>
                       onShare({
@@ -410,20 +483,64 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
         <div ref={bottomRef} />
       </div>
 
+      {contextMenu && (
+        <>
+        <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default" onClick={() => setContextMenu(null)} />
+        <div
+          role="menu"
+          className="fixed z-40 min-w-48 rounded-2xl bg-white dark:bg-[#232d52] text-[#141d3c] dark:text-white border border-black/10 dark:border-white/10 shadow-2xl p-1.5"
+          style={{left: contextMenu.x, top: contextMenu.y}}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+            <Reply className="w-4 h-4" /> {t.reply}
+          </button>
+          <button
+            role="menuitem"
+            type="button"
+            onClick={() => {
+              const content = contextMenu.message.text || contextMenu.message.attachment?.name || '';
+              if (!navigator.clipboard?.writeText) {
+                setError(isRtl ? 'تعذر النسخ في هذا المتصفح' : 'Clipboard is unavailable in this browser');
+                setContextMenu(null);
+                return;
+              }
+              void navigator.clipboard.writeText(content).then(() => setContextMenu(null)).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : 'Could not copy message');
+                setContextMenu(null);
+              });
+            }}
+            className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm"
+          >
+            <Copy className="w-4 h-4" /> {isRtl ? 'نسخ' : 'Copy'}
+          </button>
+          {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
+            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+              <Pencil className="w-4 h-4" /> {isRtl ? 'تعديل' : 'Edit'}
+            </button>
+          )}
+          <button role="menuitem" type="button" onClick={() => { setDeleteTarget(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
+            <Trash2 className="w-4 h-4" /> {t.delete}
+          </button>
+        </div>
+        </>
+      )}
+
       {/* Reply Bar / Error */}
-      {(replyTo || error) && (
+      {(replyTo || editTarget || error) && (
         <div className="shrink-0 px-4 py-2 bg-white/90 dark:bg-[#1a2240] border-t border-black/5 dark:border-white/10 flex items-center justify-between gap-2 text-xs">
           {error ? (
             <span className="text-rose-600 dark:text-rose-400 font-medium">{error}</span>
           ) : (
             <div className="min-w-0 truncate">
-              <span className="font-semibold opacity-70">{t.reply}: </span>
-              <span>{replyTo?.text || replyTo?.attachment?.name}</span>
+              <span className="font-semibold opacity-70">{editTarget ? (isRtl ? 'تعديل الرسالة: ' : 'Editing: ') : `${t.reply}: `}</span>
+              <span>{editTarget?.text || replyTo?.text || replyTo?.attachment?.name}</span>
             </div>
           )}
           <button
             onClick={() => {
               setReplyTo(null);
+              setEditTarget(null);
               setError(null);
             }}
             className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
@@ -467,7 +584,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={uploading}
+          disabled={uploading || Boolean(editTarget)}
           className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
           aria-label="Attach file"
         >
@@ -503,7 +620,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
           aria-label="Send"
         >
-          <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />
+          {editTarget ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
         </button>
       </form>
       {deleteTarget && (
