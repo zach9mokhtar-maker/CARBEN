@@ -186,4 +186,14 @@ export const api = {
   getCalls() {
     return apiRequest<{calls: CallLogEntry[]}>('/api/calls');
   },
+    sendCallSignal(payload: Record<string, unknown>) {
+    return apiRequest<{ok: boolean; callId?: string}>('/api/calls/signal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  pollCallSignals() {
+    return apiRequest<{events: Array<Record<string, unknown>>}>('/api/calls/signals');
+  },
+
 };
