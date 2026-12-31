@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useId} from 'react';
 
 interface CorbenLogoProps {
   size?: number;
@@ -6,146 +6,46 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-const LOGO_CACHE_KEY = 'corben_hd_logo_v6';
 
-let cachedTransparentLogo: string | null =
-  typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
-
+/**
+ * Official CORBEN 3D emblem rendered directly from the original asset at native
+ * maximum sharpness with a precision SVG clipPath (zero canvas downscaling,
+ * zero white tile, zero dark-mode halo, zero refresh flash).
+ */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
-  const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
-
-  useEffect(() => {
-    if (cachedTransparentLogo) {
-      setCleanSrc(cachedTransparentLogo);
-      return;
-    }
-    let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const natW = img.naturalWidth || 512;
-        const natH = img.naturalHeight || 512;
-        const w = Math.max(1024, natW * 2);
-        const h = Math.max(1024, natH * 2);
-
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, w, h);
-
-        const imageData = ctx.getImageData(0, 0, w, h);
-        const data = imageData.data;
-
-        let minX = w, maxX = 0, minY = h, maxY = 0;
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const p = (y * w + x) * 4;
-            const r = data[p], g = data[p + 1], b = data[p + 2];
-            const brightness = (r + g + b) / 3;
-            if (b - r > 18 && brightness < 115) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
-            }
-          }
-        }
-
-        const cx = (minX + maxX) / 2;
-        const cy = (minY + maxY) / 2;
-        const ringRadius = Math.max(maxX - minX, maxY - minY) / 2;
-
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const p = (y * w + x) * 4;
-            const dx = x - cx;
-            const dy = y - cy;
-            const dist = Math.hypot(dx, dy);
-            const angle = Math.atan2(dy, dx);
-
-            // Narrow pointer sector only for the silver arrow tip (0.38 to 0.92 rad)
-            const inArrowTip = angle > 0.36 && angle < 0.92 && dist <= ringRadius * 1.15;
-
-            if (!inArrowTip && dist > ringRadius * 0.972) {
-              data[p + 3] = 0;
-              continue;
-            }
-
-            if (inArrowTip && dist > ringRadius * 0.94) {
-              const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
-              const saturation = Math.max(data[p], data[p + 1], data[p + 2]) - Math.min(data[p], data[p + 1], data[p + 2]);
-              // Remove any light/shadow pixels around the arrow tip
-              if (brightness > 218 || (brightness > 188 && saturation < 10 && dist > ringRadius * 1.03)) {
-                data[p + 3] = 0;
-              }
-            }
-          }
-        }
-
-        // Smooth 2px anti-aliased edge
-        for (let pass = 0; pass < 2; pass++) {
-          const toFade: number[] = [];
-          for (let y = 1; y < h - 1; y++) {
-            for (let x = 1; x < w - 1; x++) {
-              const idx = y * w + x;
-              const p = idx * 4;
-              if (data[p + 3] === 0) continue;
-              const hasTransparentNeighbor =
-                data[(idx - 1) * 4 + 3] === 0 ||
-                data[(idx + 1) * 4 + 3] === 0 ||
-                data[(idx - w) * 4 + 3] === 0 ||
-                data[(idx + w) * 4 + 3] === 0;
-              if (hasTransparentNeighbor) toFade.push(p);
-            }
-          }
-          for (const p of toFade) {
-            data[p + 3] = Math.round(data[p + 3] * (pass === 0 ? 0.45 : 0.72));
-          }
-        }
-
-        ctx.putImageData(imageData, 0, 0);
-        const dataUrl = canvas.toDataURL('image/png', 1.0);
-        cachedTransparentLogo = dataUrl;
-        try {
-          ['corben_hd_logo_v2', 'corben_hd_logo_v3', 'corben_hd_logo_v4', 'corben_hd_logo_v5'].forEach((k) =>
-            window.localStorage.removeItem(k),
-          );
-          window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
-        } catch {
-          // ignore
-        }
-        if (!cancelled) setCleanSrc(dataUrl);
-      } catch {
-        if (!cancelled) setCleanSrc(RAW_LOGO_SRC);
-      }
-    };
-    img.src = RAW_LOGO_SRC;
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const uid = useId().replace(/:/g, '');
+  const clipId = `corben-emblem-clip-${uid}`;
 
   return (
     <div
       className={`inline-flex items-center justify-center select-none ${className}`}
       style={{width: size, height: size}}
     >
-      {cleanSrc && (
-        <img
-          src={cleanSrc}
-          alt="CORBEN"
-          width={size}
-          height={size}
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-contain scale-[1.26] drop-shadow-[0_10px_22px_rgba(8,12,28,0.45)] transition-opacity duration-150 opacity-100"
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 200 200"
+        className="w-full h-full overflow-visible drop-shadow-[0_10px_22px_rgba(8,12,28,0.35)]"
+        role="img"
+        aria-label="CORBEN"
+      >
+        <defs>
+          {/* Precision contour matching the outer navy circle + bottom-right silver arrow tip */}
+          <clipPath id={clipId}>
+            <path d="M 97 22 A 75 75 0 1 0 135 162 L 171 176 L 160 138 A 75 75 0 0 0 97 22 Z" />
+          </clipPath>
+        </defs>
+
+        <image
+          href={RAW_LOGO_SRC}
+          x="-24"
+          y="-24"
+          width="248"
+          height="248"
+          preserveAspectRatio="xMidYMid slice"
+          clipPath={`url(#${clipId})`}
         />
-      )}
+      </svg>
     </div>
   );
 };
