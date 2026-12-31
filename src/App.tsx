@@ -5,7 +5,7 @@
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Menu, MessageSquare, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
-import {api, setAuthToken} from './api';
+import {api, getAuthToken, setAuthToken} from './api';
 import {getLanguageOption, getStrings} from './i18n';
 import type {
   ActiveCallState,
@@ -400,6 +400,59 @@ export default function App() {
       // ignore
     }
   }, []);
+  // Restore saved session automatically on app load / refresh
+  useEffect(() => {
+    const savedToken = getAuthToken();
+    if (!savedToken) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const {user} = await api.me();
+        if (cancelled) return;
+        tokenRef.current = savedToken;
+        setCurrentUser(user);
+        setView('app');
+        await loadConversations();
+      } catch {
+        if (!cancelled) {
+          tokenRef.current = null;
+          setAuthToken(null);
+          setView('auth');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadConversations]);
+
+  // Real-time Cloud Sync Polling (every 2 seconds) for Vercel serverless
+  useEffect(() => {
+    if (!currentUser) return;
+    let inFlight = false;
+    const syncNow = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const {conversations: list} = await api.getConversations();
+        setConversations(list);
+        const currentConvId = activeConvIdRef.current;
+        if (currentConvId) {
+          const {messages} = await api.getMessages(currentConvId);
+          setMessagesByConv((prev) => ({...prev, [currentConvId]: messages}));
+          if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
+            void api.markRead(currentConvId);
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      } finally {
+        inFlight = false;
+      }
+    };
+    const interval = setInterval(syncNow, 2000);
+    return () => clearInterval(interval);
+  }, [currentUser]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
