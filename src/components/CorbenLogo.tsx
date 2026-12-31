@@ -1,91 +1,104 @@
-import React, {useId} from 'react';
+import React, {useEffect, useState} from 'react';
 
 interface CorbenLogoProps {
   size?: number;
   className?: string;
 }
 
+const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
+let cachedTransparentLogo: string | null = null;
+
 /**
- * Official CORBEN transparent vector emblem (no white background tile).
+ * Official CORBEN 3D emblem using the original high-res asset with automatic
+ * background removal so the exact 3D metallic artwork renders transparently.
  */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
-  const uid = useId().replace(/:/g, '');
-  const ringGradId = `corben-ring-${uid}`;
-  const silverGradId = `corben-silver-${uid}`;
-  const pearlGradId = `corben-pearl-${uid}`;
-  const shadowId = `corben-shadow-${uid}`;
+  const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
+
+  useEffect(() => {
+    if (cachedTransparentLogo) {
+      setCleanSrc(cachedTransparentLogo);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 512;
+        const h = img.naturalHeight || 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const data = imageData.data;
+        const cx = w / 2;
+        const cy = h / 2;
+        // Keep the center hollow area bright while keying out outer white squircle background
+        const innerKeepRadius = w * 0.145;
+        const outerCutRadius = w * 0.34;
+
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const dist = Math.hypot(x - cx, y - cy);
+
+            if (dist > outerCutRadius) {
+              data[idx + 3] = 0;
+              continue;
+            }
+
+            if (dist > innerKeepRadius) {
+              const brightness = (r + g + b) / 3;
+              const saturation = Math.max(r, g, b) - Math.min(r, g, b);
+              // Remove outer white/light-gray tile pixels smoothly while preserving metallic silver C
+              if (brightness > 232 && saturation < 16) {
+                data[idx + 3] = 0;
+              } else if (brightness > 215 && saturation < 14) {
+                const factor = Math.max(0, Math.min(1, (232 - brightness) / 17));
+                data[idx + 3] = Math.round(data[idx + 3] * factor);
+              }
+            }
+          }
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        cachedTransparentLogo = dataUrl;
+        if (!cancelled) setCleanSrc(dataUrl);
+      } catch {
+        // Fallback handled via CSS blend
+      }
+    };
+    img.src = RAW_LOGO_SRC;
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 200 200"
-      fill="none"
-      xmlns="http://w3.org"
-      role="img"
-      aria-label="CORBEN"
-      className={`select-none overflow-visible ${className}`}
+    <div
+      className={`inline-flex items-center justify-center select-none ${className}`}
       style={{width: size, height: size}}
     >
-      <defs>
-        <radialGradient id={ringGradId} cx="35%" cy="30%" r="75%">
-          <stop offset="0%" stopColor="#26325e" />
-          <stop offset="65%" stopColor="#182042" />
-          <stop offset="100%" stopColor="#101630" />
-        </radialGradient>
-
-        <linearGradient id={silverGradId} x1="40" y1="45" x2="150" y2="165" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="32%" stopColor="#e5eaf3" />
-          <stop offset="68%" stopColor="#b8c2d4" />
-          <stop offset="100%" stopColor="#8d99b2" />
-        </linearGradient>
-
-        <radialGradient id={pearlGradId} cx="38%" cy="35%" r="65%">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="55%" stopColor="#f8f2dc" />
-          <stop offset="100%" stopColor="#dccba0" />
-        </radialGradient>
-
-        <filter id={shadowId} x="-15%" y="-15%" width="130%" height="135%">
-          <feDropShadow dx="0" dy="8" stdDeviation="7" floodColor="#101630" floodOpacity="0.28" />
-        </filter>
-      </defs>
-
-      {/* Deep Navy Circle Base (Transparent outside) */}
-      <circle
-        cx="96"
-        cy="98"
-        r="74"
-        fill={`url(#${ringGradId})`}
-        stroke="#2f3d70"
-        strokeWidth="2.5"
-        filter={`url(#${shadowId})`}
+      <img
+        src={cleanSrc || RAW_LOGO_SRC}
+        alt="CORBEN"
+        width={size}
+        height={size}
+        referrerPolicy="no-referrer"
+        className={`w-full h-full object-contain drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] ${
+          cleanSrc ? 'scale-[1.42]' : 'rounded-full mix-blend-multiply'
+        }`}
       />
-
-      {/* Metallic Silver "C" Arc */}
-      <path
-        d="M 131 64 A 47 47 0 1 0 131 132"
-        stroke={`url(#${silverGradId})`}
-        strokeWidth="23"
-        strokeLinecap="round"
-        fill="none"
-      />
-
-      {/* Metallic Silver Bottom-Right Pointer Triangle */}
-      <path
-        d="M 122 135 L 154 156 L 143 119 Z"
-        fill={`url(#${silverGradId})`}
-      />
-
-      {/* Warm Pearl Accent Dot */}
-      <circle
-        cx="131"
-        cy="67"
-        r="12.5"
-        fill={`url(#${pearlGradId})`}
-      />
-    </svg>
+    </div>
   );
 };
 
