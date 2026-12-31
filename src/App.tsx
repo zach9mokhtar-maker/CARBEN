@@ -6,7 +6,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ContactRound, Menu, MessageSquare, Pencil, PhoneCall, Search, Settings2, UserPlus, Users, X} from 'lucide-react';
 import {api, getAuthToken, setAuthToken} from './api';
-import {applyDocumentLocale, getLanguageOption, getStrings} from './i18n';
+import {getLanguageOption, getStrings} from './i18n';
 import type {
   ActiveCallState,
   CallType,
@@ -58,22 +58,9 @@ const RTC_CONFIG: RTCConfiguration = {
 };
 
 function mergeMessages(serverMessages: Message[], localMessages: Message[], now = Date.now()): Message[] {
-  const merged = new Map<string, Message>();
-  // Prioritize server messages as they are the source of truth
-  for (const msg of serverMessages) {
-    merged.set(msg.id, msg);
-  }
-  
-  // Add local messages that haven't been confirmed by the server yet
-  const newestServer = serverMessages.reduce((max, msg) => Math.max(max, msg.createdAt), 0);
+  const merged = new Map(serverMessages.map((message) => [message.id, message]));
   for (const local of localMessages) {
-    if (merged.has(local.id)) continue;
-    
-    // If server timestamp is beyond local message, it might have been deleted or rejected,
-    // but we keep it if it's very fresh (optimistic UI)
-    const serverHasCaughtUp = newestServer >= local.createdAt;
-    const stillFresh = now - local.createdAt <= 45_000;
-    if (!serverHasCaughtUp || stillFresh) {
+    if (!merged.has(local.id) && now - local.createdAt <= 15_000) {
       merged.set(local.id, local);
     }
   }
@@ -81,17 +68,13 @@ function mergeMessages(serverMessages: Message[], localMessages: Message[], now 
 }
 
 function sameMessages(left: Message[], right: Message[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i++) {
-    const a = left[i];
-    const b = right[i];
-    if (a.id !== b.id || a.text !== b.text || a.createdAt !== b.createdAt || 
-        a.editedAt !== b.editedAt || a.deleted !== b.deleted || 
-        a.attachment?.id !== b.attachment?.id || a.readBy.length !== b.readBy.length) {
-      return false;
-    }
-  }
-  return true;
+  return left.length === right.length && left.every((message, index) => {
+    const other = right[index];
+    return message.id === other.id && message.text === other.text && message.createdAt === other.createdAt &&
+      message.editedAt === other.editedAt && message.deleted === other.deleted &&
+      message.attachment?.id === other.attachment?.id && message.readBy.length === other.readBy.length &&
+      message.readBy.every((id, readIndex) => id === other.readBy[readIndex]);
+  });
 }
 
 function sameConversation(left: Conversation, right: Conversation): boolean {
@@ -99,15 +82,13 @@ function sameConversation(left: Conversation, right: Conversation): boolean {
     left.name === right.name && left.lastMessage?.id === right.lastMessage?.id &&
     left.lastMessage?.createdAt === right.lastMessage?.createdAt && left.lastMessage?.text === right.lastMessage?.text &&
     left.peer?.online === right.peer?.online && left.peer?.lastSeen === right.peer?.lastSeen &&
-    left.members.length === right.members.length;
+    left.members.length === right.members.length && left.members.every((member, index) =>
+      member.id === right.members[index].id && member.online === right.members[index].online &&
+      member.lastSeen === right.members[index].lastSeen && member.displayName === right.members[index].displayName);
 }
 
 function sameConversationList(left: Conversation[], right: Conversation[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i++) {
-    if (!sameConversation(left[i], right[i])) return false;
-  }
-  return true;
+  return left.length === right.length && left.every((item, index) => sameConversation(item, right[index]));
 }
 
 function sameStories(left: Story[], right: Story[]): boolean {
@@ -142,9 +123,9 @@ const ConversationListItem = React.memo(({
     <button
       type="button"
       onClick={() => onSelect(conversation)}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.98] will-change-transform ${
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.99] ${
         selected
-          ? isDark ? 'bg-white/14 shadow-sm' : 'bg-white shadow-md'
+          ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
           : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
       }`}
     >
@@ -269,7 +250,8 @@ export default function App() {
 
   // Sync HTML lang, dir, and Tailwind v4 dark class
   useEffect(() => {
-    applyDocumentLocale(langOption.code);
+    document.documentElement.lang = langOption.code;
+    document.documentElement.dir = langOption.dir;
     localStorage.setItem('corben_lang', lang);
   }, [lang, langOption]);
 
@@ -840,49 +822,40 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     let inFlight = false;
-    let disposed = false;
-    
     const syncNow = async () => {
-      if (inFlight || disposed) return;
+      if (inFlight) return;
       inFlight = true;
       try {
         const {conversations: list} = await api.getConversations();
-        if (!disposed) {
-          setConversations((prev) => sameConversationList(prev, list) ? prev : list);
-          try {
-            localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
-          } catch {}
+        setConversations((prev) => sameConversationList(prev, list) ? prev : list);
+        try {
+          localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+        } catch {
+          // ignore
         }
-        
-        if (!disposed) await loadStories();
+        await loadStories();
 
         const currentConvId = activeConvIdRef.current;
-        if (currentConvId && !disposed) {
+        if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
-          if (!disposed) {
-            setMessagesByConv((prev) => {
-              const merged = mergeMessages(messages, prev[currentConvId] || []);
-              if (sameMessages(prev[currentConvId] || [], merged)) return prev;
-              return {...prev, [currentConvId]: merged};
-            });
-            if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
-              void api.markRead(currentConvId);
-            }
+          setMessagesByConv((prev) => {
+            const merged = mergeMessages(messages, prev[currentConvId] || []);
+            if (sameMessages(prev[currentConvId] || [], merged)) return prev;
+            return {...prev, [currentConvId]: merged};
+          });
+          if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
+            void api.markRead(currentConvId);
           }
         }
-      } catch (err) {
-        console.warn('Sync poll failed:', err);
+      } catch {
+        // ignore transient network errors
       } finally {
         inFlight = false;
       }
     };
-    
     void syncNow();
-    const interval = setInterval(syncNow, 1800);
-    return () => {
-      disposed = true;
-      clearInterval(interval);
-    };
+    const interval = setInterval(syncNow, 2000);
+    return () => clearInterval(interval);
 }, [currentUser, loadStories]);
 
   const handleAuthenticated = useCallback(
@@ -1208,7 +1181,7 @@ export default function App() {
           onClose={() => setShowLanguage(false)}
           t={t}
         />
-        <OfflineIndicator label={t.offlineBanner} />
+        <OfflineIndicator />
       </>
     );
   }
@@ -1436,14 +1409,14 @@ export default function App() {
         </div>
 
         <nav
-          aria-label={t.mainNavigation}
+          aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
           className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[26px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
         >
           {([
-            {id: 'contacts', icon: ContactRound, label: t.contacts, action: () => { setBottomTab('contacts'); setShowContacts(true); }},
-            {id: 'calls', icon: PhoneCall, label: t.calls, action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
-            {id: 'chats', icon: MessageSquare, label: t.chats, action: () => { setBottomTab('chats'); setActiveConvId(null); }},
-            {id: 'settings', icon: Settings2, label: t.settings, action: () => { setBottomTab('settings'); setShowSettings(true); }},
+            {id: 'contacts', icon: ContactRound, label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
+            {id: 'calls', icon: PhoneCall, label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
+            {id: 'chats', icon: MessageSquare, label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
+            {id: 'settings', icon: Settings2, label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
           ] as const).map(({id, icon: Icon, label, action}) => {
             const active = bottomTab === id;
             const unread = id === 'chats' ? conversations.reduce((sum, item) => sum + item.unreadCount, 0) : 0;
