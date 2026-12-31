@@ -50,7 +50,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 401) {
+        if (res.status === 401 && path === '/api/auth/me') {
           setAuthToken(null);
         }
         throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
@@ -59,7 +59,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch (err) {
       lastError = err instanceof Error ? err : new Error('Network error');
       if (attempt < 2 && method === 'GET') {
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, 300));
         continue;
       }
       throw lastError;
@@ -69,7 +69,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-   checkIdentifier(identifier: string, authMethod: AuthMethod, phoneCode?: string) {
+  checkIdentifier(identifier: string, authMethod: AuthMethod, phoneCode?: string) {
     return apiRequest<{exists: boolean; normalizedIdentifier: string}>('/api/auth/check-identifier', {
       method: 'POST',
       body: JSON.stringify({identifier, authMethod, phoneCode}),
@@ -95,7 +95,6 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-
   login(payload: {identifier: string; authMethod: AuthMethod; phoneCode?: string; password: string}) {
     return apiRequest<{token: string; user: PublicUser; contactIds: string[]}>('/api/auth/login', {
       method: 'POST',
@@ -172,10 +171,11 @@ export const api = {
   markRead(convId: string) {
     return apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(convId)}/read`, {method: 'POST'});
   },
-  deleteMessage(convId: string, msgId: string) {
-    return apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`, {
-      method: 'DELETE',
-    });
+  deleteMessage(convId: string, msgId: string, scope: 'me' | 'everyone' = 'everyone') {
+    return apiRequest<{ok: boolean}>(
+      `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}?scope=${scope}`,
+      {method: 'DELETE'},
+    );
   },
   uploadFile(name: string, mimeType: string, base64: string) {
     return apiRequest<{id: string; name: string; mimeType: string; size: number; url: string}>('/api/uploads', {
