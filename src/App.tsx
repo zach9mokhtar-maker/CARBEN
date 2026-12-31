@@ -168,12 +168,18 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const sendWs = useCallback((payload: unknown) => {
+   const sendWs = useCallback((payload: unknown) => {
+    const data = payload as Record<string, unknown>;
+    if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
+      void api.sendCallSignal(data).catch(() => undefined);
+      return;
+    }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }
   }, []);
+
 
   const cleanupCallMedia = useCallback(() => {
     if (pcRef.current) {
@@ -241,6 +247,69 @@ export default function App() {
       return pc;
     },
     [sendWs],
+  );
+  const handleCallSignalEvent = useCallback(
+    async (data: Record<string, unknown>) => {
+      const type = String(data.type || '');
+      if (type === 'call:incoming') {
+        const fromUser = data.fromUser as PublicUser;
+        const callId = String(data.callId || '');
+        const conversationId = String(data.conversationId || '');
+        const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
+        if (activeCallRef.current?.callId === callId) return;
+        playChime();
+        setActiveCall({
+          callId,
+          conversationId,
+          callType,
+          peer: fromUser,
+          direction: 'incoming',
+          phase: 'ringing',
+        });
+      } else if (type === 'call:accept') {
+        const call = activeCallRef.current;
+        if (!call || call.callId !== String(data.callId || '')) return;
+        setActiveCall((prev) => (prev ? {...prev, phase: 'connecting'} : null));
+        const pc = createPeerConnection(call.callId);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendWs({type: 'call:offer', callId: call.callId, sdp: offer});
+      } else if (type === 'call:offer') {
+        const call = activeCallRef.current;
+        if (!call || call.callId !== String(data.callId || '')) return;
+        const pc = pcRef.current || createPeerConnection(call.callId);
+        await pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+        for (const cand of pendingCandidatesRef.current) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+        }
+        pendingCandidatesRef.current = [];
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendWs({type: 'call:answer', callId: call.callId, sdp: answer});
+        setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+      } else if (type === 'call:answer') {
+        const call = activeCallRef.current;
+        if (!call || !pcRef.current || call.callId !== String(data.callId || '')) return;
+        await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit));
+        for (const cand of pendingCandidatesRef.current) {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+        }
+        pendingCandidatesRef.current = [];
+        setActiveCall((prev) => (prev ? {...prev, phase: 'active', startedAt: prev.startedAt || Date.now()} : null));
+      } else if (type === 'call:ice' && data.candidate) {
+        const cand = data.candidate as RTCIceCandidateInit;
+        if (pcRef.current && pcRef.current.remoteDescription) {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+        } else {
+          pendingCandidatesRef.current.push(cand);
+        }
+      } else if (type === 'call:reject' || type === 'call:end') {
+        cleanupCallMedia();
+        setActiveCall((prev) => (prev ? {...prev, phase: 'ended', endReason: t.callEnded} : null));
+        setTimeout(() => setActiveCall(null), 900);
+      }
+    },
+    [cleanupCallMedia, createPeerConnection, sendWs, t.callEnded],
   );
 
   // Connect WebSocket when authenticated
@@ -478,6 +547,11 @@ export default function App() {
         } catch {
           // ignore
         }
+             const {events} = await api.pollCallSignals();
+     for (const ev of events) {
+       await handleCallSignalEvent(ev);
+     }
+
         const currentConvId = activeConvIdRef.current;
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
@@ -494,7 +568,7 @@ export default function App() {
     };
     const interval = setInterval(syncNow, 2000);
     return () => clearInterval(interval);
-  }, [currentUser]);
+}, [currentUser, handleCallSignalEvent]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
