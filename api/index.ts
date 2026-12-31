@@ -1,4 +1,6 @@
+import nodemailer from 'nodemailer';
 import express from 'express';
+
 import http from 'http';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -466,9 +468,10 @@ app.post('/api/auth/send-otp', async (req, res) => {
     return;
   }
 
-  const resendKey = process.env.RESEND_API_KEY;
-  if (!resendKey) {
-    res.status(500).json({error: 'Email service (RESEND_API_KEY) is not configured on server'});
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
+  if (!gmailUser || !gmailPass) {
+    res.status(500).json({error: 'Gmail service (GMAIL_USER / GMAIL_APP_PASSWORD) is not configured on server'});
     return;
   }
 
@@ -496,34 +499,26 @@ app.post('/api/auth/send-otp', async (req, res) => {
       </div>`;
 
   try {
-        const resendUrl = `https://${['api', 'resend', 'com'].join('.')}/emails`;
-
-    const mailRes = await fetch(resendUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: gmailUser,
+        pass: gmailPass,
       },
-      body: JSON.stringify({
-        from: process.env.RESEND_FROM_EMAIL || 'CORBEN <onboarding@resend.dev>',
-        to: [norm],
-        subject,
-        html,
-      }),
     });
-    if (!mailRes.ok) {
-      const errBody = await mailRes.json().catch(() => ({}));
-      const detail = (errBody as {message?: string}).message || `HTTP ${mailRes.status}`;
-      res.status(502).json({error: `Email delivery failed: ${detail}`});
-      return;
-    }
+    await transporter.sendMail({
+      from: `"CORBEN" <${gmailUser}>`,
+      to: norm,
+      subject,
+      html,
+    });
     res.json({ok: true, delivery: 'email'});
-  } catch {
-    res.status(502).json({error: 'Failed to reach email verification service'});
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'SMTP error';
+    res.status(502).json({error: `Email delivery failed: ${detail}`});
   }
 });
 
-app.post('/api/auth/register', (req, res) => {
   const {identifier, authMethod, phoneCode, password, displayName, language, otp} = req.body || {};
   if (
     typeof identifier !== 'string' ||
