@@ -6,14 +6,14 @@ interface CorbenLogoProps {
 }
 
 const RAW_LOGO_SRC = '/assets/aistudio/74E0E6B6-2DCE-482F-B84C-E5031D96BF85_9f51a353.jpeg';
-const LOGO_CACHE_KEY = 'corben_transparent_logo_v1';
+const LOGO_CACHE_KEY = 'corben_hd_logo_v2';
 
 let cachedTransparentLogo: string | null =
-  typeof window !== 'undefined' ? window.sessionStorage.getItem(LOGO_CACHE_KEY) : null;
+  typeof window !== 'undefined' ? window.localStorage.getItem(LOGO_CACHE_KEY) : null;
 
 /**
- * Official CORBEN 3D emblem using edge flood-fill background removal with session caching
- * and zero-flash rendering so the white tile never flashes on page refresh.
+ * Official CORBEN Ultra-HD 3D emblem with high-DPI upscaled edge flood-fill
+ * background removal and persistent local caching for crisp Retina clarity.
  */
 export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = ''}) => {
   const [cleanSrc, setCleanSrc] = useState<string | null>(cachedTransparentLogo);
@@ -28,13 +28,19 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
-        const w = img.naturalWidth || 512;
-        const h = img.naturalHeight || 512;
+        const natW = img.naturalWidth || 512;
+        const natH = img.naturalHeight || 512;
+        const w = Math.max(1024, natW * 2);
+        const h = Math.max(1024, natH * 2);
+
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, w, h);
 
         const imageData = ctx.getImageData(0, 0, w, h);
@@ -85,36 +91,38 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           pushIfBg(x, y + 1);
         }
 
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            const idx = y * w + x;
-            const p = idx * 4;
-            if (data[p + 3] === 0) continue;
-            const hasTransparentNeighbor =
-              data[(idx - 1) * 4 + 3] === 0 ||
-              data[(idx + 1) * 4 + 3] === 0 ||
-              data[(idx - w) * 4 + 3] === 0 ||
-              data[(idx + w) * 4 + 3] === 0;
-            if (hasTransparentNeighbor) {
-              const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
-              if (brightness > 195) {
-                data[p + 3] = Math.round(data[p + 3] * 0.45);
+        // Smooth 2-pass anti-aliased edge feathering for crisp vector-like edges
+        for (let pass = 0; pass < 2; pass++) {
+          for (let y = 1; y < h - 1; y++) {
+            for (let x = 1; x < w - 1; x++) {
+              const idx = y * w + x;
+              const p = idx * 4;
+              if (data[p + 3] === 0) continue;
+              const hasTransparentNeighbor =
+                data[(idx - 1) * 4 + 3] === 0 ||
+                data[(idx + 1) * 4 + 3] === 0 ||
+                data[(idx - w) * 4 + 3] === 0 ||
+                data[(idx + w) * 4 + 3] === 0;
+              if (hasTransparentNeighbor) {
+                const brightness = (data[p] + data[p + 1] + data[p + 2]) / 3;
+                if (brightness > 190) {
+                  data[p + 3] = Math.round(data[p + 3] * (pass === 0 ? 0.45 : 0.72));
+                }
               }
             }
           }
         }
 
         ctx.putImageData(imageData, 0, 0);
-        const dataUrl = canvas.toDataURL('image/png');
+        const dataUrl = canvas.toDataURL('image/png', 1.0);
         cachedTransparentLogo = dataUrl;
         try {
-          window.sessionStorage.setItem(LOGO_CACHE_KEY, dataUrl);
+          window.localStorage.setItem(LOGO_CACHE_KEY, dataUrl);
         } catch {
           // ignore storage quota
         }
         if (!cancelled) setCleanSrc(dataUrl);
       } catch {
-        // Fallback if canvas fails
         if (!cancelled) setCleanSrc(RAW_LOGO_SRC);
       }
     };
@@ -136,8 +144,7 @@ export const CorbenLogo: React.FC<CorbenLogoProps> = ({size = 112, className = '
           width={size}
           height={size}
           referrerPolicy="no-referrer"
-         className="w-full h-full object-contain scale-[1.28] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
-
+          className="w-full h-full object-contain scale-[1.26] drop-shadow-[0_10px_22px_rgba(18,26,54,0.22)] transition-opacity duration-150 opacity-100"
         />
       )}
     </div>
