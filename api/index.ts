@@ -51,6 +51,7 @@ type AuthMethod = 'phone' | 'email';
 type ConversationType = 'direct' | 'group';
 type CallType = 'audio' | 'video';
 type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
+type CallLogStatus = 'completed' | 'missed' | 'declined';
 
 interface StoredUser {
   id: string;
@@ -94,6 +95,10 @@ interface StoredMessage {
   deleted?: boolean;
   editedAt?: number;
   deletedForUserIds?: string[];
+  callId?: string;
+  callType?: CallType;
+  callStatus?: CallLogStatus;
+  durationSeconds?: number;
 }
 
 interface StoredStory {
@@ -450,6 +455,43 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
   };
 }
 
+function addCallLogMessage(call: StoredCall, status: CallLogStatus, actorId: string): StoredMessage | null {
+  const conversation = store.conversations.find((item) => item.id === call.conversationId);
+  if (!conversation || conversation.type !== 'direct' || !conversation.memberIds.includes(call.callerId) ||
+      !conversation.memberIds.includes(call.calleeId) || store.messages.some((item) => item.callId === call.id)) {
+    return null;
+  }
+  const durationSeconds = status === 'completed' && call.answeredAt && call.endedAt
+    ? Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000))
+    : 0;
+  const minutes = Math.floor(durationSeconds / 60).toString().padStart(2, '0');
+  const seconds = (durationSeconds % 60).toString().padStart(2, '0');
+  const message: StoredMessage = {
+    id: `call-${call.id}`,
+    conversationId: conversation.id,
+    senderId: call.callerId,
+    text: `${call.type === 'video' ? 'Video' : 'Audio'} call · ${status} · ${minutes}:${seconds}`,
+    readBy: [actorId],
+    createdAt: call.endedAt || Date.now(),
+    callId: call.id,
+    callType: call.type,
+    callStatus: status,
+    durationSeconds,
+  };
+  store.messages.push(message);
+  conversation.updatedAt = message.createdAt;
+  return message;
+}
+
+function broadcastCallLogMessage(message: StoredMessage) {
+  const conversation = store.conversations.find((item) => item.id === message.conversationId);
+  if (!conversation) return;
+  broadcastToUsers(conversation.memberIds, {type: 'message:created', message});
+  for (const memberId of conversation.memberIds) {
+    sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, memberId)});
+  }
+}
+
 function sanitizeFileName(raw: string): string {
   const base = path.basename(raw || 'file').replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').trim();
   return base.slice(0, 120) || 'file';
@@ -716,7 +758,8 @@ app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
 
 app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
-  const {displayName, username, bio, avatarColor, avatarUrl, language} = req.body || {};
+  const {displayName, username, bio, avatarColor, language} = req.body || {};
+  const avatarUrl = req.body?.avatarUrl ?? req.body?.avatar;
   if (typeof username === 'string') {
     const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
     if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
@@ -735,11 +778,18 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
     } else {
       const avatarId = avatarUrl.match(/^\/api\/uploads\/([a-f0-9-]+)$/i)?.[1];
       const upload = avatarId ? store.uploads[avatarId] : undefined;
-      if (!upload || upload.ownerId !== user.id || !upload.mimeType.startsWith('image/')) {
+      const dataUrlMatch = avatarUrl.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/i);
+      const dataUrlBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
+      const isValidDataUrl = Boolean(dataUrlMatch && dataUrlBytes && dataUrlBytes.length <= 1024 * 1024 &&
+        dataUrlBytes.toString('base64') === dataUrlMatch[2]);
+      if (isValidDataUrl) {
+        nextAvatarUrl = avatarUrl;
+      } else if (upload?.ownerId === user.id && upload.mimeType.startsWith('image/')) {
+        nextAvatarUrl = `/api/uploads/${avatarId}`;
+      } else {
         res.status(400).json({error: 'Profile photo must be an image uploaded by you'});
         return;
       }
-      nextAvatarUrl = `/api/uploads/${avatarId}`;
     }
   }
   if (typeof username === 'string') user.username = username.trim().replace(/^@/, '').toLowerCase();
@@ -1620,15 +1670,24 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
       durationSec: 0,
     };
     store.calls.push(callRecord);
-    pushCallSignal(toUserId, {
-      type: 'call:incoming',
-      callId,
-      conversationId,
-      callType,
-      fromUser: toPublicUser(caller),
-    });
+    let callLogMessage: StoredMessage | null = null;
+    if (isUserOnline(toUserId)) {
+      pushCallSignal(toUserId, {
+        type: 'call:incoming',
+        callId,
+        conversationId,
+        callType,
+        fromUser: toPublicUser(caller),
+      });
+    } else {
+      callRecord.status = 'missed';
+      callRecord.endedAt = Date.now();
+      callLogMessage = addCallLogMessage(callRecord, 'missed', senderId);
+      pushCallSignal(senderId, {type: 'call:unavailable', callId, toUserId});
+    }
     scheduleSave();
     if (!(await persistChanges(res))) return;
+    if (callLogMessage) broadcastCallLogMessage(callLogMessage);
     res.json({ok: true, callId});
     return;
   }
@@ -1654,25 +1713,36 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
       return;
     }
 
+    let callLogMessage: StoredMessage | null = null;
     if (type === 'call:accept') {
-      call.status = 'active';
-      call.answeredAt = Date.now();
+      if (call.status === 'ringing') {
+        call.status = 'active';
+        call.answeredAt = Date.now();
+      }
     } else if (type === 'call:reject') {
-      call.status = 'rejected';
-      call.endedAt = Date.now();
+      if (call.status === 'ringing' || call.status === 'active') {
+        call.status = 'rejected';
+        call.endedAt = Date.now();
+        callLogMessage = addCallLogMessage(call, 'declined', senderId);
+      }
     } else if (type === 'call:end') {
-      call.endedAt = Date.now();
-      if (call.answeredAt) {
-        call.status = 'completed';
-        call.durationSec = Math.max(1, Math.round((call.endedAt - call.answeredAt) / 1000));
-      } else {
-        call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+      if (call.status === 'ringing' || call.status === 'active') {
+        call.endedAt = Date.now();
+        if (call.answeredAt) {
+          call.status = 'completed';
+          call.durationSec = Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000));
+          callLogMessage = addCallLogMessage(call, 'completed', senderId);
+        } else {
+          call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+          callLogMessage = addCallLogMessage(call, 'missed', senderId);
+        }
       }
     }
 
     pushCallSignal(peerId, {...data, fromUserId: senderId, callId});
     scheduleSave();
     if (!(await persistChanges(res))) return;
+    if (callLogMessage) broadcastCallLogMessage(callLogMessage);
     res.json({ok: true});
     return;
   }
@@ -1748,7 +1818,7 @@ wss.on('connection', (ws) => {
     if (!authedUserId) ws.close(4001, 'Auth timeout');
   }, 10000);
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(String(raw)) as Record<string, unknown>;
@@ -1828,7 +1898,15 @@ wss.on('connection', (ws) => {
       } else {
         callRecord.status = 'missed';
         callRecord.endedAt = Date.now();
+        const callLogMessage = addCallLogMessage(callRecord, 'missed', senderId);
         scheduleSave();
+        try {
+          await flushSaveToSupabase();
+        } catch (err) {
+          console.error('Could not persist missed call log:', err);
+          return;
+        }
+        if (callLogMessage) broadcastCallLogMessage(callLogMessage);
         sendToUser(senderId, {type: 'call:unavailable', callId, toUserId});
       }
       return;
@@ -1849,6 +1927,7 @@ wss.on('connection', (ws) => {
       const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
       if (usersBlockEachOther(senderId, peerId)) return;
 
+      let callLogMessage: StoredMessage | null = null;
       if (type === 'call:accept') {
         call.status = 'active';
         call.answeredAt = Date.now();
@@ -1856,18 +1935,30 @@ wss.on('connection', (ws) => {
       } else if (type === 'call:reject') {
         call.status = 'rejected';
         call.endedAt = Date.now();
+        callLogMessage = addCallLogMessage(call, 'declined', senderId);
         scheduleSave();
       } else if (type === 'call:end') {
         call.endedAt = Date.now();
         if (call.answeredAt) {
           call.status = 'completed';
-          call.durationSec = Math.max(1, Math.round((call.endedAt - call.answeredAt) / 1000));
+          call.durationSec = Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000));
+          callLogMessage = addCallLogMessage(call, 'completed', senderId);
         } else {
           call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+          callLogMessage = addCallLogMessage(call, 'missed', senderId);
         }
         scheduleSave();
       }
 
+      if (callLogMessage) {
+        try {
+          await flushSaveToSupabase();
+        } catch (err) {
+          console.error('Could not persist call log:', err);
+          return;
+        }
+        broadcastCallLogMessage(callLogMessage);
+      }
       sendToUser(peerId, {...data, fromUserId: senderId, callId});
     }
   });

@@ -61,7 +61,7 @@ const RTC_CONFIG: RTCConfiguration = {
 function mergeMessages(serverMessages: Message[], localMessages: Message[], now = Date.now()): Message[] {
   const merged = new Map(serverMessages.map((message) => [message.id, message]));
   for (const local of localMessages) {
-    if (!merged.has(local.id) && now - local.createdAt <= 15_000) {
+    if (!merged.has(local.id) && (Boolean(local.callType && local.callStatus) || now - local.createdAt <= 15_000)) {
       merged.set(local.id, local);
     }
   }
@@ -73,6 +73,8 @@ function sameMessages(left: Message[], right: Message[]): boolean {
     const other = right[index];
     return message.id === other.id && message.text === other.text && message.createdAt === other.createdAt &&
       message.editedAt === other.editedAt && message.deleted === other.deleted &&
+      message.callId === other.callId && message.callType === other.callType &&
+      message.callStatus === other.callStatus && message.durationSeconds === other.durationSeconds &&
     message.attachment?.id === other.attachment?.id && message.attachment?.url === other.attachment?.url &&
     message.readBy.length === other.readBy.length &&
       message.readBy.every((id, readIndex) => id === other.readBy[readIndex]);
@@ -965,11 +967,26 @@ export default function App() {
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
     setCurrentUser(user);
+    setUserSearchResults((previous) => previous.map((candidate) => candidate.id === user.id ? user : candidate));
+    setProfileViewer((previous) => previous?.id === user.id ? user : previous);
     try {
       localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
     } catch {
       // Ignore storage quota errors.
     }
+    setConversations((previous) => {
+      const updated = previous.map((conversation) => ({
+        ...conversation,
+        peer: conversation.peer?.id === user.id ? user : conversation.peer,
+        members: conversation.members.map((member) => member.id === user.id ? user : member),
+      }));
+      try {
+        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(updated));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return sameConversationList(previous, updated) ? previous : updated;
+    });
   }, []);
 
   const handleBlockChanged = useCallback((userId: string, blocked: boolean) => {
@@ -1217,8 +1234,8 @@ export default function App() {
     setLang(nextLang);
     if (!currentUser) return;
     const {user} = await api.updateProfile({language: nextLang});
-    setCurrentUser(user);
-  }, [currentUser]);
+    handleUserUpdated(user);
+  }, [currentUser, handleUserUpdated]);
   const handleStoryReply = useCallback((conversation: Conversation) => {
     setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
     void openConversation(conversation);
