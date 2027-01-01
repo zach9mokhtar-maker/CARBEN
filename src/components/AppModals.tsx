@@ -1099,7 +1099,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   const itemClass = 'flex w-full items-center gap-3 px-4 py-3.5 text-start transition-colors hover:bg-[#141d3c]/[0.04] dark:hover:bg-white/[0.05]';
   const toggle = (checked: boolean, onChange: () => void, label: string) => (
     <button type="button" dir="ltr" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? 'bg-[#1f2c56]' : 'bg-slate-300 dark:bg-slate-600'}`}>
-      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
+      <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
     </button>
   );
   const heading = (Icon: typeof BellRing, title: string) => (
