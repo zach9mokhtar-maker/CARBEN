@@ -196,11 +196,11 @@
 }
 
 .corben-screen-pane {
-  animation: corben-screen-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: corben-screen-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .corben-onboarding-screen {
-  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, opacity;
 }
 
@@ -292,12 +292,12 @@
 
 .corben-modal-panel,
 .corben-menu-panel {
-  animation: corben-pop-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: corben-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
 .corben-sheet-panel,
 .animate-sheet-in {
-  animation: corben-sheet-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: corben-sheet-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }

@@ -92,7 +92,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onSt
   const handleStart = () => {
     if (exiting) return;
     setExiting(true);
-    exitTimer.current = setTimeout(onStart, 200);
+    exitTimer.current = setTimeout(onStart, 180);
   };
 
   useEffect(() => () => {

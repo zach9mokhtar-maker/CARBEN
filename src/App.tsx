@@ -189,7 +189,7 @@ const ConversationListItem = React.memo(({
     <button
       type="button"
       onClick={() => onSelect(conversation)}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
         selected
           ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
           : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
@@ -1604,7 +1604,7 @@ export default function App() {
                 type="button"
                 onClick={action}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
                   active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
                 } active:scale-[.97]`}
               >
