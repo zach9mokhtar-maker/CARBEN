@@ -36,6 +36,37 @@ function readImage(file: File): Promise<string> {
   });
 }
 
+async function compressStoryImage(file: File): Promise<string> {
+  const image = await createImageBitmap(file);
+  try {
+    for (const maxDimension of [1080, 900, 720, 540, 420]) {
+      const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Could not prepare story photo');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.82, 0.68, 0.54]) {
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Could not compress story photo')), 'image/jpeg', quality);
+        });
+        if (blob.size <= 120 * 1024) {
+          return await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Could not read compressed story photo'));
+            reader.readAsDataURL(blob);
+          });
+        }
+      }
+    }
+    throw new Error('Could not compress story photo below 120 KB');
+  } finally {
+    image.close();
+  }
+}
+
 async function createCollage(files: File[]): Promise<File> {
   const selected = files.slice(0, 3);
   const images = await Promise.all(selected.map((file) => createImageBitmap(file)));
@@ -87,6 +118,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [mediaDuration, setMediaDuration] = useState(20_000);
+  const [storyImageErrorId, setStoryImageErrorId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('environment');
@@ -123,6 +155,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     const story = items[index];
     if (!story) return;
     setError('');
+    setStoryImageErrorId(null);
     setProgress(0);
     setPaused(false);
     setViewersOpen(false);
@@ -425,10 +458,15 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     setError('');
     try {
       let attachmentId: string | undefined;
+      let imageDataUrl: string | undefined;
       if (mode === 'photo' && image) {
-        const base64 = (await readImage(image)).split(',')[1] || '';
-        const upload = await api.uploadFile(image.name, image.type, base64);
-        attachmentId = upload.id;
+        if (image.type.startsWith('image/')) {
+          imageDataUrl = await compressStoryImage(image);
+        } else {
+          const base64 = (await readImage(image)).split(',')[1] || '';
+          const upload = await api.uploadFile(image.name, image.type, base64);
+          attachmentId = upload.id;
+        }
       }
       const soundtrack = music || voice;
       let audioAttachmentId: string | undefined;
@@ -440,6 +478,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       await api.createStory({
         text: caption || undefined,
         attachmentId,
+        imageDataUrl,
         audioAttachmentId,
         background: mode === 'text' ? background : undefined,
         fontStyle: mode === 'text' ? fontStyle : undefined,
@@ -474,6 +513,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       setSendingReply(false);
     }
   };
+  const storyImageUrl = (url: string) =>
+    url.startsWith('data:image/jpeg;base64,') ? url : safeUrl(url);
 
   return (
     <>
@@ -612,8 +653,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
           }}
         >
           <div className="absolute inset-0" style={{background: selected.attachment ? '#141d3c' : selected.background || TEXT_BACKGROUNDS[0]}} />
-          {selected.attachment?.kind === 'image' && <img src={safeUrl(selected.attachment.url)} alt={isRtl ? 'الحالة' : 'Story'} className="absolute inset-0 h-full w-full object-contain" />}
-          {selected.attachment?.kind === 'video' && <video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} className="absolute inset-0 h-full w-full object-contain" />}
+          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center"><img src={storyImageUrl(selected.attachment.url)} alt="" onError={() => setStoryImageErrorId(selected.id)} className="max-h-full max-w-full object-contain" /></div>}
+          {selected.attachment?.kind === 'video' && <div className="absolute inset-0 flex items-center justify-center"><video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} className="max-h-full max-w-full object-contain" /></div>}
           <div className="relative z-10 flex flex-col h-full p-3 sm:p-5">
             <div className="flex gap-1 mb-4">
               {viewer.items.map((item, index) => (
@@ -629,7 +670,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 <div className="text-xs text-white/65">{new Date(selected.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>
               </div>
               {selected.attachment?.kind === 'video' && <button data-story-control type="button" onClick={() => setVideoMuted((muted) => !muted)} aria-label={videoMuted ? (isRtl ? 'تشغيل الصوت' : 'Unmute video') : (isRtl ? 'كتم الصوت' : 'Mute video')} className="rounded-full border border-white/25 bg-white/10 p-2 backdrop-blur"><Volume2 className={`h-4 w-4 ${videoMuted ? 'opacity-55' : ''}`} /></button>}
-              <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="p-2"><X className="w-6 h-6" /></button>
+              <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-3xl leading-none transition-[transform,opacity] duration-[160ms] hover:scale-105 hover:opacity-80">×</button>
             </div>
             <div className="flex-1 flex items-center justify-center p-8 pointer-events-none">
               {selected.text && <p className={`max-w-2xl text-center text-3xl sm:text-5xl font-bold leading-relaxed whitespace-pre-wrap break-words drop-shadow-lg ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>}

@@ -371,6 +371,7 @@ export default function App() {
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
+  const closeSettings = useCallback(() => setShowSettings(false), []);
 
   const flushOutboundCallSignals = useCallback(async () => {
     if (flushingCallSignalsRef.current) return;
@@ -826,11 +827,18 @@ export default function App() {
   const loadStories = useCallback(async () => {
     try {
       const {stories: storyList} = await api.getStories();
-      setStories((prev) => sameStories(prev, storyList) ? prev : storyList);
+      const visibleStories = currentUser
+        ? storyList.map((story) => ({
+            ...story,
+            viewerCount: Math.max(0, story.viewerCount - Number(story.viewers?.some((viewer) => viewer.userId === currentUser.id) ?? false)),
+            viewers: story.viewers?.filter((viewer) => viewer.userId !== currentUser.id),
+          }))
+        : storyList;
+      setStories((prev) => sameStories(prev, visibleStories) ? prev : visibleStories);
     } catch {
       // Story polling should not block chat and call synchronization.
     }
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
     if (!currentUser || !searchOpen || !searchQuery.trim()) {
@@ -1747,7 +1755,7 @@ export default function App() {
         lang={lang}
         isRtl={isRtl}
         t={t}
-        onClose={() => setShowSettings(false)}
+        onClose={closeSettings}
         onToggleTheme={toggleTheme}
         onUserUpdated={handleUserUpdated}
         onShareApp={handleShareApp}

@@ -1402,7 +1402,7 @@ app.get('/api/uploads/:id', (req, res) => {
 function toStoryDto(story: StoredStory, viewerId: string) {
   const user = store.users.find((item) => item.id === story.userId);
   if (!user) return null;
-  const viewerIds = story.viewerIds || [];
+  const viewerIds = (story.viewerIds || []).filter((id) => id !== story.userId);
   return {
     id: story.id,
     userId: story.userId,
@@ -1451,6 +1451,7 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
+  const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
   const allowedBackgrounds = new Set([
     'linear-gradient(135deg,#673de6,#c026d3)',
     'linear-gradient(135deg,#ec4899,#f97316)',
@@ -1464,7 +1465,25 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     : undefined;
   const fontStyle = req.body?.fontStyle === 'serif' ? 'serif' : 'sans';
   let attachment: StoredAttachment | undefined;
-  if (attachmentId) {
+  if (imageDataUrl) {
+    const dataUrlMatch = imageDataUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
+    const imageBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[1], 'base64') : null;
+    if (!dataUrlMatch || !imageBytes || imageBytes.length > 120 * 1024 ||
+        imageBytes.toString('base64') !== dataUrlMatch[1] ||
+        imageBytes[0] !== 0xff || imageBytes[1] !== 0xd8 ||
+        imageBytes[imageBytes.length - 2] !== 0xff || imageBytes[imageBytes.length - 1] !== 0xd9) {
+      res.status(400).json({error: 'Story photo must be a JPEG image no larger than 120 KB'});
+      return;
+    }
+    attachment = {
+      id: crypto.randomUUID(),
+      name: 'story.jpg',
+      mimeType: 'image/jpeg',
+      size: imageBytes.length,
+      url: imageDataUrl,
+      kind: 'image',
+    };
+  } else if (attachmentId) {
     const meta = store.uploads[attachmentId];
     if (!meta || meta.ownerId !== uid || !(meta.mimeType.startsWith('image/') || meta.mimeType.startsWith('video/'))) {
       res.status(400).json({error: 'Story photo or video is invalid'});
@@ -1541,9 +1560,11 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
     return;
   }
   if (!story.viewerIds.includes(uid)) {
-    story.viewerIds.push(uid);
-    story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
-    scheduleSave();
+    if (uid !== story.userId) {
+      story.viewerIds.push(uid);
+      story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
+      scheduleSave();
+    }
   }
   res.json({ok: true});
 });
