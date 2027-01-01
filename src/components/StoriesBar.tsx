@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, Mic, Music2, Pause, Play, Plus, Trash2, Type, Volume2, X} from 'lucide-react';
+import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, Mic, MoreVertical, Music2, Pause, Play, Plus, Send, Trash2, Type, Volume2, X} from 'lucide-react';
 import {api} from '../api';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
@@ -99,6 +99,7 @@ async function createCollage(files: File[]): Promise<File> {
 export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onStoryDeleted, onReplySent, onOpenProfile}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
+  const [storyMenuOpen, setStoryMenuOpen] = useState(false);
   const [mode, setMode] = useState<StoryMode>('photo');
   const [text, setText] = useState('');
   const [image, setImage] = useState<File | null>(null);
@@ -160,6 +161,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     if (!story) return;
     setError('');
     setStoryImageErrorId(null);
+    setStoryMenuOpen(false);
     setProgress(0);
     setPaused(false);
     setViewersOpen(false);
@@ -536,6 +538,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     try {
       await api.deleteStory(selected.id);
       onStoryDeleted(selected.id);
+      setStoryMenuOpen(false);
       const remaining = viewer?.items.filter((story) => story.id !== selected.id) || [];
       if (!remaining.length) {
         setViewer(null);
@@ -640,7 +643,15 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 </div>
               ) : (
                 <>
-                  {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
+                  {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" />}
+                    <span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span>
+                    <div className="absolute inset-x-3 bottom-3 flex items-center gap-2 rounded-full border border-white/15 bg-[#111827]/65 p-1.5 text-white shadow-lg backdrop-blur-xl">
+                      <input value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption...'} className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-white outline-none placeholder:text-white/65" />
+                      <button type="button" disabled={busy || recording} onClick={() => void createStory()} aria-label={isRtl ? 'نشر الحالة' : 'Share story'} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-slate-900 transition-[transform,opacity] duration-150 hover:scale-105 disabled:opacity-50">
+                        <Send className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>}
                   {imagePreview && (
                     <div className="space-y-3 rounded-2xl border border-white/70 bg-white/55 p-3 dark:border-white/10 dark:bg-white/[0.04]">
                       <label className="flex items-center gap-3 text-xs font-semibold">
@@ -665,14 +676,14 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                     <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-white/55 text-xs font-semibold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:bg-white/[0.04]"><ImagePlus className="h-6 w-6" />{isRtl ? 'المعرض' : 'Gallery'}</button>
                     <button type="button" onClick={() => { setMode('text'); setStudioOpen(true); }} style={{background: TEXT_BACKGROUNDS[2]}} className="relative flex aspect-square flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border border-white/50 text-xs font-bold text-white shadow-sm transition-transform hover:scale-[1.02]"><span className="text-2xl">Aa</span><span>{isRtl ? 'قالب نصي' : 'Text template'}</span></button>
                   </div>}
-                  <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption…'} rows={2} className="w-full rounded-2xl border border-white/70 bg-white/70 p-3.5 text-sm outline-none resize-none dark:border-white/10 dark:bg-white/[0.05]" />
+                  {!imagePreview && <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption…'} rows={2} className="w-full rounded-2xl border border-white/70 bg-white/70 p-3.5 text-sm outline-none resize-none dark:border-white/10 dark:bg-white/[0.05]" />}
                   {music && <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/55 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.04]"><Music2 className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{music.name}</span><audio controls src={musicPreview || undefined} className="h-8 max-w-28" /><button type="button" onClick={() => setMusic(null)} aria-label={isRtl ? 'إزالة الموسيقى' : 'Remove music'}><X className="h-4 w-4" /></button></div>}
                 </>
               )}
               {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{error}</p>}
-              <button type="button" disabled={busy || recording || (!text.trim() && !image && !voice)} onClick={() => void createStory()} className="corben-metal-btn w-full min-h-12 rounded-2xl font-bold disabled:opacity-50">
+              {!imagePreview && <button type="button" disabled={busy || recording || (!text.trim() && !image && !voice)} onClick={() => void createStory()} className="corben-metal-btn w-full min-h-12 rounded-2xl font-bold disabled:opacity-50">
                 {busy ? (isRtl ? 'جارٍ النشر...' : 'Sharing…') : (isRtl ? 'مشاركة الحالة' : 'Share story')}
-              </button>
+              </button>}
             </div>
           </section>
         </div>
@@ -724,12 +735,27 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 <div className="text-xs text-white/65">{new Date(selected.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>
               </div>
               {selected.attachment?.kind === 'video' && <button data-story-control type="button" onClick={() => setVideoMuted((muted) => !muted)} aria-label={videoMuted ? (isRtl ? 'تشغيل الصوت' : 'Unmute video') : (isRtl ? 'كتم الصوت' : 'Mute video')} className="rounded-full border border-white/25 bg-white/10 p-2 backdrop-blur"><Volume2 className={`h-4 w-4 ${videoMuted ? 'opacity-55' : ''}`} /></button>}
-              {selected.userId === currentUser.id && <button data-story-control type="button" disabled={deletingStory} onClick={() => void deleteSelectedStory()} aria-label={isRtl ? 'حذف الحالة' : 'Delete story'} className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/80 transition-[transform,opacity] duration-[160ms] hover:scale-105 hover:opacity-80 disabled:opacity-50"><Trash2 className="h-5 w-5" /></button>}
-              <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-3xl leading-none transition-[transform,opacity] duration-[160ms] hover:scale-105 hover:opacity-80">×</button>
+              <div data-story-control className="relative flex items-center gap-2">
+                {selected.userId === currentUser.id && (
+                  <button type="button" aria-label={isRtl ? 'خيارات الحالة' : 'Story options'} aria-expanded={storyMenuOpen} onClick={() => setStoryMenuOpen((open) => !open)} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#111827]/55 text-white/90 shadow-lg backdrop-blur-xl transition-[transform,opacity] duration-150 hover:scale-105 hover:bg-[#111827]/75">
+                    <MoreVertical className="h-5 w-5" />
+                  </button>
+                )}
+                <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#111827]/55 text-3xl leading-none text-white/90 shadow-lg backdrop-blur-xl transition-[transform,opacity] duration-150 hover:scale-105 hover:bg-[#111827]/75">×</button>
+                {storyMenuOpen && selected.userId === currentUser.id && (
+                  <div role="menu" className="absolute end-0 top-full z-30 mt-2 min-w-44 overflow-hidden rounded-2xl border border-white/10 bg-[#111827]/90 p-1.5 text-white shadow-2xl backdrop-blur-xl">
+                    <button role="menuitem" type="button" disabled={deletingStory} onClick={() => void deleteSelectedStory()} className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-start text-sm text-white/85 transition-colors hover:bg-white/[0.07] hover:text-rose-300 disabled:opacity-50">
+                      <Trash2 className="h-4 w-4 text-white/55 transition-colors group-hover:text-rose-300" />
+                      {isRtl ? 'حذف الحالة' : 'Delete Story'}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="flex-1 flex items-center justify-center p-8 pointer-events-none">
-              {selected.text && <p className={`max-w-2xl text-center text-3xl sm:text-5xl font-bold leading-relaxed whitespace-pre-wrap break-words drop-shadow-lg ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>}
-            </div>
+            <div className="flex-1" />
+            {selected.text && <div className="pointer-events-none mx-auto mb-3 max-w-2xl rounded-2xl border border-white/10 bg-gradient-to-t from-black/55 to-black/30 px-4 py-3 text-center text-base font-medium leading-relaxed text-white shadow-lg backdrop-blur-md sm:px-5 sm:text-lg">
+              <p className={`whitespace-pre-wrap break-words drop-shadow ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>
+            </div>}
             {selected.audioAttachment && <audio ref={storyAudioRef} data-story-control autoPlay loop controls src={safeUrl(selected.audioAttachment.url)} className="mx-auto mb-3 h-10 w-full max-w-sm rounded-full" />}
             {selected.userId === currentUser.id ? (
               <button data-story-control type="button" onClick={() => { setPaused(true); setViewersOpen(true); }} className="self-start inline-flex items-center gap-2 rounded-full bg-black/35 px-4 py-2.5 text-sm backdrop-blur">
