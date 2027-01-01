@@ -104,7 +104,7 @@ export const api = {
   me() {
     return apiRequest<{user: PublicUser; contactIds: string[]}>('/api/auth/me');
   },
-  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'bio' | 'avatarColor' | 'language' | 'showLastSeen' | 'showOnline'>>) {
+  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'username' | 'bio' | 'avatarColor' | 'avatarUrl' | 'language' | 'showLastSeen' | 'showOnline'>>) {
     return apiRequest<{user: PublicUser}>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -112,6 +112,9 @@ export const api = {
   },
   searchUsers(q: string) {
     return apiRequest<{users: PublicUser[]}>(`/api/users/search?q=${encodeURIComponent(q)}`);
+  },
+  getUserProfile(userId: string) {
+    return apiRequest<{user: PublicUser; blockedByMe: boolean; blockedByThem: boolean}>(`/api/user/${encodeURIComponent(userId)}/profile`);
   },
   getContacts() {
     return apiRequest<{contacts: PublicUser[]}>('/api/contacts');
@@ -126,10 +129,10 @@ export const api = {
     return apiRequest<{users: PublicUser[]}>('/api/blocked');
   },
   blockUser(userId: string) {
-    return apiRequest<{ok: boolean}>(`/api/blocked/${encodeURIComponent(userId)}`, {method: 'POST'});
+    return apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/block`, {method: 'POST'});
   },
   unblockUser(userId: string) {
-    return apiRequest<{ok: boolean}>(`/api/blocked/${encodeURIComponent(userId)}`, {method: 'DELETE'});
+    return apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/unblock`, {method: 'POST'});
   },
   changePassword(currentPassword: string, newPassword: string) {
     return apiRequest<{ok: boolean}>('/api/auth/change-password', {

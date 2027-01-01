@@ -58,8 +58,10 @@ interface StoredUser {
   authMethod: AuthMethod;
   phoneCode?: string;
   displayName: string;
+  username?: string;
   bio: string;
   avatarColor: string;
+  avatarUrl?: string;
   language: string;
   passwordSalt: string;
   passwordHash: string;
@@ -388,8 +390,10 @@ function toPublicUser(u: StoredUser) {
     identifier: u.identifier,
     authMethod: u.authMethod,
     displayName: u.displayName,
+    username: u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`,
     bio: u.bio,
     avatarColor: u.avatarColor,
+    avatarUrl: u.avatarUrl,
     language: u.language,
     online: u.showOnline !== false && isUserOnline(u.id),
     lastSeen: u.showLastSeen === false ? 0 : u.lastSeen,
@@ -397,6 +401,12 @@ function toPublicUser(u: StoredUser) {
     showLastSeen: u.showLastSeen !== false,
     showOnline: u.showOnline !== false,
   };
+}
+
+function usersBlockEachOther(firstId: string, secondId: string): boolean {
+  const first = store.users.find((item) => item.id === firstId);
+  const second = store.users.find((item) => item.id === secondId);
+  return Boolean(first?.blockedIds?.includes(secondId) || second?.blockedIds?.includes(firstId));
 }
 
 function buildConversationDto(c: StoredConversation, viewerId: string) {
@@ -408,6 +418,8 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     .filter((u): u is StoredUser => Boolean(u))
     .map(toPublicUser);
   const peer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
+  const viewer = store.users.find((item) => item.id === viewerId);
+  const peerRecord = peer ? store.users.find((item) => item.id === peer.id) : null;
 
   return {
     id: c.id,
@@ -419,6 +431,8 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     adminIds: c.adminIds,
     members,
     peer,
+    blockedByMe: Boolean(peer && (viewer?.blockedIds || []).includes(peer.id)),
+    blockedByPeer: Boolean(peer && (peerRecord?.blockedIds || []).includes(viewerId)),
     lastMessage: lastMessage
       ? {
           id: lastMessage.id,
@@ -645,12 +659,17 @@ app.post('/api/auth/register', (req, res) => {
   }
 
   const {salt, hash} = hashPassword(password);
+  let username = `user${crypto.randomBytes(4).toString('hex')}`;
+  while (store.users.some((item) => item.username?.toLowerCase() === username)) {
+    username = `user${crypto.randomBytes(4).toString('hex')}`;
+  }
   const user: StoredUser = {
     id: crypto.randomUUID(),
     identifier: norm,
     authMethod,
     phoneCode: authMethod === 'phone' && typeof phoneCode === 'string' ? phoneCode : undefined,
     displayName: cleanName,
+    username,
     bio: '',
     avatarColor: AVATAR_PALETTE[store.users.length % AVATAR_PALETTE.length],
     language: typeof language === 'string' ? language.slice(0, 10) : 'ar',
@@ -695,9 +714,36 @@ app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
   res.json({user: toPublicUser(user), contactIds: user.contactIds});
 });
 
-app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
-  const {displayName, bio, avatarColor, language} = req.body || {};
+  const {displayName, username, bio, avatarColor, avatarUrl, language} = req.body || {};
+  if (typeof username === 'string') {
+    const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+      res.status(400).json({error: 'Username must be 3–24 characters: a-z, 0-9, or _'});
+      return;
+    }
+    if (store.users.some((item) => item.id !== user.id && toPublicUser(item).username.toLowerCase() === cleanUsername)) {
+      res.status(409).json({error: 'That username is already taken'});
+      return;
+    }
+  }
+  let nextAvatarUrl = user.avatarUrl;
+  if (typeof avatarUrl === 'string') {
+    if (avatarUrl === '') {
+      nextAvatarUrl = undefined;
+    } else {
+      const avatarId = avatarUrl.match(/^\/api\/uploads\/([a-f0-9-]+)$/i)?.[1];
+      const upload = avatarId ? store.uploads[avatarId] : undefined;
+      if (!upload || upload.ownerId !== user.id || !upload.mimeType.startsWith('image/')) {
+        res.status(400).json({error: 'Profile photo must be an image uploaded by you'});
+        return;
+      }
+      nextAvatarUrl = `/api/uploads/${avatarId}`;
+    }
+  }
+  if (typeof username === 'string') user.username = username.trim().replace(/^@/, '').toLowerCase();
+  user.avatarUrl = nextAvatarUrl;
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
   if (typeof displayName === 'string') {
@@ -714,6 +760,7 @@ app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
     user.language = language;
   }
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   res.json({user: toPublicUser(user)});
 });
 
@@ -765,6 +812,41 @@ app.delete('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => 
 });
 
 // Users & Contacts
+app.get('/api/user/:id/profile', authMiddleware, (req: AuthedRequest, res) => {
+  const target = store.users.find((item) => item.id === String(req.params.id));
+  if (!target) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  const viewer = store.users.find((item) => item.id === req.userId)!;
+  res.json({
+    user: toPublicUser(target),
+    blockedByMe: (viewer.blockedIds || []).includes(target.id),
+    blockedByThem: (target.blockedIds || []).includes(viewer.id),
+  });
+});
+
+app.post('/api/users/:id/block', authMiddleware, async (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const target = store.users.find((item) => item.id === String(req.params.id));
+  if (!target || target.id === user.id) {
+    res.status(400).json({error: 'Invalid user to block'});
+    return;
+  }
+  user.blockedIds = Array.from(new Set([...(user.blockedIds || []), target.id]));
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  res.json({ok: true});
+});
+
+app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  user.blockedIds = (user.blockedIds || []).filter((id) => id !== String(req.params.id));
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  res.json({ok: true});
+});
+
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const me = store.users.find((u) => u.id === req.userId)!;
@@ -776,6 +858,7 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
+        (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase().includes(q.replace(/^@/, '')) ||
         u.identifier.toLowerCase().includes(q) ||
         u.identifier.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '__never__')
       );
@@ -835,7 +918,6 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const user = store.users.find((item) => item.id === uid)!;
   const items = store.conversations
     .filter((c) => c.memberIds.includes(uid))
-    .filter((c) => c.type !== 'direct' || !c.memberIds.some((id) => id !== uid && ((user.blockedIds || []).includes(id) || (store.users.find((item) => item.id === id)?.blockedIds || []).includes(uid))))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((c) => buildConversationDto(c, uid));
   res.json({conversations: items});
@@ -1048,14 +1130,15 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     res.status(403).json({error: 'Access denied'});
     return;
   }
-  if (conv.type === 'direct') {
-    const peerId = conv.memberIds.find((id) => id !== uid);
-    const sender = store.users.find((item) => item.id === uid);
-    const peer = store.users.find((item) => item.id === peerId);
-    if (peerId && (sender?.blockedIds?.includes(peerId) || peer?.blockedIds?.includes(uid))) {
-      res.status(403).json({error: 'This conversation is unavailable'});
-      return;
-    }
+  const sender = store.users.find((item) => item.id === uid);
+  const blockedMember = conv.memberIds.some((id) => {
+    if (id === uid) return false;
+    const peer = store.users.find((item) => item.id === id);
+    return sender?.blockedIds?.includes(id) || peer?.blockedIds?.includes(uid);
+  });
+  if (blockedMember) {
+    res.status(403).json({error: 'This conversation is unavailable'});
+    return;
   }
   const {text, attachmentId, replyToId} = req.body || {};
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
@@ -1493,8 +1576,10 @@ app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
         const callId = typeof signal.event.callId === 'string' ? signal.event.callId : '';
         const type = String(signal.event.type || '');
         if (!callId) return true;
+        const call = store.calls.find((item) => item.id === callId);
+        if (call && usersBlockEachOther(call.callerId, call.calleeId)) return false;
         if (type === 'call:incoming') return activeCallIds.has(callId);
-        return store.calls.some((call) => call.id === callId);
+        return Boolean(call);
       })
       .map((signal) => ({...signal.event, signalId: signal.id})),
   });
@@ -1513,6 +1598,10 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
     const conv = store.conversations.find((c) => c.id === conversationId);
     if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) {
       res.status(403).json({error: 'Access denied'});
+      return;
+    }
+    if (usersBlockEachOther(senderId, toUserId)) {
+      res.status(403).json({error: 'This user is blocked'});
       return;
     }
     const caller = store.users.find((u) => u.id === senderId);
@@ -1560,6 +1649,10 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
       return;
     }
     const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+    if (usersBlockEachOther(senderId, peerId)) {
+      res.status(403).json({error: 'This user is blocked'});
+      return;
+    }
 
     if (type === 'call:accept') {
       call.status = 'active';
@@ -1705,6 +1798,7 @@ wss.on('connection', (ws) => {
       const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
       const conv = store.conversations.find((c) => c.id === conversationId);
       if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) return;
+      if (usersBlockEachOther(senderId, toUserId)) return;
 
       const caller = store.users.find((u) => u.id === senderId);
       if (!caller) return;
@@ -1753,6 +1847,7 @@ wss.on('connection', (ws) => {
       const call = store.calls.find((c) => c.id === callId);
       if (!call || (call.callerId !== senderId && call.calleeId !== senderId)) return;
       const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+      if (usersBlockEachOther(senderId, peerId)) return;
 
       if (type === 'call:accept') {
         call.status = 'active';

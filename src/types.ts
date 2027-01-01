@@ -9,8 +9,10 @@ export interface PublicUser {
   identifier: string;
   authMethod: AuthMethod;
   displayName: string;
+  username: string;
   bio: string;
   avatarColor: string;
+  avatarUrl?: string;
   language: string;
   online: boolean;
   lastSeen: number;
@@ -74,6 +76,8 @@ export interface Conversation {
   adminIds: string[];
   members: PublicUser[];
   peer: PublicUser | null;
+  blockedByMe?: boolean;
+  blockedByPeer?: boolean;
   lastMessage: {
     id: string;
     senderId: string;

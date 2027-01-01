@@ -70,7 +70,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           <div className="px-4 pt-5 pb-4 pt-safe border-b border-black/10 dark:border-white/10">
             <div className="flex items-start justify-between gap-3">
               <div className="flex flex-col items-start min-w-0">
-                <Avatar name={user.displayName} color={user.avatarColor} size={52} />
+                <Avatar name={user.displayName} color={user.avatarColor} size={52} src={user.avatarUrl} />
                 <div className="mt-3 flex items-center gap-2 min-w-0">
                   <span className="text-base font-bold truncate">{user.displayName}</span>
                   <span

@@ -11,6 +11,7 @@ interface StoriesBarProps {
   isRtl: boolean;
   onStoriesChanged: () => void;
   onReplySent: (conversation: Conversation) => void;
+  onOpenProfile: (user: PublicUser) => void;
 }
 
 const MAX_STORY_MEDIA_BYTES = 5 * 1024 * 1024;
@@ -63,7 +64,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onReplySent}: StoriesBarProps) => {
+export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onReplySent, onOpenProfile}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [mode, setMode] = useState<StoryMode>('photo');
@@ -87,6 +88,9 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const [progress, setProgress] = useState(0);
   const [mediaDuration, setMediaDuration] = useState(20_000);
   const [error, setError] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('environment');
+  const [cameraRecording, setCameraRecording] = useState(false);
   const [reply, setReply] = useState('');
   const [viewersOpen, setViewersOpen] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
@@ -98,13 +102,18 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const recorderTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const storyVideoRef = useRef<HTMLVideoElement>(null);
   const storyAudioRef = useRef<HTMLAudioElement>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraRecorderRef = useRef<MediaRecorder | null>(null);
+  const cameraChunksRef = useRef<BlobPart[]>([]);
+  const cameraCancelRecordingRef = useRef(false);
 
   const owners = useMemo(() => {
     const grouped = new Map<string, Story[]>();
     for (const story of stories) grouped.set(story.userId, [...(grouped.get(story.userId) || []), story]);
     return Array.from(grouped.values()).map((items) => items.sort((a, b) => a.createdAt - b.createdAt));
   }, [stories]);
-  const ownStories = owners.find((items) => items[0]?.userId === currentUser.id);
+  const ownStories = owners.find((items) => items[0]?.userId === currentUser.id && items.some((item) => item.expiresAt > Date.now()));
   const selectedRef = viewer?.items[viewer.index];
   const selected = selectedRef ? stories.find((story) => story.id === selectedRef.id) || selectedRef : null;
   const durationMs = selected?.attachment?.kind === 'video' ? mediaDuration : selected?.attachment || selected?.audioAttachment ? 7000 : 5000;
@@ -195,7 +204,135 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     if (recorderTimeoutRef.current) clearTimeout(recorderTimeoutRef.current);
     if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
     voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraRecorderRef.current?.state === 'recording' && cameraRecorderRef.current.stop();
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
+
+  useEffect(() => {
+    if (cameraVideoRef.current && cameraStreamRef.current) {
+      cameraVideoRef.current.srcObject = cameraStreamRef.current;
+      void cameraVideoRef.current.play().catch(() => undefined);
+    }
+  }, [cameraOpen]);
+
+  const stopCamera = () => {
+    cameraCancelRecordingRef.current = true;
+    if (cameraRecorderRef.current?.state === 'recording') {
+      cameraCancelRecordingRef.current = true;
+      cameraRecorderRef.current.stop();
+    }
+    cameraRecorderRef.current = null;
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
+    setCameraRecording(false);
+    setCameraOpen(false);
+  };
+
+  const openCamera = async () => {
+    setError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      cameraRef.current?.click();
+      return;
+    }
+    try {
+      cameraStreamRef.current = await navigator.mediaDevices.getUserMedia({
+        video: {facingMode: cameraFacing},
+        audio: true,
+      });
+      setCameraOpen(true);
+    } catch (cameraError) {
+      setError(cameraError instanceof Error ? cameraError.message : (isRtl ? 'تعذر الوصول إلى الكاميرا، افتح المعرض.' : 'Camera unavailable; choose a file instead.'));
+      cameraRef.current?.click();
+    }
+  };
+
+  const switchCameraFacing = async () => {
+    const next = cameraFacing === 'user' ? 'environment' : 'user';
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: next}, audio: true});
+      const previous = cameraStreamRef.current;
+      if (cameraRecorderRef.current?.state === 'recording') cameraRecorderRef.current.stop();
+      cameraRecorderRef.current = null;
+      previous?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = nextStream;
+      setCameraFacing(next);
+      setCameraRecording(false);
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = nextStream;
+        void cameraVideoRef.current.play().catch(() => undefined);
+      }
+    } catch (cameraError) {
+      setError(cameraError instanceof Error ? cameraError.message : 'Could not switch camera');
+    }
+  };
+
+  const captureCameraPhoto = async () => {
+    const video = cameraVideoRef.current;
+    if (!video?.videoWidth || !video.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      setError('Could not capture photo');
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob || blob.size > MAX_STORY_MEDIA_BYTES) {
+      setError(isRtl ? 'الصورة أكبر من ٥ ميغابايت' : 'Photo exceeds 5 MB');
+      return;
+    }
+    setImage(new File([blob], 'corben-camera-photo.jpg', {type: 'image/jpeg'}));
+    setVoice(null);
+    setMode('photo');
+    stopCamera();
+  };
+
+  const toggleCameraVideoRecording = () => {
+    const stream = cameraStreamRef.current;
+    if (!stream) return;
+    const activeRecorder = cameraRecorderRef.current;
+    if (activeRecorder?.state === 'recording') {
+      cameraCancelRecordingRef.current = false;
+      activeRecorder.stop();
+      stream.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+      setCameraRecording(false);
+      setCameraOpen(false);
+      return;
+    }
+    try {
+      const options = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? {mimeType: 'video/webm;codecs=vp8,opus'}
+        : undefined;
+      const recorder = new MediaRecorder(stream, options);
+      cameraChunksRef.current = [];
+      cameraCancelRecordingRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) cameraChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(cameraChunksRef.current, {type: recorder.mimeType || 'video/webm'});
+        cameraChunksRef.current = [];
+        if (!cameraCancelRecordingRef.current) {
+          if (blob.size > MAX_STORY_MEDIA_BYTES) {
+            setError(isRtl ? 'الفيديو أكبر من ٥ ميغابايت' : 'Video exceeds 5 MB');
+          } else if (blob.size) {
+            setImage(new File([blob], 'corben-camera-video.webm', {type: blob.type}));
+            setVoice(null);
+            setMode('photo');
+          }
+        }
+      };
+      recorder.start();
+      cameraRecorderRef.current = recorder;
+      setCameraRecording(true);
+    } catch (cameraError) {
+      setError(cameraError instanceof Error ? cameraError.message : 'Could not record video');
+    }
+  };
 
   const toggleVoiceRecording = async () => {
     if (recording) {
@@ -312,6 +449,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       setMusic(null);
       setVoice(null);
       setLayoutCount(null);
+      stopCamera();
       setComposerOpen(false);
       onStoriesChanged();
     } catch (err) {
@@ -341,9 +479,9 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     <>
       <div className="flex gap-4 overflow-x-auto corben-scroll px-4 py-4 border-b border-black/5 dark:border-white/10">
         <div className="relative w-[72px] shrink-0 flex flex-col items-center gap-1.5">
-          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={isRtl ? 'عرض حالتي' : 'View my status'} className="relative rounded-full p-[3px] bg-slate-300/80 dark:bg-white/20">
-            <span className="block rounded-full bg-[#edf0f6] dark:bg-[#151c38] p-[2px]">
-              <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} />
+          <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={isRtl ? 'عرض حالتي' : 'View my status'} className={`relative rounded-full ${ownStories ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : ''}`}>
+            <span className={`block rounded-full ${ownStories ? 'bg-[#edf0f6] p-[2px] dark:bg-[#151c38]' : ''}`}>
+              <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
           <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMusic(null); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} style={{background: 'linear-gradient(135deg, #dce2ee, #9aa5b8)'}} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[#fff] shadow-[0_2px_8px_rgba(20,29,60,0.28)] dark:border-[#151c38]" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
@@ -358,7 +496,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
             <button key={story.userId} type="button" onClick={() => showStory(items, 0)} className="w-[72px] shrink-0 flex flex-col items-center gap-1.5">
               <span className={`rounded-full p-[3px] ${viewed ? 'bg-slate-300 dark:bg-white/25' : 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600'}`}>
                 <span className="block rounded-full bg-[#edf0f6] dark:bg-[#151c38] p-[2px]">
-                  <Avatar name={story.user.displayName} color={story.user.avatarColor} size={58} />
+                  <Avatar name={story.user.displayName} color={story.user.avatarColor} size={58} src={story.user.avatarUrl} />
                 </span>
               </span>
               <span className="max-w-full truncate text-[11px] font-medium">{story.user.displayName}</span>
@@ -368,10 +506,10 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       </div>
 
       {composerOpen && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#10182f]/60 p-3 backdrop-blur-lg sm:p-5" onClick={() => setComposerOpen(false)}>
-          <section className="w-full max-w-xl max-h-[94vh] overflow-y-auto rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#10182f]/60 p-3 backdrop-blur-lg sm:p-5" onClick={() => { stopCamera(); setComposerOpen(false); }}>
+          <section className="corben-modal-panel w-full max-w-xl max-h-[94vh] overflow-y-auto rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
             <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90">
-              <button type="button" onClick={() => setComposerOpen(false)} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition hover:scale-105 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
+              <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition hover:scale-105 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
               <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
                 {([
                   {id: 'media', label: isRtl ? 'الصور والفيديو' : 'Photos & Videos'},
@@ -428,7 +566,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 <>
                   {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} className="h-full w-full object-contain" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} className="h-full w-full object-contain" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
                   {!image && <div className="grid grid-cols-3 gap-2.5">
-                    <button type="button" onClick={() => cameraRef.current?.click()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
+                    <button type="button" onClick={() => void openCamera()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
                     <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-white/55 text-xs font-semibold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:bg-white/[0.04]"><ImagePlus className="h-6 w-6" />{isRtl ? 'المعرض' : 'Gallery'}</button>
                     <button type="button" onClick={() => { setMode('text'); setStudioOpen(true); }} style={{background: TEXT_BACKGROUNDS[2]}} className="relative flex aspect-square flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border border-white/50 text-xs font-bold text-white shadow-sm transition-transform hover:scale-[1.02]"><span className="text-2xl">Aa</span><span>{isRtl ? 'قالب نصي' : 'Text template'}</span></button>
                   </div>}
@@ -442,6 +580,22 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
               </button>
             </div>
           </section>
+        </div>
+      )}
+
+      {cameraOpen && (
+        <div className="fixed inset-0 z-[100] flex flex-col justify-between bg-[#090d1c] text-white">
+          <video ref={cameraVideoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/65" />
+          <header className="relative z-10 flex items-center justify-between p-4 pt-safe">
+            <span className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold backdrop-blur-xl">{isRtl ? 'كاميرا مباشرة' : 'Live camera'}</span>
+            <button type="button" onClick={stopCamera} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><X className="h-5 w-5" /></button>
+          </header>
+          <div className="relative z-10 flex items-center justify-center gap-4 p-6 pb-safe">
+            <button type="button" onClick={() => void switchCameraFacing()} aria-label={isRtl ? 'تبديل الكاميرا' : 'Switch Front/Back Camera'} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><span className="text-[10px] font-bold">{cameraFacing === 'user' ? 'BACK' : 'FRONT'}</span></button>
+            <button type="button" onClick={() => void captureCameraPhoto()} disabled={cameraRecording} className="rounded-full border border-white/70 bg-white/20 px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] disabled:opacity-50">{isRtl ? 'التقط صورة' : 'Capture Photo'}</button>
+            <button type="button" onClick={toggleCameraVideoRecording} className={`rounded-full border px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] ${cameraRecording ? 'border-rose-300 bg-rose-500/80' : 'border-white/25 bg-white/15'}`}>{cameraRecording ? (isRtl ? 'إيقاف الفيديو' : 'Stop Video') : (isRtl ? 'تسجيل فيديو' : 'Record Video')}</button>
+          </div>
         </div>
       )}
 
@@ -469,7 +623,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
               ))}
             </div>
             <div data-story-control className="flex items-center gap-3">
-              <Avatar name={selected.user.displayName} color={selected.user.avatarColor} size={40} />
+              <button type="button" onClick={(event) => { event.stopPropagation(); onOpenProfile(selected.user); }} aria-label={`View ${selected.user.displayName}'s profile`}><Avatar name={selected.user.displayName} color={selected.user.avatarColor} size={40} src={selected.user.avatarUrl} /></button>
               <div className="min-w-0 flex-1">
                 <div className="font-semibold text-sm truncate">{selected.user.displayName}</div>
                 <div className="text-xs text-white/65">{new Date(selected.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>
@@ -501,7 +655,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 <div className="flex items-center gap-2 mb-4"><Eye className="w-5 h-5 text-violet-500" /><h3 className="font-bold text-lg">Viewed by {selected.viewerCount}</h3></div>
                 {selected.viewers?.length ? selected.viewers.map((entry) => (
                   <div key={entry.userId} className="flex items-center gap-3 py-2.5">
-                    <Avatar name={entry.user.displayName} color={entry.user.avatarColor} size={40} online={entry.user.online} />
+                    <Avatar name={entry.user.displayName} color={entry.user.avatarColor} size={40} online={entry.user.online} src={entry.user.avatarUrl} />
                     <span className="flex-1 text-sm font-semibold">{entry.user.displayName}</span>
                     <span className="text-xs opacity-60">{new Date(entry.viewedAt).toLocaleString()}</span>
                   </div>

@@ -36,6 +36,7 @@ import {
   GroupInfoModal,
   NewGroupModal,
   PeopleModal,
+  ProfileViewerSheet,
   SettingsModal,
   ShareTargetModal,
 } from './components/AppModals';
@@ -72,7 +73,8 @@ function sameMessages(left: Message[], right: Message[]): boolean {
     const other = right[index];
     return message.id === other.id && message.text === other.text && message.createdAt === other.createdAt &&
       message.editedAt === other.editedAt && message.deleted === other.deleted &&
-      message.attachment?.id === other.attachment?.id && message.readBy.length === other.readBy.length &&
+    message.attachment?.id === other.attachment?.id && message.attachment?.url === other.attachment?.url &&
+    message.readBy.length === other.readBy.length &&
       message.readBy.every((id, readIndex) => id === other.readBy[readIndex]);
   });
 }
@@ -82,9 +84,12 @@ function sameConversation(left: Conversation, right: Conversation): boolean {
     left.name === right.name && left.lastMessage?.id === right.lastMessage?.id &&
     left.lastMessage?.createdAt === right.lastMessage?.createdAt && left.lastMessage?.text === right.lastMessage?.text &&
     left.peer?.online === right.peer?.online && left.peer?.lastSeen === right.peer?.lastSeen &&
+    left.peer?.username === right.peer?.username && left.peer?.avatarUrl === right.peer?.avatarUrl &&
+    left.blockedByMe === right.blockedByMe && left.blockedByPeer === right.blockedByPeer &&
     left.members.length === right.members.length && left.members.every((member, index) =>
       member.id === right.members[index].id && member.online === right.members[index].online &&
-      member.lastSeen === right.members[index].lastSeen && member.displayName === right.members[index].displayName);
+      member.lastSeen === right.members[index].lastSeen && member.displayName === right.members[index].displayName &&
+      member.username === right.members[index].username && member.avatarUrl === right.members[index].avatarUrl);
 }
 
 function sameConversationList(left: Conversation[], right: Conversation[]): boolean {
@@ -95,7 +100,10 @@ function sameStories(left: Story[], right: Story[]): boolean {
   return left.length === right.length && left.every((story, index) => {
     const other = right[index];
     return story.id === other.id && story.viewerCount === other.viewerCount &&
-      story.viewedByMe === other.viewedByMe && story.expiresAt === other.expiresAt;
+      story.viewedByMe === other.viewedByMe && story.expiresAt === other.expiresAt &&
+      story.user.displayName === other.user.displayName && story.user.username === other.user.username &&
+      story.user.avatarUrl === other.user.avatarUrl && story.user.online === other.user.online &&
+      story.user.lastSeen === other.user.lastSeen;
   });
 }
 
@@ -106,6 +114,7 @@ const ConversationListItem = React.memo(({
   membersLabel,
   unreadCount,
   onSelect,
+  onOpenProfile,
 }: {
   conversation: Conversation;
   selected: boolean;
@@ -113,6 +122,7 @@ const ConversationListItem = React.memo(({
   membersLabel: string;
   unreadCount: number;
   onSelect: (conversation: Conversation) => void;
+  onOpenProfile: (user: PublicUser) => void;
 }) => {
   const lastPreview = conversation.lastMessage
     ? conversation.lastMessage.text || conversation.lastMessage.attachmentName || '📎'
@@ -123,19 +133,32 @@ const ConversationListItem = React.memo(({
     <button
       type="button"
       onClick={() => onSelect(conversation)}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.99] ${
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.97] ${
         selected
           ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
           : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
       }`}
     >
-      <Avatar
-        name={conversation.name}
-        color={conversation.avatarColor}
-        size={50}
-        isGroup={conversation.type === 'group'}
-        online={conversation.peer?.online}
-      />
+      <span role={conversation.peer ? 'button' : undefined} tabIndex={conversation.peer ? 0 : undefined} onClick={(event) => {
+        if (!conversation.peer) return;
+        event.stopPropagation();
+        onOpenProfile(conversation.peer);
+      }} onKeyDown={(event) => {
+        if (conversation.peer && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenProfile(conversation.peer);
+        }
+      }}>
+        <Avatar
+          name={conversation.name}
+          color={conversation.avatarColor}
+          size={50}
+          isGroup={conversation.type === 'group'}
+          online={conversation.peer?.online}
+          src={conversation.peer?.avatarUrl}
+        />
+      </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
           <span className="font-bold text-[15px] truncate">{conversation.name}</span>
@@ -201,6 +224,8 @@ export default function App() {
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [userSearchResults, setUserSearchResults] = useState<PublicUser[]>([]);
+  const [profileViewer, setProfileViewer] = useState<PublicUser | null>(null);
 
   // UI Overlays
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -741,6 +766,25 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!currentUser || !searchOpen || !searchQuery.trim()) {
+      setUserSearchResults([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      void api.searchUsers(searchQuery.trim()).then(({users}) => {
+        if (active) setUserSearchResults(users);
+      }).catch(() => {
+        if (active) setUserSearchResults([]);
+      });
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [currentUser, searchOpen, searchQuery]);
+
   // Restore saved session automatically on app load / refresh
   useEffect(() => {
     const savedToken = getAuthToken();
@@ -918,6 +962,32 @@ export default function App() {
     },
     [openConversation],
   );
+
+  const handleUserUpdated = useCallback((user: PublicUser) => {
+    setCurrentUser(user);
+    try {
+      localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, []);
+
+  const handleBlockChanged = useCallback((userId: string, blocked: boolean) => {
+    setConversations((prev) => prev.map((conversation) =>
+      conversation.peer?.id === userId ? {...conversation, blockedByMe: blocked} : conversation,
+    ));
+  }, []);
+
+  const profileMedia = useMemo(() => {
+    if (!activeConvId || !profileViewer) return [];
+    const activeConversation = conversations.find((conversation) => conversation.id === activeConvId);
+    if (activeConversation?.peer?.id !== profileViewer.id) return [];
+    return (messagesByConv[activeConvId] || [])
+      .filter((message) => message.attachment?.kind === 'image' || message.attachment?.kind === 'video')
+      .map((message) => message.attachment!)
+      .reverse()
+      .slice(0, 4);
+  }, [activeConvId, conversations, messagesByConv, profileViewer]);
 
   // External share handler (Web Share API with fallback modal)
   const handleShare = useCallback(async (payload: SharePayload) => {
@@ -1335,8 +1405,23 @@ export default function App() {
             isRtl={isRtl}
             onStoriesChanged={handleStoriesChanged}
             onReplySent={handleStoryReply}
+            onOpenProfile={setProfileViewer}
           />
-          {filteredConversations.length === 0 ? (
+          {userSearchResults.length > 0 && (
+            <div className="mb-3 space-y-1.5">
+              {userSearchResults.map((user) => (
+                <div key={user.id} className="flex items-center gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/[.05]">
+                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.displayName}'s profile`}><Avatar name={user.displayName} color={user.avatarColor} size={42} online={user.online} src={user.avatarUrl} /></button>
+                  <button type="button" onClick={() => void startDirectWithUser(user)} className="min-w-0 flex-1 text-start">
+                    <span className="block truncate text-sm font-bold">{user.displayName}</span>
+                    <span className="block truncate text-xs opacity-60" dir="ltr">@{user.username}</span>
+                  </button>
+                  <button type="button" onClick={() => setProfileViewer(user)} className="rounded-full bg-white/70 px-3 py-2 text-xs font-semibold dark:bg-white/10">{isRtl ? 'الملف' : 'Profile'}</button>
+                </div>
+              ))}
+            </div>
+          )}
+          {filteredConversations.length === 0 && userSearchResults.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
               <div className="corben-metal-icon w-16 h-16 rounded-[20px] flex items-center justify-center mb-5">
                 <MessageSquare className="w-7 h-7" strokeWidth={2} />
@@ -1365,6 +1450,7 @@ export default function App() {
                     membersLabel={t.members}
                     unreadCount={conv.unreadCount}
                     onSelect={openConversation}
+                    onOpenProfile={setProfileViewer}
                   />
                 );
               })}
@@ -1375,7 +1461,7 @@ export default function App() {
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
         <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
           {fabOpen && (
-            <div className="p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
+            <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
               <button
                 onClick={() => {
                   setFabOpen(false);
@@ -1428,7 +1514,7 @@ export default function App() {
                 aria-current={active ? 'page' : undefined}
                 className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] duration-200 transform-gpu ${
                   active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
-                }`}
+                } active:scale-[.97]`}
               >
                 <span className="relative">
                   <Icon className="h-[19px] w-[19px]" />
@@ -1454,6 +1540,13 @@ export default function App() {
             onBack={handleBackConversation}
             onCall={handleConversationCall}
             onOpenGroupInfo={handleOpenGroupInfo}
+            onOpenProfile={(user) => setProfileViewer(user)}
+            onUnblock={async () => {
+              const peer = activeConv.peer;
+              if (!peer) return;
+              await api.unblockUser(peer.id);
+              handleBlockChanged(peer.id, false);
+            }}
             onShare={handleShare}
             onTyping={handleTyping}
             onMessageSent={handleMessageSent}
@@ -1509,6 +1602,7 @@ export default function App() {
           if (u.isContact) await api.removeContact(u.id);
           else await api.addContact(u.id);
         }}
+        onOpenProfile={setProfileViewer}
       />
 
       <NewGroupModal
@@ -1526,6 +1620,7 @@ export default function App() {
         currentUserId={currentUser.id}
         t={t}
         onClose={() => setShowGroupInfo(false)}
+        onOpenProfile={setProfileViewer}
         onUpdated={(conv) =>
           setConversations((prev) => prev.map((c) => (c.id === conv.id ? conv : c)))
         }
@@ -1547,6 +1642,7 @@ export default function App() {
           else await api.addContact(u.id);
         }}
         stories={stories}
+        onOpenProfile={setProfileViewer}
       />
 
       <CallHistoryModal
@@ -1554,6 +1650,7 @@ export default function App() {
         t={t}
         onClose={() => setShowCallsHistory(false)}
         onCall={(peer, type) => void startCallWithUser(peer, type)}
+        onOpenProfile={setProfileViewer}
       />
 
       <SettingsModal
@@ -1565,12 +1662,23 @@ export default function App() {
         t={t}
         onClose={() => setShowSettings(false)}
         onToggleTheme={toggleTheme}
-        onUserUpdated={setCurrentUser}
+        onUserUpdated={handleUserUpdated}
         onShareApp={handleShareApp}
         onLanguageChanged={handleLanguageChanged}
       />
 
       <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} t={t} />
+
+      {profileViewer && (
+        <ProfileViewerSheet
+          user={profileViewer}
+          sharedMedia={profileMedia}
+          onClose={() => setProfileViewer(null)}
+          onMessage={() => { const user = profileViewer; setProfileViewer(null); void startDirectWithUser(user); }}
+          onCall={(type) => { const user = profileViewer; setProfileViewer(null); void startCallWithUser(user, type); }}
+          onBlockChanged={handleBlockChanged}
+        />
+      )}
 
       <ShareTargetModal
         shared={incomingShare}
@@ -1599,6 +1707,7 @@ export default function App() {
         onToggleVideo={toggleVideo}
         onToggleScreenShare={() => void toggleScreenShare()}
         onSwitchCamera={() => void switchCamera()}
+        onOpenProfile={setProfileViewer}
       />
 
       <OfflineIndicator />

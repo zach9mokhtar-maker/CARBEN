@@ -40,6 +40,8 @@ interface ConversationViewProps {
   onBack: () => void;
   onCall: (callType: CallType) => void;
   onOpenGroupInfo: () => void;
+  onOpenProfile: (user: PublicUser) => void;
+  onUnblock: () => Promise<void>;
   onShare: (payload: SharePayload) => void;
   onTyping: (active: boolean) => void;
   onMessageSent: (msg: Message) => void;
@@ -67,6 +69,8 @@ export const ConversationView = React.memo(({
   onBack,
   onCall,
   onOpenGroupInfo,
+  onOpenProfile,
+  onUnblock,
   onShare,
   onTyping,
   onMessageSent,
@@ -241,6 +245,7 @@ export const ConversationView = React.memo(({
       : conversation.peer?.online
         ? t.online
         : t.offline;
+  const isBlocked = Boolean(conversation.blockedByMe || conversation.blockedByPeer);
 
   return (
     <div className="flex flex-col h-full w-full bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white">
@@ -256,7 +261,10 @@ export const ConversationView = React.memo(({
           </button>
 
           <button
-            onClick={() => conversation.type === 'group' && onOpenGroupInfo()}
+            onClick={() => {
+              if (conversation.type === 'group') onOpenGroupInfo();
+              else if (conversation.peer) onOpenProfile(conversation.peer);
+            }}
             className="flex items-center gap-3 min-w-0 text-start"
           >
             <Avatar
@@ -265,6 +273,7 @@ export const ConversationView = React.memo(({
               size={44}
               isGroup={conversation.type === 'group'}
               online={conversation.peer?.online}
+              src={conversation.peer?.avatarUrl}
             />
             <div className="min-w-0">
               <div className="font-bold text-[15px] truncate">{conversation.name}</div>
@@ -286,6 +295,7 @@ export const ConversationView = React.memo(({
             <>
               <button
                 onClick={() => onCall('audio')}
+                disabled={isBlocked}
                 className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
                 title={t.voiceCall}
                 aria-label={t.voiceCall}
@@ -294,6 +304,7 @@ export const ConversationView = React.memo(({
               </button>
               <button
                 onClick={() => onCall('video')}
+                disabled={isBlocked}
                 className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
                 title={t.videoCall}
                 aria-label={t.videoCall}
@@ -329,6 +340,13 @@ export const ConversationView = React.memo(({
           )}
         </div>
       </header>
+
+      {isBlocked && (
+        <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-3 text-xs">
+          <span>{conversation.blockedByMe ? 'You blocked this user. Messages and calls are disabled.' : 'This user has blocked you. Messages and calls are disabled.'}</span>
+          {conversation.blockedByMe && <button type="button" onClick={() => void onUnblock().catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not unblock user'))} className="shrink-0 rounded-full bg-white/70 px-3 py-1.5 font-bold dark:bg-white/10">Unblock</button>}
+        </div>
+      )}
 
       {/* Messages Feed */}
       <div className="flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4 space-y-2.5">
@@ -526,7 +544,7 @@ export const ConversationView = React.memo(({
         <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default bg-black/20 backdrop-blur-[2px]" onClick={() => setContextMenu(null)} />
         <div
           role="menu"
-          className="fixed z-40 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] rounded-2xl border border-[#9aa5b8]/45 bg-white/90 p-1.5 text-[#141d3c] shadow-2xl backdrop-blur-2xl dark:border-[#9aa5b8]/30 dark:bg-[#1b2342]/88 dark:text-white"
+          className="corben-menu-panel fixed z-40 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] rounded-2xl border border-[#9aa5b8]/45 bg-white/90 p-1.5 text-[#141d3c] shadow-2xl backdrop-blur-2xl dark:border-[#9aa5b8]/30 dark:bg-[#1b2342]/88 dark:text-white"
           style={{left: contextMenu.x, top: contextMenu.y}}
           onClick={(event) => event.stopPropagation()}
         >
@@ -652,7 +670,7 @@ export const ConversationView = React.memo(({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={uploading || Boolean(editTarget)}
+          disabled={uploading || Boolean(editTarget) || isBlocked}
           className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
           aria-label="Attach file"
         >
@@ -679,12 +697,13 @@ export const ConversationView = React.memo(({
           }}
           rows={1}
           placeholder={t.messagePlaceholder}
+          disabled={isBlocked}
           className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
         />
 
         <button
           type="submit"
-          disabled={!draft.trim() || sending}
+          disabled={!draft.trim() || sending || isBlocked}
           className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
           aria-label="Send"
         >
