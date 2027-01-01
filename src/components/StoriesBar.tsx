@@ -805,8 +805,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
             </div>}
             {selected.audioAttachment && <audio ref={storyAudioRef} data-story-control autoPlay loop controls src={safeUrl(selected.audioAttachment.url)} className="mx-auto mb-3 h-10 w-full max-w-sm rounded-full" />}
             {selected.userId === currentUser.id ? (
-              <button data-story-control type="button" onClick={() => { setPaused(true); setViewersOpen(true); }} className="self-start inline-flex items-center gap-2 rounded-full bg-black/35 px-4 py-2.5 text-sm backdrop-blur">
-                <Eye className="w-4 h-4" /> Viewed by {selected.viewerCount}
+              <button data-story-control type="button" aria-label={`Viewed by ${selected.viewerCount}`} onClick={() => { setPaused(true); setViewersOpen(true); }} className="self-start inline-flex items-center gap-2 rounded-full bg-black/35 px-4 py-2.5 text-sm backdrop-blur">
+                <Eye className="w-4 h-4" />{selected.viewerCount}
               </button>
             ) : (
               <form data-story-control onSubmit={(event) => { event.preventDefault(); void sendReply(); }} className="flex gap-2 items-center pt-3">
