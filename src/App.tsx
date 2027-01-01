@@ -1342,8 +1342,8 @@ export default function App() {
     for (const [clientId, story] of pendingStoriesRef.current) {
       if (story.id === storyId) pendingStoriesRef.current.delete(clientId);
     }
-    setStories((previous) => previous.filter((story) => story.id !== storyId));
-  }, []);
+    setStories((previous) => previous.filter((story) => story.id !== storyId || story.userId !== currentUser?.id));
+  }, [currentUser?.id]);
   const handleStoryDeleteFailed = useCallback((story: Story) => {
     deletedStoryIdsRef.current.delete(story.id);
     setStories((previous) => previous.some((item) => item.id === story.id)
