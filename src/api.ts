@@ -180,7 +180,7 @@ export const api = {
   getMessages(convId: string) {
     return apiRequest<{messages: Message[]}>(`/api/conversations/${encodeURIComponent(convId)}/messages`);
   },
-  sendMessage(convId: string, payload: {text?: string; attachmentId?: string; replyToId?: string}) {
+  sendMessage(convId: string, payload: {text?: string; attachmentId?: string; replyToId?: string; type?: 'audio'; durationSeconds?: number}) {
     return apiRequest<{message: Message}>(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),

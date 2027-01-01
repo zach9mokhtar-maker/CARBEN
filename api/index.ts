@@ -39,8 +39,8 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'application/vnd.ms-excel': {ext: '.xls', inlineSafe: false},
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {ext: '.xlsx', inlineSafe: false},
   'audio/mpeg': {ext: '.mp3', inlineSafe: false},
-  'audio/mp4': {ext: '.m4a', inlineSafe: false},
-  'audio/webm': {ext: '.webm', inlineSafe: false},
+  'audio/mp4': {ext: '.m4a', inlineSafe: true},
+  'audio/webm': {ext: '.webm', inlineSafe: true},
   'audio/ogg': {ext: '.ogg', inlineSafe: false},
   'audio/wav': {ext: '.wav', inlineSafe: false},
   'video/mp4': {ext: '.mp4', inlineSafe: false},
@@ -92,6 +92,7 @@ interface StoredMessage {
   replyToId?: string;
   readBy: string[];
   createdAt: number;
+  type?: 'audio';
   deleted?: boolean;
   editedAt?: number;
   deletedForUserIds?: string[];
@@ -562,7 +563,7 @@ app.use(async (req, res, next) => {
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({limit: '2mb'}));
+app.use(express.json({limit: '8mb'}));
 
 function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
@@ -1238,7 +1239,15 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     res.status(403).json({error: 'This conversation is unavailable'});
     return;
   }
-  const {text, attachmentId, replyToId} = req.body || {};
+  const {text, attachmentId, replyToId, type, durationSeconds} = req.body || {};
+  if (type !== undefined && type !== 'audio') {
+    res.status(400).json({error: 'Unsupported message type'});
+    return;
+  }
+  if (type === 'audio' && (!Number.isSafeInteger(durationSeconds) || durationSeconds < 0)) {
+    res.status(400).json({error: 'Invalid audio duration'});
+    return;
+  }
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
   let attachment: StoredAttachment | undefined;
 
@@ -1269,6 +1278,10 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     res.status(400).json({error: 'Message cannot be empty'});
     return;
   }
+  if (type === 'audio' && attachment?.kind !== 'audio') {
+    res.status(400).json({error: 'Audio messages require an audio attachment'});
+    return;
+  }
 
   const msg: StoredMessage = {
     id: crypto.randomUUID(),
@@ -1279,6 +1292,8 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     replyToId: typeof replyToId === 'string' ? replyToId : undefined,
     readBy: [uid],
     createdAt: Date.now(),
+    type: type === 'audio' ? 'audio' : undefined,
+    durationSeconds: type === 'audio' ? durationSeconds : undefined,
   };
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
