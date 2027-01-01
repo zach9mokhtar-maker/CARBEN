@@ -575,19 +575,26 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const storyImageUrl = (url: string) =>
     url.startsWith('data:image/jpeg;base64,') ? url : safeUrl(url);
   const deleteSelectedStory = async () => {
-    if (!selected || selected.userId !== currentUser.id || deletingStory) return;
+    if (!selected || selected.userId !== currentUser.id || !viewer || deletingStory) return;
     const storyToDelete = selected;
+    const remainingItems = viewer.items.filter((story) => story.id !== storyToDelete.id);
+    const nextIndex = Math.min(viewer.index, remainingItems.length - 1);
     onStoryDeleted(storyToDelete.id);
-    setViewer(null);
     setStoryMenuOpen(false);
     setDeletingStory(true);
     setError('');
+    if (remainingItems.length) {
+      showStory(remainingItems, nextIndex);
+    } else {
+      setViewer(null);
+      setProgress(0);
+    }
     try {
       await api.deleteStory(storyToDelete.id);
     } catch (err) {
       onStoryDeleteFailed(storyToDelete);
       setError(err instanceof Error ? err.message : 'Could not delete story');
-      setViewer({items: [storyToDelete], index: 0});
+      setViewer(viewer);
       setPaused(true);
     } finally {
       setDeletingStory(false);
