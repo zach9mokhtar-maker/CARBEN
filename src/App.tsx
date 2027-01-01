@@ -149,7 +149,7 @@ function preserveProfileAvatar(
 function sameStories(left: Story[], right: Story[]): boolean {
   return left.length === right.length && left.every((story, index) => {
     const other = right[index];
-    return story.id === other.id && story.userId === other.userId && samePublicUser(story.user, other.user) &&
+    return story.id === other.id && story.clientId === other.clientId && story.userId === other.userId && samePublicUser(story.user, other.user) &&
       story.text === other.text && sameAttachment(story.attachment, other.attachment) &&
       sameAttachment(story.audioAttachment, other.audioAttachment) && story.createdAt === other.createdAt &&
       story.expiresAt === other.expiresAt && story.viewerCount === other.viewerCount &&
@@ -279,6 +279,8 @@ export default function App() {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
   const [stories, setStories] = useState<Story[]>([]);
+  const deletedStoryIdsRef = useRef(new Set<string>());
+  const pendingStoriesRef = useRef(new Map<string, Story>());
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -835,7 +837,15 @@ export default function App() {
             viewers: story.viewers?.filter((viewer) => viewer.userId !== currentUser.id),
           }))
         : storyList;
-      setStories((prev) => sameStories(prev, visibleStories) ? prev : visibleStories);
+      const visibleIds = new Set(visibleStories.map((story) => story.id));
+      const serverClientIds = new Set(visibleStories.flatMap((story) => story.clientId ? [story.clientId] : []));
+      for (const clientId of serverClientIds) pendingStoriesRef.current.delete(clientId);
+      const pendingStories = [...pendingStoriesRef.current.values()].filter((story) =>
+        !serverClientIds.has(story.clientId || '') && !visibleIds.has(story.id) &&
+        !deletedStoryIdsRef.current.has(story.id));
+      const mergedStories = [...visibleStories.filter((story) => !deletedStoryIdsRef.current.has(story.id)), ...pendingStories]
+        .sort((left, right) => left.createdAt - right.createdAt);
+      setStories((prev) => sameStories(prev, mergedStories) ? prev : mergedStories);
     } catch {
       // Story polling should not block chat and call synchronization.
     }
@@ -1307,9 +1317,40 @@ export default function App() {
     });
   }, [activeConvId]);
   const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
+  const handleStoryPublishing = useCallback((story: Story) => {
+    if (story.clientId) pendingStoriesRef.current.set(story.clientId, story);
+    setStories((previous) => previous.some((item) => item.id === story.id || item.clientId === story.clientId)
+      ? previous
+      : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
+  }, []);
+  const handleStoryPublished = useCallback((optimisticId: string, story: Story) => {
+    if (story.clientId) pendingStoriesRef.current.set(story.clientId, story);
+    setStories((previous) => {
+      if (deletedStoryIdsRef.current.has(optimisticId) || deletedStoryIdsRef.current.has(story.id)) return previous;
+      const next = previous.filter((item) => item.id !== optimisticId && item.clientId !== story.clientId);
+      return [...next, story].sort((left, right) => left.createdAt - right.createdAt);
+    });
+  }, []);
+  const handleStoryPublishFailed = useCallback((optimisticId: string) => {
+    for (const [clientId, story] of pendingStoriesRef.current) {
+      if (story.id === optimisticId) pendingStoriesRef.current.delete(clientId);
+    }
+    setStories((previous) => previous.filter((story) => story.id !== optimisticId));
+  }, []);
   const handleStoryDeleted = useCallback((storyId: string) => {
+    deletedStoryIdsRef.current.add(storyId);
+    for (const [clientId, story] of pendingStoriesRef.current) {
+      if (story.id === storyId) pendingStoriesRef.current.delete(clientId);
+    }
     setStories((previous) => previous.filter((story) => story.id !== storyId));
   }, []);
+  const handleStoryDeleteFailed = useCallback((story: Story) => {
+    deletedStoryIdsRef.current.delete(story.id);
+    setStories((previous) => previous.some((item) => item.id === story.id)
+      ? previous
+      : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
+    void loadStories();
+  }, [loadStories]);
   const handleLanguageChanged = useCallback(async (nextLang: string) => {
     setLang(nextLang);
     if (!currentUser) return;
@@ -1509,6 +1550,10 @@ export default function App() {
             isRtl={isRtl}
             onStoriesChanged={handleStoriesChanged}
             onStoryDeleted={handleStoryDeleted}
+            onStoryDeleteFailed={handleStoryDeleteFailed}
+            onStoryPublishing={handleStoryPublishing}
+            onStoryPublished={handleStoryPublished}
+            onStoryPublishFailed={handleStoryPublishFailed}
             onReplySent={handleStoryReply}
             onOpenProfile={setProfileViewer}
           />

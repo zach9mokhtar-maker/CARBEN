@@ -103,6 +103,7 @@ interface StoredMessage {
 
 interface StoredStory {
   id: string;
+  clientId?: string;
   userId: string;
   text: string;
   attachment?: StoredAttachment;
@@ -1407,6 +1408,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
   const viewerIds = (story.viewerIds || []).filter((id) => id !== story.userId);
   return {
     id: story.id,
+    clientId: story.clientId,
     userId: story.userId,
     user: toPublicUser(user),
     text: story.text,
@@ -1451,8 +1453,11 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   res.json({stories});
 });
 
-app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9-]{36}$/i.test(req.body.clientId)
+    ? req.body.clientId
+    : undefined;
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
   const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
@@ -1531,6 +1536,7 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   const now = Date.now();
   const story: StoredStory = {
     id: crypto.randomUUID(),
+    clientId,
     userId: uid,
     text,
     attachment,
@@ -1544,8 +1550,18 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     scale,
     fit,
   };
-  store.stories = [...(store.stories || []).filter((item) => item.expiresAt > now), story];
+  const previousStories = store.stories || [];
+  store.stories = [...previousStories.filter((item) => item.expiresAt > now), story];
   scheduleSave();
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist new story:', error);
+    store.stories = previousStories;
+    scheduleSave();
+    res.status(503).json({error: 'Could not persist story. Please retry.'});
+    return;
+  }
   const dto = toStoryDto(story, uid);
   if (!dto) {
     res.status(500).json({error: 'Could not load story owner'});
@@ -1556,25 +1572,26 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
 
 app.delete('/api/stories/:id', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const storyIndex = (store.stories || []).findIndex(
-    (item) => item.id === String(req.params.id) && item.expiresAt > Date.now(),
+  const storyId = String(req.params.id);
+  const existingStories = store.stories || [];
+  const story = existingStories.find(
+    (item) => item.id === storyId && item.expiresAt > Date.now(),
   );
-  if (storyIndex < 0) {
+  if (!story) {
     res.status(404).json({error: 'Story not found'});
     return;
   }
-  const story = store.stories![storyIndex];
   if (story.userId !== uid) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
-  store.stories!.splice(storyIndex, 1);
+  store.stories = existingStories.filter((item) => item.id !== storyId || item.userId !== uid);
   scheduleSave();
   try {
     await flushSaveToSupabase();
   } catch (error) {
     console.error('Could not persist story deletion:', error);
-    store.stories!.splice(storyIndex, 0, story);
+    store.stories = existingStories;
     scheduleSave();
     res.status(503).json({error: 'Could not persist story deletion. Please retry.'});
     return;

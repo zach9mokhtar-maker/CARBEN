@@ -11,6 +11,10 @@ interface StoriesBarProps {
   isRtl: boolean;
   onStoriesChanged: () => void;
   onStoryDeleted: (storyId: string) => void;
+  onStoryDeleteFailed: (story: Story) => void;
+  onStoryPublishing: (story: Story) => void;
+  onStoryPublished: (optimisticId: string, story: Story) => void;
+  onStoryPublishFailed: (optimisticId: string) => void;
   onReplySent: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
@@ -96,7 +100,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onStoryDeleted, onReplySent, onOpenProfile}: StoriesBarProps) => {
+export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [storyMenuOpen, setStoryMenuOpen] = useState(false);
@@ -466,6 +470,42 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const createStory = async () => {
     const caption = text.trim();
     if ((!caption && (mode === 'text' || (!image && !voice))) || (mode === 'photo' && !image && !voice) || busy) return;
+    const clientId = crypto.randomUUID();
+    const createdAt = Date.now();
+    const attachmentKind = image?.type.startsWith('video/') ? 'video' : 'image';
+    const optimisticStory: Story = {
+      id: `optimistic-${clientId}`,
+      clientId,
+      userId: currentUser.id,
+      user: currentUser,
+      text: caption,
+      attachment: image && imagePreview ? {
+        id: `optimistic-${clientId}`,
+        name: image.name,
+        mimeType: image.type,
+        size: image.size,
+        url: imagePreview,
+        kind: attachmentKind,
+      } : undefined,
+      audioAttachment: (music || voice) && (musicPreview || voicePreview) ? {
+        id: `optimistic-audio-${clientId}`,
+        name: (music || voice)!.name,
+        mimeType: (music || voice)!.type || 'audio/webm',
+        size: (music || voice)!.size,
+        url: (musicPreview || voicePreview)!,
+        kind: 'audio',
+      } : undefined,
+      createdAt,
+      expiresAt: createdAt + 24 * 60 * 60 * 1000,
+      viewerCount: 0,
+      viewedByMe: false,
+      viewers: [],
+      background: mode === 'text' ? background : undefined,
+      fontStyle: mode === 'text' ? fontStyle : undefined,
+      scale: image ? mediaScale : undefined,
+      fit: image ? mediaFit : undefined,
+    };
+    onStoryPublishing(optimisticStory);
     setBusy(true);
     setError('');
     try {
@@ -487,7 +527,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
         const upload = await api.uploadFile(soundtrack.name, soundtrack.type || 'audio/webm', base64);
         audioAttachmentId = upload.id;
       }
-      await api.createStory({
+      const {story: createdStory} = await api.createStory({
+        clientId,
         text: caption || undefined,
         attachmentId,
         imageDataUrl,
@@ -497,6 +538,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
         scale: image ? mediaScale : undefined,
         fit: image ? mediaFit : undefined,
       });
+      onStoryPublished(optimisticStory.id, createdStory);
       setText('');
       setImage(null);
       setMediaScale(1);
@@ -508,6 +550,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       setComposerOpen(false);
       onStoriesChanged();
     } catch (err) {
+      onStoryPublishFailed(optimisticStory.id);
       setError(err instanceof Error ? err.message : 'Could not create status');
     } finally {
       setBusy(false);
@@ -533,22 +576,19 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
     url.startsWith('data:image/jpeg;base64,') ? url : safeUrl(url);
   const deleteSelectedStory = async () => {
     if (!selected || selected.userId !== currentUser.id || deletingStory) return;
+    const storyToDelete = selected;
+    onStoryDeleted(storyToDelete.id);
+    setViewer(null);
+    setStoryMenuOpen(false);
     setDeletingStory(true);
     setError('');
     try {
-      await api.deleteStory(selected.id);
-      onStoryDeleted(selected.id);
-      setStoryMenuOpen(false);
-      const remaining = viewer?.items.filter((story) => story.id !== selected.id) || [];
-      if (!remaining.length) {
-        setViewer(null);
-      } else {
-        setViewer({items: remaining, index: Math.min(viewer!.index, remaining.length - 1)});
-        setProgress(0);
-        setPaused(false);
-      }
+      await api.deleteStory(storyToDelete.id);
     } catch (err) {
+      onStoryDeleteFailed(storyToDelete);
       setError(err instanceof Error ? err.message : 'Could not delete story');
+      setViewer({items: [storyToDelete], index: 0});
+      setPaused(true);
     } finally {
       setDeletingStory(false);
     }
@@ -753,8 +793,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
               </div>
             </div>
             <div className="flex-1" />
-            {selected.text && <div className="pointer-events-none mx-auto mb-3 max-w-2xl rounded-2xl border border-white/10 bg-gradient-to-t from-black/55 to-black/30 px-4 py-3 text-center text-base font-medium leading-relaxed text-white shadow-lg backdrop-blur-md sm:px-5 sm:text-lg">
-              <p className={`whitespace-pre-wrap break-words drop-shadow ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>
+            {selected.text && <div className="pointer-events-none mx-auto mb-2 w-full max-w-md rounded-xl border border-white/10 bg-gradient-to-t from-black/55 to-black/30 px-4 py-1.5 text-center text-sm font-medium leading-snug text-white shadow-lg backdrop-blur-sm">
+              <p className={`whitespace-pre-wrap break-words ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>
             </div>}
             {selected.audioAttachment && <audio ref={storyAudioRef} data-story-control autoPlay loop controls src={safeUrl(selected.audioAttachment.url)} className="mx-auto mb-3 h-10 w-full max-w-sm rounded-full" />}
             {selected.userId === currentUser.id ? (
