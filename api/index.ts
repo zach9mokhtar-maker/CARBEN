@@ -1239,7 +1239,22 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     res.status(403).json({error: 'This conversation is unavailable'});
     return;
   }
-  const {text, attachmentId, replyToId, type, durationSeconds} = req.body || {};
+  const {text, attachmentId, audioDataUrl, replyToId, clientId, type, durationSeconds} = req.body || {};
+  if (clientId !== undefined && (typeof clientId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))) {
+    res.status(400).json({error: 'Invalid message ID'});
+    return;
+  }
+  const existingMessage = typeof clientId === 'string'
+    ? store.messages.find((message) => message.id === clientId)
+    : undefined;
+  if (existingMessage) {
+    if (existingMessage.conversationId !== conv.id || existingMessage.senderId !== uid) {
+      res.status(409).json({error: 'Message ID is already in use'});
+      return;
+    }
+    res.json({message: existingMessage});
+    return;
+  }
   if (type !== undefined && type !== 'audio') {
     res.status(400).json({error: 'Unsupported message type'});
     return;
@@ -1250,6 +1265,36 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   }
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
   let attachment: StoredAttachment | undefined;
+
+  if (audioDataUrl !== undefined) {
+    if (type !== 'audio') {
+      res.status(400).json({error: 'Data URL attachments must be audio messages'});
+      return;
+    }
+    const dataUrlMatch = typeof audioDataUrl === 'string'
+      ? audioDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i)
+      : null;
+    const mimeType = dataUrlMatch?.[1].toLowerCase();
+    const audioBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
+    const allowed = mimeType ? ALLOWED_UPLOAD_TYPES[mimeType] : undefined;
+    if (!dataUrlMatch || !mimeType?.startsWith('audio/') || !allowed || !audioBytes ||
+        audioBytes.length === 0 || audioBytes.toString('base64') !== dataUrlMatch[2] || attachmentId !== undefined) {
+      res.status(400).json({error: 'Invalid audio attachment'});
+      return;
+    }
+    if (audioBytes.length > MAX_UPLOAD_BYTES) {
+      res.status(413).json({error: 'Audio attachment must be 5 MB or smaller'});
+      return;
+    }
+    attachment = {
+      id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
+      name: `voice-message${allowed.ext}`,
+      mimeType,
+      size: audioBytes.length,
+      url: audioDataUrl,
+      kind: 'audio',
+    };
+  }
 
   if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
     const meta = store.uploads[attachmentId];
@@ -1284,7 +1329,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   }
 
   const msg: StoredMessage = {
-    id: crypto.randomUUID(),
+    id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
     conversationId: conv.id,
     senderId: uid,
     text: cleanText,
@@ -1299,7 +1344,13 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   conv.updatedAt = msg.createdAt;
   scheduleSave();
 
-  if (!(await persistChanges(res))) return;
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist message:', error);
+    res.status(503).json({error: 'Could not persist message. Please retry.'});
+    return;
+  }
   broadcastToUsers(conv.memberIds, {type: 'message:created', message: msg});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});

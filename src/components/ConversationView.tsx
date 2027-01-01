@@ -44,9 +44,47 @@ function VoiceMessageBubble({message}: {message: Message}) {
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [actualDuration, setActualDuration] = useState(message.durationSeconds || 0);
+  const [playbackUrl, setPlaybackUrl] = useState('');
   const [playbackError, setPlaybackError] = useState('');
+  const sourceUrl = message.attachment!.url;
   const duration = actualDuration || message.durationSeconds || 0;
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setPlaybackError('');
+    if (sourceUrl.startsWith('blob:')) {
+      setPlaybackUrl(sourceUrl);
+      return () => {
+        active = false;
+        URL.revokeObjectURL(sourceUrl);
+      };
+    }
+    if (!sourceUrl.startsWith('data:audio/')) {
+      setPlaybackUrl(safeUrl(sourceUrl));
+      return () => { active = false; };
+    }
+
+    setPlaybackUrl('');
+    void fetch(sourceUrl)
+      .then((response) => {
+        if (!response.ok) throw new Error('Could not decode voice message');
+        return response.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPlaybackUrl(objectUrl);
+      })
+      .catch((error: unknown) => {
+        if (active) setPlaybackError(error instanceof Error ? error.message : 'Could not decode voice message');
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [sourceUrl]);
 
   const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -69,7 +107,7 @@ function VoiceMessageBubble({message}: {message: Message}) {
       <div className="flex items-center gap-2.5">
         <audio
           ref={audioRef}
-          src={safeUrl(message.attachment!.url)}
+          src={playbackUrl || undefined}
           className="hidden"
           preload="none"
           onPlay={() => setPlaying(true)}
@@ -84,6 +122,7 @@ function VoiceMessageBubble({message}: {message: Message}) {
         <button
           type="button"
           onClick={(event) => void togglePlayback(event)}
+          disabled={!playbackUrl}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25 dark:bg-black/10 dark:hover:bg-black/15"
           aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         >
@@ -406,6 +445,7 @@ interface ConversationViewProps {
   onShare: (payload: SharePayload) => void;
   onTyping: (active: boolean) => void;
   onMessageSent: (msg: Message) => void;
+  onOptimisticMessageDiscard: (conversationId: string, messageId: string) => void;
   onMessageUpdated: (msg: Message) => void;
   onDeleteMessage: (msgId: string, scope: 'me' | 'everyone') => void;
 }
@@ -440,6 +480,7 @@ export const ConversationView = React.memo(({
   onShare,
   onTyping,
   onMessageSent,
+  onOptimisticMessageDiscard,
   onMessageUpdated,
   onDeleteMessage,
 }: ConversationViewProps) => {
@@ -552,7 +593,36 @@ export const ConversationView = React.memo(({
     }
     setUploading(true);
     setError(null);
+    let optimisticId: string | null = null;
+    let optimisticObjectUrl: string | null = null;
     try {
+      const normalizedMimeType = mimeType.split(';', 1)[0].toLowerCase();
+      if (!normalizedMimeType.startsWith('audio/')) throw new Error('Voice recordings must use an audio MIME type');
+      const name = normalizedMimeType === 'audio/mp4' ? 'voice-message.m4a' : 'voice-message.webm';
+      optimisticId = crypto.randomUUID();
+      optimisticObjectUrl = URL.createObjectURL(blob);
+      const optimisticMessage: Message = {
+        id: optimisticId,
+        conversationId: conversation.id,
+        senderId: currentUser.id,
+        text: '',
+        attachment: {
+          id: optimisticId,
+          name,
+          mimeType: normalizedMimeType,
+          size: blob.size,
+          url: optimisticObjectUrl,
+          kind: 'audio',
+        },
+        replyToId: replyTo?.id,
+        readBy: [currentUser.id],
+        createdAt: Date.now(),
+        type: 'audio',
+        durationSeconds,
+      };
+      onMessageSent(optimisticMessage);
+      setReplyTo(null);
+
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
@@ -561,24 +631,25 @@ export const ConversationView = React.memo(({
       });
       const comma = dataUrl.indexOf(',');
       if (comma < 0) throw new Error('Failed to encode voice recording');
-      const extension = mimeType === 'audio/mp4' ? 'm4a' : 'webm';
-      const uploaded = await api.uploadFile(`voice-message.${extension}`, mimeType, dataUrl.slice(comma + 1));
+      const audioDataUrl = `data:${normalizedMimeType};base64,${dataUrl.slice(comma + 1)}`;
       const {message} = await api.sendMessage(conversation.id, {
-        attachmentId: uploaded.id,
+        audioDataUrl,
         replyToId: replyTo?.id,
+        clientId: optimisticId,
         type: 'audio',
         durationSeconds,
       });
-      setReplyTo(null);
       onMessageSent(message);
       return true;
     } catch (err) {
+      if (optimisticId) onOptimisticMessageDiscard(conversation.id, optimisticId);
+      if (optimisticObjectUrl) URL.revokeObjectURL(optimisticObjectUrl);
       setError(err instanceof Error ? err.message : 'Could not send voice message');
       return false;
     } finally {
       setUploading(false);
     }
-  }, [conversation.id, editTarget, onMessageSent, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
