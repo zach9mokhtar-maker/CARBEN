@@ -154,7 +154,8 @@ function sameStories(left: Story[], right: Story[]): boolean {
       sameAttachment(story.audioAttachment, other.audioAttachment) && story.createdAt === other.createdAt &&
       story.expiresAt === other.expiresAt && story.viewerCount === other.viewerCount &&
       story.viewedByMe === other.viewedByMe && story.background === other.background &&
-      story.fontStyle === other.fontStyle && story.viewers?.length === other.viewers?.length &&
+      story.fontStyle === other.fontStyle && story.scale === other.scale && story.fit === other.fit &&
+      story.viewers?.length === other.viewers?.length &&
       (story.viewers || []).every((viewer, viewerIndex) => {
         const otherViewer = other.viewers?.[viewerIndex];
         return Boolean(otherViewer && viewer.userId === otherViewer.userId && viewer.viewedAt === otherViewer.viewedAt &&
@@ -1306,6 +1307,9 @@ export default function App() {
     });
   }, [activeConvId]);
   const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
+  const handleStoryDeleted = useCallback((storyId: string) => {
+    setStories((previous) => previous.filter((story) => story.id !== storyId));
+  }, []);
   const handleLanguageChanged = useCallback(async (nextLang: string) => {
     setLang(nextLang);
     if (!currentUser) return;
@@ -1504,6 +1508,7 @@ export default function App() {
             currentUser={currentUser}
             isRtl={isRtl}
             onStoriesChanged={handleStoriesChanged}
+            onStoryDeleted={handleStoryDeleted}
             onReplySent={handleStoryReply}
             onOpenProfile={setProfileViewer}
           />

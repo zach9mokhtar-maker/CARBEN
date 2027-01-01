@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, Mic, Music2, Pause, Play, Plus, Type, Volume2, X} from 'lucide-react';
+import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, Mic, Music2, Pause, Play, Plus, Trash2, Type, Volume2, X} from 'lucide-react';
 import {api} from '../api';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
@@ -10,6 +10,7 @@ interface StoriesBarProps {
   currentUser: PublicUser;
   isRtl: boolean;
   onStoriesChanged: () => void;
+  onStoryDeleted: (storyId: string) => void;
   onReplySent: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
@@ -95,7 +96,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onReplySent, onOpenProfile}: StoriesBarProps) => {
+export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesChanged, onStoryDeleted, onReplySent, onOpenProfile}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [mode, setMode] = useState<StoryMode>('photo');
@@ -119,6 +120,9 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   const [progress, setProgress] = useState(0);
   const [mediaDuration, setMediaDuration] = useState(20_000);
   const [storyImageErrorId, setStoryImageErrorId] = useState<string | null>(null);
+  const [mediaScale, setMediaScale] = useState(1);
+  const [mediaFit, setMediaFit] = useState<'contain' | 'cover'>('contain');
+  const [deletingStory, setDeletingStory] = useState(false);
   const [error, setError] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('environment');
@@ -318,6 +322,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       return;
     }
     setImage(new File([blob], 'corben-camera-photo.jpg', {type: 'image/jpeg'}));
+    setMediaScale(1);
+    setMediaFit('contain');
     setVoice(null);
     setMode('photo');
     stopCamera();
@@ -354,6 +360,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
             setError(isRtl ? 'الفيديو أكبر من ٥ ميغابايت' : 'Video exceeds 5 MB');
           } else if (blob.size) {
             setImage(new File([blob], 'corben-camera-video.webm', {type: blob.type}));
+            setMediaScale(1);
+            setMediaFit('contain');
             setVoice(null);
             setMode('photo');
           }
@@ -428,6 +436,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       }
       const storyFile = layoutCount ? await createCollage(selectedImages) : first;
       setImage(storyFile);
+      setMediaScale(1);
+      setMediaFit('contain');
       setVoice(null);
       setMode('photo');
       setLayoutCount(null);
@@ -482,9 +492,13 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
         audioAttachmentId,
         background: mode === 'text' ? background : undefined,
         fontStyle: mode === 'text' ? fontStyle : undefined,
+        scale: image ? mediaScale : undefined,
+        fit: image ? mediaFit : undefined,
       });
       setText('');
       setImage(null);
+      setMediaScale(1);
+      setMediaFit('contain');
       setMusic(null);
       setVoice(null);
       setLayoutCount(null);
@@ -515,6 +529,27 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
   };
   const storyImageUrl = (url: string) =>
     url.startsWith('data:image/jpeg;base64,') ? url : safeUrl(url);
+  const deleteSelectedStory = async () => {
+    if (!selected || selected.userId !== currentUser.id || deletingStory) return;
+    setDeletingStory(true);
+    setError('');
+    try {
+      await api.deleteStory(selected.id);
+      onStoryDeleted(selected.id);
+      const remaining = viewer?.items.filter((story) => story.id !== selected.id) || [];
+      if (!remaining.length) {
+        setViewer(null);
+      } else {
+        setViewer({items: remaining, index: Math.min(viewer!.index, remaining.length - 1)});
+        setProgress(0);
+        setPaused(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete story');
+    } finally {
+      setDeletingStory(false);
+    }
+  };
 
   return (
     <>
@@ -525,7 +560,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
-          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMusic(null); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} style={{background: 'linear-gradient(135deg, #dce2ee, #9aa5b8)'}} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[#fff] shadow-[0_2px_8px_rgba(20,29,60,0.28)] dark:border-[#151c38]" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setMusic(null); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} style={{background: 'linear-gradient(135deg, #dce2ee, #9aa5b8)'}} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[#fff] shadow-[0_2px_8px_rgba(20,29,60,0.28)] dark:border-[#151c38]" aria-label={isRtl ? 'إضافة حالة' : 'Add status'}>
             <Plus className="w-4 h-4" />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">{isRtl ? 'حالتي' : 'My Status'}</span>
@@ -605,7 +640,26 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 </div>
               ) : (
                 <>
-                  {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} className="h-full w-full object-contain" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} className="h-full w-full object-contain" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
+                  {imagePreview && <div className="relative aspect-[4/3] overflow-hidden rounded-[24px] border border-white/70 bg-[#141d3c] shadow-inner">{image?.type.startsWith('video/') ? <video src={imagePreview} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" controls playsInline /> : <img src={imagePreview} alt={isRtl ? 'معاينة الحالة' : 'Story preview'} style={{objectFit: mediaFit, transform: `scale(${mediaScale})`}} className="h-full w-full transition-transform duration-150" />}<span className="absolute end-3 top-3 rounded-full border border-white/70 bg-[#141d3c]/55 px-3 py-1 text-[10px] font-semibold text-white backdrop-blur">{image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}</span></div>}
+                  {imagePreview && (
+                    <div className="space-y-3 rounded-2xl border border-white/70 bg-white/55 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                      <label className="flex items-center gap-3 text-xs font-semibold">
+                        <span className="shrink-0">{isRtl ? 'التكبير' : 'Zoom'}</span>
+                        <input type="range" min="1" max="2.5" step="0.1" value={mediaScale} onChange={(event) => setMediaScale(Number(event.target.value))} className="min-w-0 flex-1 accent-[#1f2c56]" aria-label={isRtl ? 'تكبير الوسائط' : 'Media zoom'} />
+                        <span className="w-10 text-end tabular-nums">{mediaScale.toFixed(1)}x</span>
+                      </label>
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <span className="font-semibold">{isRtl ? 'الإطار' : 'Framing'}</span>
+                        <div className="flex rounded-full border border-[#1f2c56]/10 bg-white/70 p-1 dark:border-white/10 dark:bg-black/15">
+                          {(['contain', 'cover'] as const).map((fit) => (
+                            <button key={fit} type="button" onClick={() => setMediaFit(fit)} aria-pressed={mediaFit === fit} className={`rounded-full px-3 py-1.5 font-semibold transition-[transform,opacity] duration-[160ms] ${mediaFit === fit ? 'bg-[#1f2c56] text-white dark:bg-white/20' : 'opacity-65 hover:opacity-100'}`}>
+                              {fit === 'contain' ? (isRtl ? 'احتواء' : 'Fit') : (isRtl ? 'ملء' : 'Fill')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {!image && <div className="grid grid-cols-3 gap-2.5">
                     <button type="button" onClick={() => void openCamera()} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-gradient-to-br from-white/90 to-[#dce2ee]/75 text-xs font-bold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:from-white/[0.08] dark:to-white/[0.02]"><Camera className="h-6 w-6" />{isRtl ? 'كاميرا' : 'Camera'}</button>
                     <button type="button" onClick={() => { setLayoutCount(null); if (fileRef.current) fileRef.current.multiple = false; fileRef.current?.click(); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-2xl border border-white/80 bg-white/55 text-xs font-semibold shadow-sm transition-transform hover:scale-[1.02] dark:border-white/10 dark:bg-white/[0.04]"><ImagePlus className="h-6 w-6" />{isRtl ? 'المعرض' : 'Gallery'}</button>
@@ -653,8 +707,8 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
           }}
         >
           <div className="absolute inset-0" style={{background: selected.attachment ? '#141d3c' : selected.background || TEXT_BACKGROUNDS[0]}} />
-          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center"><img src={storyImageUrl(selected.attachment.url)} alt="" onError={() => setStoryImageErrorId(selected.id)} className="max-h-full max-w-full object-contain" /></div>}
-          {selected.attachment?.kind === 'video' && <div className="absolute inset-0 flex items-center justify-center"><video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} className="max-h-full max-w-full object-contain" /></div>}
+          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><img src={storyImageUrl(selected.attachment.url)} alt="" onError={() => setStoryImageErrorId(selected.id)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
+          {selected.attachment?.kind === 'video' && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
           <div className="relative z-10 flex flex-col h-full p-3 sm:p-5">
             <div className="flex gap-1 mb-4">
               {viewer.items.map((item, index) => (
@@ -670,6 +724,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
                 <div className="text-xs text-white/65">{new Date(selected.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>
               </div>
               {selected.attachment?.kind === 'video' && <button data-story-control type="button" onClick={() => setVideoMuted((muted) => !muted)} aria-label={videoMuted ? (isRtl ? 'تشغيل الصوت' : 'Unmute video') : (isRtl ? 'كتم الصوت' : 'Mute video')} className="rounded-full border border-white/25 bg-white/10 p-2 backdrop-blur"><Volume2 className={`h-4 w-4 ${videoMuted ? 'opacity-55' : ''}`} /></button>}
+              {selected.userId === currentUser.id && <button data-story-control type="button" disabled={deletingStory} onClick={() => void deleteSelectedStory()} aria-label={isRtl ? 'حذف الحالة' : 'Delete story'} className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/80 transition-[transform,opacity] duration-[160ms] hover:scale-105 hover:opacity-80 disabled:opacity-50"><Trash2 className="h-5 w-5" /></button>}
               <button type="button" onClick={() => setViewer(null)} aria-label="Close viewer" className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-3xl leading-none transition-[transform,opacity] duration-[160ms] hover:scale-105 hover:opacity-80">×</button>
             </div>
             <div className="flex-1 flex items-center justify-center p-8 pointer-events-none">

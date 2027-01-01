@@ -222,7 +222,7 @@ export const api = {
   getStories() {
     return apiRequest<{stories: Story[]}>('/api/stories');
   },
-  createStory(payload: {text?: string; attachmentId?: string; imageDataUrl?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'}) {
+  createStory(payload: {text?: string; attachmentId?: string; imageDataUrl?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'; scale?: number; fit?: 'contain' | 'cover'}) {
     return apiRequest<{story: Story}>('/api/stories', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -230,6 +230,9 @@ export const api = {
   },
   viewStory(storyId: string) {
     return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}/view`, {method: 'POST'});
+  },
+  deleteStory(storyId: string) {
+    return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}`, {method: 'DELETE'});
   },
   replyToStory(userId: string, text: string) {
     return apiRequest<{conversation: Conversation; message: Message}>('/api/stories/reply', {
