@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import {Avatar} from './Avatar';
 import type {TranslationKeys} from '../i18n';
-import type {ActiveCallState} from '../types';
+import type {ActiveCallState, PublicUser} from '../types';
 
 interface CallsModalProps {
   activeCall: ActiveCallState | null;
@@ -30,6 +30,7 @@ interface CallsModalProps {
   onToggleVideo: () => void;
   onToggleScreenShare: () => void;
   onSwitchCamera: () => void;
+  onOpenProfile: (user: PublicUser) => void;
 }
 
 function formatDuration(sec: number) {
@@ -53,6 +54,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
   onToggleVideo,
   onToggleScreenShare,
   onSwitchCamera,
+  onOpenProfile,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -129,7 +131,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
         </div>
 
         <div className={`${activeCall.phase === 'ringing' ? 'ring-4 ring-white/15' : ''} rounded-full p-1`}>
-          <Avatar name={activeCall.peer.displayName} color={activeCall.peer.avatarColor} size={104} />
+          <button type="button" onClick={() => onOpenProfile(activeCall.peer)} aria-label={`View ${activeCall.peer.displayName}'s profile`}><Avatar name={activeCall.peer.displayName} color={activeCall.peer.avatarColor} size={104} src={activeCall.peer.avatarUrl} /></button>
         </div>
 
         <h2 className="mt-5 text-2xl sm:text-3xl font-bold">{activeCall.peer.displayName}</h2>

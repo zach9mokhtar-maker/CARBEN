@@ -1,5 +1,6 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Camera,
   Check,
   BellRing,
   Database,
@@ -32,7 +33,8 @@ import {api} from '../api';
 import {Avatar} from './Avatar';
 import {PWAInstallButton} from './PWAInstallButton';
 import type {TranslationKeys} from '../i18n';
-import type {CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
+import type {Attachment, CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
+import {safeUrl} from '../utils/share';
 
 const AVATAR_COLORS = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#3b82f6', '#ec4899', '#64748b'];
 
@@ -44,6 +46,7 @@ interface PeopleModalProps {
   onStartChat: (user: PublicUser) => void;
   onStartCall: (user: PublicUser, type: CallType) => void;
   onToggleContact: (user: PublicUser) => Promise<void>;
+  onOpenProfile: (user: PublicUser) => void;
 }
 
 export const PeopleModal: React.FC<PeopleModalProps> = ({
@@ -53,6 +56,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   onStartChat,
   onStartCall,
   onToggleContact,
+  onOpenProfile,
 }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PublicUser[]>([]);
@@ -88,7 +92,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -131,12 +135,12 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                   }}
                   className="flex items-center gap-3 min-w-0 flex-1 text-start"
                 >
-                  <Avatar name={u.displayName} color={u.avatarColor} size={44} online={u.online} />
+                  <button type="button" onClick={(event) => { event.stopPropagation(); onOpenProfile(u); }} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
+                    <Avatar name={u.displayName} color={u.avatarColor} size={44} online={u.online} src={u.avatarUrl} />
+                  </button>
                   <div className="min-w-0">
                     <div className="font-bold text-sm truncate">{u.displayName}</div>
-                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">
-                      {u.identifier}
-                    </div>
+                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username} · {u.identifier}</div>
                   </div>
                 </button>
                 <div className="flex items-center gap-1 shrink-0">
@@ -245,7 +249,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, o
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleCreate}
-        className="w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -323,6 +327,7 @@ interface GroupInfoModalProps {
   conversation: Conversation | null;
   currentUserId: string;
   t: TranslationKeys;
+  onOpenProfile: (user: PublicUser) => void;
   onClose: () => void;
   onUpdated: (conv: Conversation) => void;
   onLeft: (convId: string) => void;
@@ -332,6 +337,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   conversation,
   currentUserId,
   t,
+  onOpenProfile,
   onClose,
   onUpdated,
   onLeft,
@@ -373,7 +379,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
@@ -410,7 +416,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
                       onClick={() => handleAdd(u.id)}
                       className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-start"
                     >
-                      <Avatar name={u.displayName} color={u.avatarColor} size={32} />
+                      <Avatar name={u.displayName} color={u.avatarColor} size={32} src={u.avatarUrl} />
                       <span className="text-sm font-medium">{u.displayName}</span>
                     </button>
                   ))}
@@ -425,7 +431,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
               return (
                 <div key={m.id} className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-black/4 dark:bg-white/5">
                   <div className="flex items-center gap-3 min-w-0">
-                    <Avatar name={m.displayName} color={m.avatarColor} size={38} online={m.online} />
+                    <button type="button" onClick={() => onOpenProfile(m)} aria-label={`View ${m.displayName}'s profile`}><Avatar name={m.displayName} color={m.avatarColor} size={38} online={m.online} src={m.avatarUrl} /></button>
                     <div className="min-w-0">
                       <div className="text-sm font-semibold truncate">{m.displayName}</div>
                       {memberIsAdmin && <div className="text-[11px] text-[#7261e6] font-semibold">{t.admin}</div>}
@@ -480,6 +486,7 @@ interface ContactsModalProps {
   onOpenPeople: () => void;
   onToggleContact: (user: PublicUser) => Promise<void>;
   stories: Story[];
+  onOpenProfile: (user: PublicUser) => void;
 }
 
 export const ContactsModal: React.FC<ContactsModalProps> = ({
@@ -491,8 +498,10 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   onOpenPeople,
   onToggleContact,
   stories,
+  onOpenProfile,
 }) => {
   const [contacts, setContacts] = useState<PublicUser[]>([]);
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState('');
   const storyStateByUser = useMemo(() => {
@@ -505,6 +514,13 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
     }
     return state;
   }, [stories]);
+  const visibleContacts = useMemo(() => {
+    const needle = query.trim().toLowerCase().replace(/^@/, '');
+    if (!needle) return contacts;
+    return contacts.filter((user) =>
+      user.username.toLowerCase().includes(needle) || user.displayName.toLowerCase().includes(needle),
+    );
+  }, [contacts, query]);
 
   useEffect(() => {
     if (!open) return;
@@ -521,7 +537,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
@@ -536,25 +552,26 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           </div>
         </div>
 
+        <div className="border-b border-slate-200/70 p-3 dark:border-white/10">
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="@username" className="w-full rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none dark:border-white/10 dark:bg-[#141b35]" />
+        </div>
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
           {loading ? (
             <div className="py-10 text-center text-sm opacity-60">...</div>
-          ) : contacts.length === 0 ? (
+          ) : visibleContacts.length === 0 ? (
             <div className="py-10 flex flex-col items-center gap-3 text-center">
               <p className="text-sm opacity-70">{t.noContactsYet}</p>
             </div>
           ) : (
-            [...contacts].sort((a, b) => Number(b.online) - Number(a.online) || a.displayName.localeCompare(b.displayName)).map((u) => (
+            [...visibleContacts].sort((a, b) => Number(b.online) - Number(a.online) || a.displayName.localeCompare(b.displayName)).map((u) => (
               <div key={u.id} className="flex items-center justify-between p-3 rounded-2xl bg-white/80 dark:bg-white/5">
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className={`rounded-full p-[3px] ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600' : storyStateByUser.has(u.id) ? 'bg-slate-300 dark:bg-white/25' : ''}`}>
-                    <span className="block rounded-full bg-[#f7f8fc] dark:bg-[#1c2444] p-[2px]"><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} /></span>
+                  <span className={`rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
+                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} src={u.avatarUrl} /></button>
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.displayName}</div>
-                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">
-                      {u.identifier}
-                    </div>
+                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username} · {u.identifier}</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
@@ -613,15 +630,124 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   );
 };
 
+interface ProfileViewerSheetProps {
+  user: PublicUser;
+  sharedMedia: Attachment[];
+  onClose: () => void;
+  onMessage: () => void;
+  onCall: (type: CallType) => void;
+  onBlockChanged: (userId: string, blocked: boolean) => void;
+}
+
+export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
+  user,
+  sharedMedia,
+  onClose,
+  onMessage,
+  onCall,
+  onBlockChanged,
+}) => {
+  const [profile, setProfile] = useState(user);
+  const [blockedByMe, setBlockedByMe] = useState(false);
+  const [blockedByThem, setBlockedByThem] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setProfile(user);
+    setBlockedByMe(false);
+    setBlockedByThem(false);
+    setError('');
+    void api.getUserProfile(user.id).then((result) => {
+      if (!active) return;
+      setProfile(result.user);
+      setBlockedByMe(result.blockedByMe);
+      setBlockedByThem(result.blockedByThem);
+    }).catch((err: unknown) => {
+      if (active) setError(err instanceof Error ? err.message : 'Could not load profile');
+    });
+    return () => { active = false; };
+  }, [user]);
+
+  const toggleBlock = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      if (blockedByMe) await api.unblockUser(profile.id);
+      else await api.blockUser(profile.id);
+      setBlockedByMe(!blockedByMe);
+      onBlockChanged(profile.id, !blockedByMe);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update block status');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const status = profile.online
+    ? 'Online'
+    : profile.lastSeen
+      ? `Last seen ${new Date(profile.lastSeen).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}`
+      : 'Offline';
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-[#10182f]/45 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${profile.displayName}'s profile`}
+        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[30px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl backdrop-blur-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[30px] animate-sheet-in"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mb-5 flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-[.15em] opacity-55">Profile</span>
+          <button type="button" onClick={onClose} aria-label="Close profile" className="flex h-10 w-10 items-center justify-center rounded-full bg-white/70 dark:bg-white/10"><X className="h-5 w-5" /></button>
+        </div>
+        <div className="flex flex-col items-center text-center">
+          <Avatar name={profile.displayName} color={profile.avatarColor} size={112} online={profile.online} src={profile.avatarUrl} className="shadow-xl ring-4 ring-white/70 dark:ring-white/10" />
+          <h2 className="mt-4 text-xl font-bold">{profile.displayName}</h2>
+          <p className="mt-1 text-sm font-medium text-[#52607f] dark:text-slate-300" dir="ltr">@{profile.username}</p>
+          <p className={`mt-2 text-xs ${profile.online ? 'text-emerald-600 dark:text-emerald-300' : 'opacity-60'}`}>{status}</p>
+          {profile.bio && <p className="mt-4 max-w-sm whitespace-pre-wrap text-sm leading-relaxed opacity-75">{profile.bio}</p>}
+        </div>
+        <div className="mt-5 grid grid-cols-3 gap-2">
+          <button type="button" onClick={onMessage} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><MessageSquare className="h-4 w-4" />Message</button>
+          <button type="button" onClick={() => onCall('audio')} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><Phone className="h-4 w-4" />Audio Call</button>
+          <button type="button" onClick={() => onCall('video')} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><Video className="h-4 w-4" />Video Call</button>
+        </div>
+        <button type="button" onClick={() => void toggleBlock()} disabled={busy} className="mt-3 w-full rounded-2xl border border-rose-500/25 bg-rose-500/10 py-3 text-sm font-bold text-rose-700 disabled:opacity-50 dark:text-rose-200">
+          {busy ? '…' : blockedByMe ? 'Unblock user' : 'Block user'}
+        </button>
+        {blockedByThem && <p className="mt-2 text-center text-xs opacity-60">This user has blocked you.</p>}
+        {error && <p role="alert" className="mt-2 text-center text-xs text-rose-600 dark:text-rose-300">{error}</p>}
+        <div className="mt-6">
+          <h3 className="mb-2 text-sm font-bold">Shared media</h3>
+          {sharedMedia.length ? (
+            <div className="grid grid-cols-4 gap-2">
+              {sharedMedia.slice(0, 4).map((item) => item.kind === 'image' ? (
+                <img key={item.id} src={safeUrl(item.url)} alt={item.name} className="aspect-square w-full rounded-xl object-cover" />
+              ) : item.kind === 'video' ? (
+                <video key={item.id} src={safeUrl(item.url)} className="aspect-square w-full rounded-xl object-cover" muted playsInline />
+              ) : null)}
+            </div>
+          ) : <p className="rounded-2xl bg-white/45 p-3 text-xs opacity-55 dark:bg-white/[.04]">No shared media yet.</p>}
+        </div>
+      </section>
+    </div>
+  );
+};
+
 /* -------------------- Call History Modal -------------------- */
 interface CallHistoryModalProps {
   open: boolean;
   t: TranslationKeys;
   onClose: () => void;
   onCall: (peer: PublicUser, type: CallType) => void;
+  onOpenProfile: (user: PublicUser) => void;
 }
 
-export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onClose, onCall}) => {
+export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onClose, onCall, onOpenProfile}) => {
   const [calls, setCalls] = useState<CallLogEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -630,7 +756,13 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onCl
     setLoading(true);
     api
       .getCalls()
-      .then((res) => setCalls(res.calls))
+      .then((res) => setCalls((previous) => previous.length === res.calls.length && previous.every((call, index) => {
+        const next = res.calls[index];
+        return call.id === next.id && call.status === next.status && call.startedAt === next.startedAt &&
+          call.endedAt === next.endedAt && call.durationSec === next.durationSec &&
+          call.peer?.id === next.peer?.id && call.peer?.online === next.peer?.online &&
+          call.peer?.lastSeen === next.peer?.lastSeen;
+      }) ? previous : res.calls))
       .catch(() => setCalls([]))
       .finally(() => setLoading(false));
   }, [open]);
@@ -659,7 +791,7 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onCl
             calls.map((c) => (
               <div key={c.id} className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white/80 dark:bg-white/5">
                 <div className="flex items-center gap-3 min-w-0">
-                  <Avatar name={c.peer?.displayName || '?'} color={c.peer?.avatarColor} size={42} />
+                  {c.peer && <button type="button" onClick={() => onOpenProfile(c.peer!)} aria-label={`View ${c.peer.displayName}'s profile`}><Avatar name={c.peer.displayName} color={c.peer.avatarColor} size={42} src={c.peer.avatarUrl} /></button>}
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{c.peer?.displayName || 'User'}</div>
                     <div className="flex items-center gap-1.5 text-xs opacity-70 tabular-nums">
@@ -724,8 +856,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLanguageChanged,
 }) => {
   const [displayName, setDisplayName] = useState(user.displayName);
+  const [username, setUsername] = useState(user.username);
   const [bio, setBio] = useState(user.bio);
   const [avatarColor, setAvatarColor] = useState(user.avatarColor);
+  const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || '');
+  const [avatarPreview, setAvatarPreview] = useState('');
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [sounds, setSounds] = useState(() => localStorage.getItem('corben_calls_sound') !== 'false');
   const [browserAlerts, setBrowserAlerts] = useState(() => localStorage.getItem('corben_browser_alerts') === 'true');
@@ -747,8 +883,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setDisplayName(user.displayName);
+    setUsername(user.username);
     setBio(user.bio);
     setAvatarColor(user.avatarColor);
+    setAvatarUrl(user.avatarUrl || '');
+    setAvatarPreview('');
     setSettingsError('');
     void api.getBlockedUsers().then(({users}) => setBlockedUsers(users)).catch((error: unknown) => {
       setSettingsError(error instanceof Error ? error.message : 'Could not load blocked users');
@@ -759,6 +898,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }, 0);
     setCacheBytes(bytes);
   }, [open, user]);
+
+  useEffect(() => {
+    if (!avatarPreview) return;
+    return () => URL.revokeObjectURL(avatarPreview);
+  }, [avatarPreview]);
+
+  useEffect(() => {
+    if (open || !avatarPreview) return;
+    URL.revokeObjectURL(avatarPreview);
+    setAvatarPreview('');
+  }, [open, avatarPreview]);
 
   useEffect(() => {
     if (!blockQuery.trim()) {
@@ -786,13 +936,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaving(true);
     setSettingsError('');
     try {
-      const {user: updated} = await api.updateProfile({displayName, bio, avatarColor});
+      const {user: updated} = await api.updateProfile({displayName, username, bio, avatarColor, avatarUrl});
       onUserUpdated(updated);
       onClose();
     } catch (error) {
       setSettingsError(error instanceof Error ? error.message : 'Could not save profile');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAvatarPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      setSettingsError(isRtl ? 'اختر صورة PNG أو JPEG أو WebP أو GIF حتى ٥ ميغابايت' : 'Choose a PNG, JPEG, WebP, or GIF image up to 5 MB');
+      return;
+    }
+    setSettingsError('');
+    setAvatarPreview(URL.createObjectURL(file));
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read the selected photo'));
+        reader.readAsDataURL(file);
+      });
+      const upload = await api.uploadFile(file.name, file.type, dataUrl.split(',')[1] || '');
+      setAvatarUrl(upload.url);
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not upload profile photo');
     }
   };
 
@@ -887,7 +1061,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleSave}
-        className="w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
+        className="corben-sheet-panel w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
@@ -899,7 +1073,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="max-h-[calc(94vh-138px)] space-y-5 overflow-y-auto p-5 corben-scroll">
           <div className="flex flex-col items-center gap-3">
-            <Avatar name={displayName || user.displayName} color={avatarColor} size={74} />
+            <div className="flex flex-col items-center">
+              <div className="relative">
+                <Avatar name={displayName || user.displayName} color={avatarColor} size={74} src={avatarPreview || avatarUrl} />
+                <button type="button" onClick={() => avatarInputRef.current?.click()} aria-label={isRtl ? 'تغيير صورة الملف الشخصي' : 'Change profile photo'} className="absolute -bottom-1 -end-1 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#1f2c56] text-white shadow dark:border-[#141d3c]"><Camera className="h-4 w-4" /></button>
+              </div>
+              <input ref={avatarInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(event) => void handleAvatarPick(event)} />
+              {(avatarUrl || avatarPreview) && <button type="button" onClick={() => { setAvatarUrl(''); setAvatarPreview(''); }} className="mt-2 text-xs font-semibold text-rose-600 underline dark:text-rose-300">{isRtl ? 'إزالة الصورة' : 'Remove photo'}</button>}
+            </div>
             <div className="flex items-center gap-2 flex-wrap justify-center">
               {AVATAR_COLORS.map((c) => (
                 <button
@@ -921,6 +1102,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setDisplayName(e.target.value)}
               className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-sm outline-none"
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold opacity-75">@username</label>
+            <input
+              type="text"
+              value={username}
+              onChange={(event) => setUsername(event.target.value.toLowerCase().replace(/^@/, '').slice(0, 24))}
+              pattern="[a-z0-9_]{3,24}"
+              minLength={3}
+              maxLength={24}
+              autoCapitalize="none"
+              autoComplete="username"
+              className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-sm outline-none"
+              dir="ltr"
+              required
+            />
+            <p className="text-[11px] opacity-55">{isRtl ? '٣–٢٤ حرفاً: a-z، 0-9، و _' : '3–24 characters: a-z, 0-9, and _'}</p>
           </div>
 
           <div className="space-y-1.5">
