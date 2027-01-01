@@ -53,6 +53,11 @@ function formatTime(ts: number) {
   return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 }
 
+function formatCallDuration(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
+}
+
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -364,6 +369,7 @@ export const ConversationView = React.memo(({
         ) : (
           messages.map((msg) => {
             const mine = msg.senderId === currentUser.id;
+            const isCallLog = Boolean(msg.callType && msg.callStatus && typeof msg.durationSeconds === 'number');
             const sender = memberById.get(msg.senderId);
             const quoted = msg.replyToId ? messages.find((m) => m.id === msg.replyToId) : null;
             const readByOther = msg.readBy.some((id) => id !== currentUser.id);
@@ -373,10 +379,12 @@ export const ConversationView = React.memo(({
                 key={msg.id}
                 className={`flex flex-col ${mine ? 'items-end' : 'items-start'} group`}
                 onContextMenu={(event) => {
+                  if (isCallLog) return;
                   event.preventDefault();
                   openMessageMenu(msg, event.clientX, event.clientY);
                 }}
                 onTouchStart={(event) => {
+                  if (isCallLog) return;
                   const touch = event.touches[0];
                   touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
                   clearLongPress();
@@ -402,10 +410,33 @@ export const ConversationView = React.memo(({
                       : 'bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white rounded-es-md'
                   }`}
                   onClick={(event) => {
+                    if (isCallLog) return;
                     if ((event.target as HTMLElement).closest('button, a')) return;
                     openMessageMenu(msg, event.clientX, event.clientY);
                   }}
                 >
+                  {isCallLog ? (
+                    <div className="flex min-w-48 items-center gap-3 py-1">
+                      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? 'bg-white/15 dark:bg-black/10' : 'bg-black/5 dark:bg-white/10'}`}>
+                        {msg.callType === 'video' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold">
+                          {msg.callType === 'video' ? (isRtl ? 'مكالمة فيديو' : 'Video call') : (isRtl ? 'مكالمة صوتية' : 'Audio call')}
+                        </div>
+                        <div className="text-xs opacity-75">
+                          {msg.callStatus === 'completed'
+                            ? (isRtl ? 'مكتملة' : 'Completed')
+                            : msg.callStatus === 'missed'
+                              ? (isRtl ? 'فائتة' : 'Missed')
+                              : (isRtl ? 'مرفوضة' : 'Declined')}
+                          {' · '}
+                          <span className="tabular-nums">{formatCallDuration(msg.durationSeconds || 0)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
                   {!mine && conversation.type === 'group' && (
                     <div className="text-[11px] font-bold mb-1" style={{color: sender?.avatarColor || '#a79df0'}}>
                       {sender?.displayName || 'Member'}
@@ -464,6 +495,8 @@ export const ConversationView = React.memo(({
                   )}
 
                   {msg.text && <p style={{fontSize: 'var(--corben-message-font-size, 14.5px)'}} className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>}
+                    </>
+                  )}
 
                   <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums`}>
                     <span>{formatTime(msg.createdAt)}</span>
@@ -473,7 +506,7 @@ export const ConversationView = React.memo(({
                 </div>
 
                 {/* Message quick actions: Reply, Share externally, Delete */}
-                <div className="flex items-center gap-1 mt-1 px-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                {!isCallLog && <div className="flex items-center gap-1 mt-1 px-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                   <button
                     onClick={() => {
                       setEditTarget(null);
@@ -531,7 +564,7 @@ export const ConversationView = React.memo(({
                   >
                     <MoreHorizontal className="w-3.5 h-3.5" />
                   </button>
-                </div>
+                </div>}
               </div>
             );
           })

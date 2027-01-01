@@ -3,6 +3,7 @@ export type ThemeMode = 'dark' | 'light';
 export type ChatFilter = 'all' | 'unread' | 'direct' | 'group';
 export type CallType = 'audio' | 'video';
 export type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
+export type CallLogStatus = 'completed' | 'missed' | 'declined';
 
 export interface PublicUser {
   id: string;
@@ -42,6 +43,10 @@ export interface Message {
   createdAt: number;
   deleted?: boolean;
   editedAt?: number;
+  callId?: string;
+  callType?: CallType;
+  callStatus?: CallLogStatus;
+  durationSeconds?: number;
 }
 
 export interface Story {
