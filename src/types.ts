@@ -51,6 +51,7 @@ export interface Message {
 
 export interface Story {
   id: string;
+  clientId?: string;
   userId: string;
   user: PublicUser;
   text: string;
