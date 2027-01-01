@@ -113,6 +113,8 @@ interface StoredStory {
   viewerTimestamps?: Record<string, number>;
   background?: string;
   fontStyle?: 'sans' | 'serif';
+  scale?: number;
+  fit?: 'contain' | 'cover';
 }
 
 interface StoredConversation {
@@ -1415,6 +1417,8 @@ function toStoryDto(story: StoredStory, viewerId: string) {
     viewerCount: viewerIds.length,
     background: story.background,
     fontStyle: story.fontStyle,
+    scale: story.scale,
+    fit: story.fit,
     viewedByMe: viewerIds.includes(viewerId),
     viewers: story.userId === viewerId
       ? viewerIds
@@ -1464,6 +1468,10 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     ? req.body.background
     : undefined;
   const fontStyle = req.body?.fontStyle === 'serif' ? 'serif' : 'sans';
+  const scale = typeof req.body?.scale === 'number' && Number.isFinite(req.body.scale)
+    ? Math.min(2.5, Math.max(1, req.body.scale))
+    : 1;
+  const fit = req.body?.fit === 'cover' ? 'cover' : 'contain';
   let attachment: StoredAttachment | undefined;
   if (imageDataUrl) {
     const dataUrlMatch = imageDataUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
@@ -1533,6 +1541,8 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     viewerTimestamps: {},
     background,
     fontStyle,
+    scale,
+    fit,
   };
   store.stories = [...(store.stories || []).filter((item) => item.expiresAt > now), story];
   scheduleSave();
@@ -1542,6 +1552,34 @@ app.post('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
     return;
   }
   res.status(201).json({story: dto});
+});
+
+app.delete('/api/stories/:id', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const storyIndex = (store.stories || []).findIndex(
+    (item) => item.id === String(req.params.id) && item.expiresAt > Date.now(),
+  );
+  if (storyIndex < 0) {
+    res.status(404).json({error: 'Story not found'});
+    return;
+  }
+  const story = store.stories![storyIndex];
+  if (story.userId !== uid) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  store.stories!.splice(storyIndex, 1);
+  scheduleSave();
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist story deletion:', error);
+    store.stories!.splice(storyIndex, 0, story);
+    scheduleSave();
+    res.status(503).json({error: 'Could not persist story deletion. Please retry.'});
+    return;
+  }
+  res.json({ok: true});
 });
 
 app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {

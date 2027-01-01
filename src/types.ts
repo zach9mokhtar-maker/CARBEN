@@ -63,6 +63,8 @@ export interface Story {
   viewers?: StoryViewer[];
   background?: string;
   fontStyle?: 'sans' | 'serif';
+  scale?: number;
+  fit?: 'contain' | 'cover';
 }
 
 export interface StoryViewer {
