@@ -222,7 +222,7 @@ export const api = {
   getStories() {
     return apiRequest<{stories: Story[]}>('/api/stories');
   },
-  createStory(payload: {text?: string; attachmentId?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'}) {
+  createStory(payload: {text?: string; attachmentId?: string; imageDataUrl?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'}) {
     return apiRequest<{story: Story}>('/api/stories', {
       method: 'POST',
       body: JSON.stringify(payload),

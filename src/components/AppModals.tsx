@@ -842,7 +842,7 @@ interface SettingsModalProps {
   onLanguageChanged: (lang: string) => Promise<void>;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({
+export const SettingsModal = React.memo<SettingsModalProps>(({
   open,
   user,
   theme,
@@ -1043,7 +1043,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const sectionClass = 'overflow-hidden rounded-[22px] border border-white/65 bg-white/70 shadow-[0_8px_24px_rgba(20,29,60,0.07)] backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/55';
+  const sectionClass = 'overflow-hidden rounded-[22px] border border-white/65 bg-white/70 shadow-[0_8px_24px_rgba(20,29,60,0.07)] dark:border-white/10 dark:bg-[#141d3c]/55';
   const itemClass = 'flex w-full items-center gap-3 px-4 py-3.5 text-start transition-colors hover:bg-[#141d3c]/[0.04] dark:hover:bg-white/[0.05]';
   const toggle = (checked: boolean, onChange: () => void, label: string) => (
     <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? 'bg-[#1f2c56]' : 'bg-slate-300 dark:bg-slate-600'}`}>
@@ -1058,10 +1058,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 sm:items-center sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleSave}
         className="corben-sheet-panel w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
+        style={{animation: 'corben-sheet-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both', transition: 'transform 160ms ease, opacity 160ms ease', willChange: 'transform, opacity'}}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
@@ -1233,7 +1234,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       </form>
       {infoModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#10182f]/45 p-4 backdrop-blur-sm" onClick={() => setInfoModal(null)}>
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#10182f]/45 p-4" onClick={() => setInfoModal(null)}>
           <section className="w-full max-w-sm rounded-[24px] border border-white/70 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between"><h3 className="font-bold">{infoModal === 'faq' ? (isRtl ? 'الأسئلة الشائعة من CORBEN' : 'CORBEN FAQ') : (isRtl ? 'ميزات CORBEN' : 'CORBEN Features')}</h3><button type="button" onClick={() => setInfoModal(null)} className="rounded-lg p-2 hover:bg-black/5 dark:hover:bg-white/10"><X className="h-4 w-4" /></button></div>
             {infoModal === 'faq' ? <div className="space-y-3 text-sm"><p><strong>{isRtl ? 'كيف أبدأ محادثة؟' : 'How do I start a chat?'}</strong><br />{isRtl ? 'استخدم البحث عن الأشخاص أو زر المحادثة الجديدة.' : 'Use Find People or the new chat button.'}</p><p><strong>{isRtl ? 'كم تبقى الحالة؟' : 'How long do stories last?'}</strong><br />{isRtl ? 'تنتهي الحالات تلقائياً بعد ٢٤ ساعة.' : 'Stories expire automatically after 24 hours.'}</p><p><strong>{isRtl ? 'كيف أغيّر الخصوصية؟' : 'How do I change privacy?'}</strong><br />{isRtl ? 'عدّل خيارات آخر ظهور والاتصال أعلاه.' : 'Adjust last seen and online controls above.'}</p></div> : <div className="space-y-2 text-sm"><p>{isRtl ? 'محادثات مباشرة وجماعية مع إيصالات القراءة.' : 'Direct and group chats with read receipts.'}</p><p>{isRtl ? 'حالات صور وفيديو ونص تنتهي خلال ٢٤ ساعة.' : 'Photo, video, and text stories that expire in 24 hours.'}</p><p>{isRtl ? 'مكالمات صوت وفيديو مع اتصال مشفر.' : 'Voice and video calls with peer-to-peer media.'}</p><p>{isRtl ? 'بحث جهات الاتصال وإعدادات خصوصية قابلة للتحكم.' : 'Contact discovery and privacy controls you manage.'}</p></div>}
@@ -1242,7 +1243,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* -------------------- Incoming Share Target Picker -------------------- */
 interface ShareTargetModalProps {
