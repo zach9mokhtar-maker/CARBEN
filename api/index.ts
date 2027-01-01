@@ -521,7 +521,7 @@ app.use(async (req, res, next) => {
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json({limit: '8mb'}));
+app.use(express.json({limit: '2mb'}));
 
 function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
@@ -778,11 +778,18 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
     } else {
       const avatarId = avatarUrl.match(/^\/api\/uploads\/([a-f0-9-]+)$/i)?.[1];
       const upload = avatarId ? store.uploads[avatarId] : undefined;
-      const dataUrlMatch = avatarUrl.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/i);
+      const dataUrlMatch = avatarUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i);
       const dataUrlBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
-      const isValidDataUrl = Boolean(dataUrlMatch && dataUrlBytes && dataUrlBytes.length <= 1024 * 1024 &&
+      const isValidDataUrl = Boolean(avatarUrl.length <= 500_000 && dataUrlMatch && dataUrlBytes &&
         dataUrlBytes.toString('base64') === dataUrlMatch[2]);
-      if (isValidDataUrl) {
+      let isHttpUrl = false;
+      try {
+        const parsedUrl = new URL(avatarUrl);
+        isHttpUrl = parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:';
+      } catch {
+        isHttpUrl = false;
+      }
+      if (isValidDataUrl || isHttpUrl) {
         nextAvatarUrl = avatarUrl;
       } else if (upload?.ownerId === user.id && upload.mimeType.startsWith('image/')) {
         nextAvatarUrl = `/api/uploads/${avatarId}`;

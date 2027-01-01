@@ -98,6 +98,22 @@ function sameConversationList(left: Conversation[], right: Conversation[]): bool
   return left.length === right.length && left.every((item, index) => sameConversation(item, right[index]));
 }
 
+function preserveProfileAvatar(
+  conversations: Conversation[],
+  latestAvatar: {userId: string; avatarUrl?: string} | null,
+): Conversation[] {
+  if (!latestAvatar) return conversations;
+  return conversations.map((conversation) => ({
+    ...conversation,
+    peer: conversation.peer?.id === latestAvatar.userId
+      ? {...conversation.peer, avatarUrl: latestAvatar.avatarUrl}
+      : conversation.peer,
+    members: conversation.members.map((member) => member.id === latestAvatar.userId
+      ? {...member, avatarUrl: latestAvatar.avatarUrl}
+      : member),
+  }));
+}
+
 function sameStories(left: Story[], right: Story[]): boolean {
   return left.length === right.length && left.every((story, index) => {
     const other = right[index];
@@ -266,6 +282,7 @@ export default function App() {
   const pendingCallSignalsRef = useRef<Array<Record<string, unknown>>>([]);
   const flushingCallSignalsRef = useRef(false);
   const tokenRef = useRef<string | null>(null);
+  const profileAvatarRef = useRef<{userId: string; avatarUrl?: string} | null>(null);
   const processedCallSignalsRef = useRef(new Set<string>());
 
   activeCallRef.current = activeCall;
@@ -747,7 +764,8 @@ export default function App() {
   // Load conversations after auth
     const loadConversations = useCallback(async () => {
     try {
-      const {conversations: list} = await api.getConversations();
+      const {conversations: serverList} = await api.getConversations();
+      const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
       setConversations((prev) => sameConversationList(prev, list) ? prev : list);
       try {
         localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
@@ -800,8 +818,12 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const {user} = await api.me();
+        const {user: serverUser} = await api.me();
         if (cancelled) return;
+        const latestAvatar = profileAvatarRef.current;
+        const user = latestAvatar?.userId === serverUser.id
+          ? {...serverUser, avatarUrl: latestAvatar.avatarUrl}
+          : serverUser;
         setCurrentUser(user);
         try {
           localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
@@ -872,7 +894,8 @@ export default function App() {
       if (inFlight) return;
       inFlight = true;
       try {
-        const {conversations: list} = await api.getConversations();
+        const {conversations: serverList} = await api.getConversations();
+        const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
         setConversations((prev) => sameConversationList(prev, list) ? prev : list);
         try {
           localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
@@ -907,6 +930,7 @@ export default function App() {
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
       tokenRef.current = token;
+      profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
       setAuthToken(token);
       setCurrentUser(user);
       try {
@@ -924,6 +948,7 @@ export default function App() {
     cleanupCallMedia();
     setActiveCall(null);
     tokenRef.current = null;
+    profileAvatarRef.current = null;
     setAuthToken(null);
     setCurrentUser(null);
     setConversations([]);
@@ -966,6 +991,7 @@ export default function App() {
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
+    profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
     setCurrentUser(user);
     setUserSearchResults((previous) => previous.map((candidate) => candidate.id === user.id ? user : candidate));
     setProfileViewer((previous) => previous?.id === user.id ? user : previous);
