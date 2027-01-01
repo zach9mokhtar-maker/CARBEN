@@ -506,9 +506,9 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
       </div>
 
       {composerOpen && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#10182f]/60 p-3 backdrop-blur-lg sm:p-5" onClick={() => { stopCamera(); setComposerOpen(false); }}>
-          <section className="corben-modal-panel w-full max-w-xl max-h-[94vh] overflow-y-auto rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
-            <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#10182f]/60 p-3 backdrop-blur-sm sm:p-5" onClick={() => { stopCamera(); setComposerOpen(false); }}>
+          <section className="corben-modal-panel w-full max-w-xl max-h-[94vh] overflow-y-auto rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.35)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
+            <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-sm dark:border-white/10 dark:bg-[#141d3c]/90">
               <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition hover:scale-105 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
               <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
                 {([

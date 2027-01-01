@@ -722,7 +722,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`${profile.displayName}'s profile`}
-        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[30px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl backdrop-blur-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[30px] animate-sheet-in"
+        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[30px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[30px] animate-sheet-in"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">
@@ -1068,7 +1068,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const sectionClass = 'overflow-hidden rounded-[22px] border border-white/65 bg-white/70 shadow-[0_8px_24px_rgba(20,29,60,0.07)] backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/55';
+  const sectionClass = 'overflow-hidden rounded-[22px] border border-white/65 bg-white/70 shadow-[0_8px_24px_rgba(20,29,60,0.07)] dark:border-white/10 dark:bg-[#141d3c]/55';
   const itemClass = 'flex w-full items-center gap-3 px-4 py-3.5 text-start transition-colors hover:bg-[#141d3c]/[0.04] dark:hover:bg-white/[0.05]';
   const toggle = (checked: boolean, onChange: () => void, label: string) => (
     <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? 'bg-[#1f2c56]' : 'bg-slate-300 dark:bg-slate-600'}`}>
