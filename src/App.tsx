@@ -1298,8 +1298,19 @@ export default function App() {
   const handleMessageSent = useCallback((message: Message) => {
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
-      if (current.some((item) => item.id === message.id)) return prev;
+      if (current.some((item) => item.id === message.id)) {
+        return {...prev, [message.conversationId]: current
+          .map((item) => item.id === message.id ? message : item)
+          .sort((a, b) => a.createdAt - b.createdAt)};
+      }
       return {...prev, [message.conversationId]: [...current, message].sort((a, b) => a.createdAt - b.createdAt)};
+    });
+  }, []);
+  const handleOptimisticMessageDiscard = useCallback((conversationId: string, messageId: string) => {
+    setMessagesByConv((prev) => {
+      const current = prev[conversationId] || [];
+      const next = current.filter((message) => message.id !== messageId);
+      return next.length === current.length ? prev : {...prev, [conversationId]: next};
     });
   }, []);
   const handleMessageUpdated = useCallback((message: Message) => {
@@ -1697,6 +1708,7 @@ export default function App() {
             onShare={handleShare}
             onTyping={handleTyping}
             onMessageSent={handleMessageSent}
+            onOptimisticMessageDiscard={handleOptimisticMessageDiscard}
             onMessageUpdated={handleMessageUpdated}
             onDeleteMessage={handleMessageDeleted}
           />
