@@ -41,6 +41,7 @@ export interface Message {
   replyToId?: string;
   readBy: string[];
   createdAt: number;
+  type?: 'audio';
   deleted?: boolean;
   editedAt?: number;
   callId?: string;

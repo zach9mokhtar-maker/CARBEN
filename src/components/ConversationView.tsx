@@ -9,8 +9,11 @@ import {
   Download,
   FileText,
   Info,
+  Mic,
   MoreHorizontal,
   Paperclip,
+  Pause,
+  Play,
   Pencil,
   Phone,
   Reply,
@@ -29,6 +32,83 @@ import {safeUrl} from '../utils/share';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const QUICK_EMOJIS = ['😊', '👍', '❤️', '🔥', '🎉', '🙏', '😂', '👏', '✅', '💬'];
+const VOICE_WAVEFORM = [8, 14, 10, 20, 13, 24, 16, 10, 19, 12, 22, 14, 8, 18, 12, 23, 15, 9, 17, 11, 20, 13, 8, 16];
+
+function formatAudioDuration(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
+}
+
+function VoiceMessageBubble({message}: {message: Message}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [actualDuration, setActualDuration] = useState(message.durationSeconds || 0);
+  const [playbackError, setPlaybackError] = useState('');
+  const duration = actualDuration || message.durationSeconds || 0;
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+
+  const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const audio = audioRef.current;
+    if (!audio) return;
+    setPlaybackError('');
+    if (audio.paused) {
+      try {
+        await audio.play();
+      } catch (error) {
+        setPlaybackError(error instanceof Error ? error.message : 'Could not play voice message');
+      }
+    } else {
+      audio.pause();
+    }
+  };
+
+  return (
+    <div className="min-w-[205px] max-w-[270px]">
+      <div className="flex items-center gap-2.5">
+        <audio
+          ref={audioRef}
+          src={safeUrl(message.attachment!.url)}
+          className="hidden"
+          preload="none"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => { setPlaying(false); setCurrentTime(0); }}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onError={() => setPlaybackError('Could not load voice message')}
+          onLoadedMetadata={(event) => {
+            if (Number.isFinite(event.currentTarget.duration)) setActualDuration(event.currentTarget.duration);
+          }}
+        />
+        <button
+          type="button"
+          onClick={(event) => void togglePlayback(event)}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25 dark:bg-black/10 dark:hover:bg-black/15"
+          aria-label={playing ? 'Pause voice message' : 'Play voice message'}
+        >
+          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+        </button>
+        <div className="flex h-8 min-w-0 flex-1 items-center justify-between gap-[2px]" aria-label="Voice message waveform">
+          {VOICE_WAVEFORM.map((height, index) => {
+            const active = index / VOICE_WAVEFORM.length <= progress;
+            return (
+              <span
+                key={index}
+                className={`w-1 shrink-0 rounded-full ${playing && active ? 'animate-pulse' : ''}`}
+                style={{height, opacity: active ? 0.95 : 0.32, animationDelay: `${index * 35}ms`}}
+              />
+            );
+          })}
+        </div>
+        <span className="min-w-10 text-end text-[11px] font-medium tabular-nums opacity-75">
+          {formatAudioDuration(currentTime || duration)}
+        </span>
+      </div>
+      {playbackError && <p role="alert" className="mt-1 text-[10px] text-rose-600 dark:text-rose-300">{playbackError}</p>}
+    </div>
+  );
+}
 
 interface MessageComposerHandle {
   getDraft: () => string;
@@ -45,14 +125,26 @@ interface MessageComposerProps {
   onTyping: (active: boolean) => void;
   onSend: (text: string) => Promise<boolean>;
   onFilePick: (file: File, draft: string) => Promise<boolean>;
+  onAudioSend: (blob: Blob, mimeType: string, durationSeconds: number) => Promise<boolean>;
+  onAudioError: (message: string) => void;
 }
 
 const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, MessageComposerProps>(
-  function MessageComposer({isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick}, ref) {
+  function MessageComposer({isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick, onAudioSend, onAudioError}, ref) {
     const [draft, setDraft] = useState('');
     const [showEmoji, setShowEmoji] = useState(false);
+    const [isRecording, setIsRecording] = useState(false);
+    const [isSendingAudio, setIsSendingAudio] = useState(false);
+    const [recordingSeconds, setRecordingSeconds] = useState(0);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const recorderRef = useRef<MediaRecorder | null>(null);
+    const recordingStreamRef = useRef<MediaStream | null>(null);
+    const recordingChunksRef = useRef<BlobPart[]>([]);
+    const recordingStartedAtRef = useRef(0);
+    const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const cancelRecordingRef = useRef(false);
+    const startingRecordingRef = useRef(false);
 
     React.useImperativeHandle(ref, () => ({
       getDraft: () => draft,
@@ -61,7 +153,106 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
 
     useEffect(() => () => {
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        recorder.stop();
+      }
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
     }, []);
+
+    useEffect(() => {
+      if (!isRecording) return;
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000));
+      }, 250);
+      return () => {
+        if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      };
+    }, [isRecording]);
+
+    const startVoiceRecording = async () => {
+      if (startingRecordingRef.current || isRecording || isSendingAudio || sending || uploading) return;
+      startingRecordingRef.current = true;
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+          throw new Error('Voice recording is not supported in this browser');
+        }
+        const mimeType = ['audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type));
+        if (!mimeType) throw new Error('This browser cannot record audio/webm or audio/mp4');
+
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        recordingStreamRef.current = stream;
+        const recorder = new MediaRecorder(stream, {mimeType});
+        recorderRef.current = recorder;
+        recordingChunksRef.current = [];
+        recordingStartedAtRef.current = Date.now();
+        cancelRecordingRef.current = false;
+        recorder.ondataavailable = (event) => {
+          if (event.data.size) recordingChunksRef.current.push(event.data);
+        };
+        recorder.onerror = () => {
+          cancelRecordingRef.current = true;
+          onAudioError('Audio recording failed');
+          if (recorder.state !== 'inactive') recorder.stop();
+        };
+        recorder.onstop = () => {
+          const elapsedSeconds = Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
+          const blob = new Blob(recordingChunksRef.current, {type: mimeType});
+          recordingChunksRef.current = [];
+          recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+          recordingStreamRef.current = null;
+          recorderRef.current = null;
+          setIsRecording(false);
+          if (cancelRecordingRef.current) {
+            setIsSendingAudio(false);
+            return;
+          }
+          if (!blob.size) {
+            setIsSendingAudio(false);
+            onAudioError('The recording is empty');
+            return;
+          }
+          void onAudioSend(blob, mimeType, elapsedSeconds).then(
+            () => setIsSendingAudio(false),
+            (error: unknown) => {
+              setIsSendingAudio(false);
+              onAudioError(error instanceof Error ? error.message : 'Could not send voice message');
+            },
+          );
+        };
+        recorder.start();
+        setRecordingSeconds(0);
+        setIsRecording(true);
+      } catch (error) {
+        recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+        recordingStreamRef.current = null;
+        onAudioError(error instanceof Error ? error.message : 'Could not start voice recording');
+      } finally {
+        startingRecordingRef.current = false;
+      }
+    };
+
+    const cancelVoiceRecording = () => {
+      cancelRecordingRef.current = true;
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+      else {
+        setIsRecording(false);
+        recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+        recordingStreamRef.current = null;
+      }
+    };
+
+    const sendVoiceRecording = () => {
+      const recorder = recorderRef.current;
+      if (!recorder || recorder.state !== 'recording') return;
+      setIsSendingAudio(true);
+      recorder.stop();
+    };
 
     const handleDraftChange = (value: string) => {
       setDraft(value);
@@ -123,7 +314,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={uploading || isEditing || isBlocked}
+          disabled={uploading || isEditing || isBlocked || isRecording || isSendingAudio}
           className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
           aria-label="Attach file"
         >
@@ -133,35 +324,68 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         <button
           type="button"
           onClick={() => setShowEmoji((value) => !value)}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          disabled={isRecording || isSendingAudio}
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0 disabled:opacity-45"
           aria-label="Emoji"
         >
           <Smile className="w-5 h-5" />
         </button>
 
-        <textarea
-          value={draft}
-          onChange={(event) => handleDraftChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
-          rows={1}
-          placeholder={t.messagePlaceholder}
-          disabled={isBlocked}
-          className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
-        />
-
-        <button
-          type="submit"
-          disabled={!draft.trim() || sending || isBlocked}
-          className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
-          aria-label="Send"
-        >
-          {isEditing ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
-        </button>
+        {isRecording || isSendingAudio ? (
+          <div className="flex min-h-[46px] flex-1 items-center justify-end gap-2">
+            <span role="timer" className="mr-auto flex items-center gap-2 text-sm font-semibold tabular-nums">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+              {isSendingAudio ? (isRtl ? 'جارٍ الإرسال…' : 'Sending…') : formatAudioDuration(recordingSeconds)}
+            </span>
+            {isRecording && (
+              <>
+                <button type="button" onClick={cancelVoiceRecording} disabled={isSendingAudio} className="min-h-10 rounded-full px-3 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45">
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="button" onClick={sendVoiceRecording} disabled={isSendingAudio} className="corben-metal-icon flex min-h-10 items-center gap-1.5 rounded-full px-3 text-xs font-semibold disabled:opacity-45">
+                  <Send className="h-4 w-4" />{isRtl ? 'إرسال' : 'Send'}
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <textarea
+              value={draft}
+              onChange={(event) => handleDraftChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  void submit();
+                }
+              }}
+              rows={1}
+              placeholder={t.messagePlaceholder}
+              disabled={isBlocked}
+              className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
+            />
+            {!isEditing && (
+              <button
+                type="button"
+                onClick={() => void startVoiceRecording()}
+                disabled={isBlocked || uploading || sending || isSendingAudio}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0 disabled:opacity-45"
+                aria-label={isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message'}
+                title={isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message'}
+              >
+                <Mic className="w-5 h-5" />
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={!draft.trim() || sending || isBlocked}
+              className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
+              aria-label="Send"
+            >
+              {isEditing ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
+            </button>
+          </>
+        )}
       </form>
     );
   },
@@ -314,6 +538,42 @@ export const ConversationView = React.memo(({
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
+      return false;
+    } finally {
+      setUploading(false);
+    }
+  }, [conversation.id, editTarget, onMessageSent, replyTo?.id, t.fileTooLarge]);
+
+  const handleAudioSend = useCallback(async (blob: Blob, mimeType: string, durationSeconds: number) => {
+    if (editTarget) return false;
+    if (blob.size > MAX_FILE_BYTES) {
+      setError(t.fileTooLarge);
+      return false;
+    }
+    setUploading(true);
+    setError(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read voice recording'));
+        reader.readAsDataURL(blob);
+      });
+      const comma = dataUrl.indexOf(',');
+      if (comma < 0) throw new Error('Failed to encode voice recording');
+      const extension = mimeType === 'audio/mp4' ? 'm4a' : 'webm';
+      const uploaded = await api.uploadFile(`voice-message.${extension}`, mimeType, dataUrl.slice(comma + 1));
+      const {message} = await api.sendMessage(conversation.id, {
+        attachmentId: uploaded.id,
+        replyToId: replyTo?.id,
+        type: 'audio',
+        durationSeconds,
+      });
+      setReplyTo(null);
+      onMessageSent(message);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send voice message');
       return false;
     } finally {
       setUploading(false);
@@ -586,7 +846,9 @@ export const ConversationView = React.memo(({
                     </div>
                   )}
 
-                  {msg.attachment && (
+                  {msg.type === 'audio' && msg.attachment?.kind === 'audio' ? (
+                    <VoiceMessageBubble message={msg} />
+                  ) : msg.attachment && (
                     <div className="mb-1.5">
                       {msg.attachment.kind === 'image' ? (
                         <button
@@ -811,6 +1073,8 @@ export const ConversationView = React.memo(({
         onTyping={onTyping}
         onSend={handleSend}
         onFilePick={handleFilePick}
+        onAudioSend={handleAudioSend}
+        onAudioError={setError}
       />
       {/* Image Lightbox */}
       {lightboxUrl && (

@@ -88,7 +88,8 @@ function sameMessages(left: Message[], right: Message[]): boolean {
     const other = right[index];
     if (message.id !== other.id || message.conversationId !== other.conversationId ||
       message.senderId !== other.senderId || message.text !== other.text || message.replyToId !== other.replyToId ||
-      message.createdAt !== other.createdAt || message.editedAt !== other.editedAt || message.deleted !== other.deleted ||
+      message.createdAt !== other.createdAt || message.type !== other.type ||
+      message.editedAt !== other.editedAt || message.deleted !== other.deleted ||
       message.callId !== other.callId || message.callType !== other.callType ||
       message.callStatus !== other.callStatus || message.durationSeconds !== other.durationSeconds ||
       !sameAttachment(message.attachment, other.attachment) ||
