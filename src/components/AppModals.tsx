@@ -879,6 +879,9 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [infoModal, setInfoModal] = useState<'faq' | 'features' | null>(null);
   const [settingsError, setSettingsError] = useState('');
+  const [mounted, setMounted] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -898,6 +901,23 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     }, 0);
     setCacheBytes(bytes);
   }, [open, user]);
+
+  useEffect(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    if (open) {
+      setMounted(true);
+      const frame = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    setVisible(false);
+    closeTimerRef.current = setTimeout(() => {
+      setMounted(false);
+      closeTimerRef.current = null;
+    }, 160);
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!avatarPreview) return;
@@ -929,7 +949,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     };
   }, [blockQuery, blockedUsers]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1058,11 +1078,12 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 sm:items-center sm:p-4" onClick={onClose}>
+    <div aria-hidden={!open} className={`fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 transition-opacity duration-[160ms] sm:items-center sm:p-4 ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={onClose}>
       <form
         onSubmit={handleSave}
-        className="corben-sheet-panel w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
-        style={{animation: 'corben-sheet-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both', transition: 'transform 160ms ease, opacity 160ms ease', willChange: 'transform, opacity'}}
+        inert={!open}
+        className="w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
+        style={{transform: visible ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 18px, 0) scale(0.985)', opacity: visible ? 1 : 0, transition: 'transform 160ms ease, opacity 160ms ease', willChange: 'transform, opacity'}}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
