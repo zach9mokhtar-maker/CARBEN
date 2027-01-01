@@ -61,7 +61,7 @@ export const COUNTRIES: CountryOption[] = [
 ];
 
 const AR_STRINGS = {
-  tagline: 'تطبيق مراسلة خاص وسريع وموثوق.',
+  tagline: 'آمن',
   subtagline: 'خصوصية. سرعة. تواصل متواصل.',
   startMessaging: 'ابدأ المراسلة',
   termsFooter: 'مراسلة خاصة • الشروط والخصوصية',
@@ -180,7 +180,7 @@ const AR_STRINGS = {
 export type TranslationKeys = typeof AR_STRINGS;
 
 const EN_STRINGS: TranslationKeys = {
-  tagline: 'Private, fast, and reliable messaging.',
+  tagline: 'Just safe',
   subtagline: 'Privacy. Speed. Seamless connection.',
   startMessaging: 'Start Messaging',
   termsFooter: 'Private Messaging • Terms & Privacy',
@@ -297,7 +297,7 @@ const EN_STRINGS: TranslationKeys = {
 };
 
 const FR_OVERRIDES: Partial<TranslationKeys> = {
-  tagline: 'Messagerie privée, rapide et fiable.',
+  tagline: 'Tout simplement sûr',
   startMessaging: 'Commencer',
   back: 'Retour',
   phoneTab: 'Téléphone',
@@ -323,7 +323,7 @@ const FR_OVERRIDES: Partial<TranslationKeys> = {
 };
 
 const ES_OVERRIDES: Partial<TranslationKeys> = {
-  tagline: 'Mensajería privada, rápida y confiable.',
+  tagline: 'Simplemente seguro',
   startMessaging: 'Empezar',
   back: 'Atrás',
   phoneTab: 'Teléfono',
@@ -349,7 +349,7 @@ const ES_OVERRIDES: Partial<TranslationKeys> = {
 };
 
 const TR_OVERRIDES: Partial<TranslationKeys> = {
-  tagline: 'Özel, hızlı ve güvenilir mesajlaşma.',
+  tagline: 'Yalnızca güvenli',
   startMessaging: 'Mesajlaşmaya Başla',
   back: 'Geri',
   phoneTab: 'Telefon',
@@ -375,7 +375,7 @@ const TR_OVERRIDES: Partial<TranslationKeys> = {
 };
 
 const DE_OVERRIDES: Partial<TranslationKeys> = {
-  tagline: 'Private, schnelle und zuverlässige Nachrichten.',
+  tagline: 'Einfach sicher',
   startMessaging: 'Nachrichten starten',
   back: 'Zurück',
   phoneTab: 'Telefon',
@@ -406,10 +406,36 @@ export function getLanguageOption(code: string): LanguageOption {
 
 export function getStrings(code: string): TranslationKeys {
   if (code === 'ar') return AR_STRINGS;
-  if (code === 'fr') return {...EN_STRINGS, ...FR_OVERRIDES};
-  if (code === 'es') return {...EN_STRINGS, ...ES_OVERRIDES};
-  if (code === 'tr') return {...EN_STRINGS, ...TR_OVERRIDES};
-  if (code === 'de') return {...EN_STRINGS, ...DE_OVERRIDES};
-  if (code === 'fa' || code === 'ur' || code === 'he') return AR_STRINGS;
-  return EN_STRINGS;
+  const taglineByLanguage: Partial<Record<string, string>> = {
+    en: 'Just safe',
+    fr: 'Tout simplement sûr',
+    es: 'Simplemente seguro',
+    tr: 'Yalnızca güvenli',
+    de: 'Einfach sicher',
+    fa: 'فقط امن',
+    ur: 'بس محفوظ',
+    he: 'רק בטוח',
+    ru: 'Просто безопасно',
+    zh: '简单安全',
+    ja: 'ただ安全に',
+    ko: '그저 안전하게',
+    it: 'Solo sicuro',
+    pt: 'Só seguro',
+    nl: 'Gewoon veilig',
+    hi: 'बस सुरक्षित',
+    id: 'Cukup aman',
+    ms: 'Hanya selamat',
+  };
+  const strings = code === 'fr'
+    ? {...EN_STRINGS, ...FR_OVERRIDES}
+    : code === 'es'
+      ? {...EN_STRINGS, ...ES_OVERRIDES}
+      : code === 'tr'
+        ? {...EN_STRINGS, ...TR_OVERRIDES}
+        : code === 'de'
+          ? {...EN_STRINGS, ...DE_OVERRIDES}
+          : ['fa', 'ur', 'he'].includes(code)
+            ? AR_STRINGS
+            : EN_STRINGS;
+  return {...strings, tagline: taglineByLanguage[code] || strings.tagline};
 }

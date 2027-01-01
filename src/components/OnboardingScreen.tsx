@@ -1,4 +1,4 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Globe, Image as ImageIcon, ShieldCheck, Users, Video, X} from 'lucide-react';
 import {CorbenDotIcon, CorbenLogo} from './CorbenLogo';
 import {getLanguageOption, type TranslationKeys} from '../i18n';
@@ -15,7 +15,9 @@ interface OnboardingScreenProps {
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onStart, onOpenLanguage}) => {
   const [slide, setSlide] = useState(0);
   const [showTerms, setShowTerms] = useState(false);
+  const [exiting, setExiting] = useState(false);
   const touchStartX = useRef<number | null>(null);
+  const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const langOption = getLanguageOption(lang);
   const isDark = false;
 
@@ -87,10 +89,19 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onSt
   };
 
   const current = slides[slide];
+  const handleStart = () => {
+    if (exiting) return;
+    setExiting(true);
+    exitTimer.current = setTimeout(onStart, 180);
+  };
+
+  useEffect(() => () => {
+    if (exitTimer.current) clearTimeout(exitTimer.current);
+  }, []);
 
   return (
     <div
-      className="min-h-screen w-full flex flex-col justify-between corben-light-canvas text-[#141d3c]"
+      className={`corben-onboarding-screen min-h-screen w-full flex flex-col justify-between corben-light-canvas text-[#141d3c] ${exiting ? 'corben-onboarding-exit' : ''}`}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
@@ -108,7 +119,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onSt
 
       {/* Main Slide Stage */}
       <main className="flex-1 w-full max-w-lg mx-auto px-6 flex flex-col items-center justify-center text-center select-none py-6">
-        <div key={current.id} className="flex flex-col items-center animate-[fadeIn_240ms_ease-out]">
+        <div key={current.id} className="flex flex-col items-center corben-screen-pane">
           {current.kind === 'brand' ? (
             <div className="mb-8">
               <CorbenLogo size={160} />
@@ -159,7 +170,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onSt
         </div>
 
         <button
-          onClick={onStart}
+          onClick={handleStart}
+          disabled={exiting}
           className="corben-metal-btn w-full min-h-[58px] rounded-full text-lg font-bold tracking-tight"
         >
           {t.startMessaging}
