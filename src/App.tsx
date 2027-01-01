@@ -837,13 +837,13 @@ export default function App() {
             viewers: story.viewers?.filter((viewer) => viewer.userId !== currentUser.id),
           }))
         : storyList;
-      const visibleIds = new Set(visibleStories.map((story) => story.id));
+      const visibleIds = new Set(visibleStories.map((story) => String(story.id)));
       const serverClientIds = new Set(visibleStories.flatMap((story) => story.clientId ? [story.clientId] : []));
       for (const clientId of serverClientIds) pendingStoriesRef.current.delete(clientId);
       const pendingStories = [...pendingStoriesRef.current.values()].filter((story) =>
-        !serverClientIds.has(story.clientId || '') && !visibleIds.has(story.id) &&
-        !deletedStoryIdsRef.current.has(story.id));
-      const mergedStories = [...visibleStories.filter((story) => !deletedStoryIdsRef.current.has(story.id)), ...pendingStories]
+        !serverClientIds.has(story.clientId || '') && !visibleIds.has(String(story.id)) &&
+        !deletedStoryIdsRef.current.has(String(story.id)));
+      const mergedStories = [...visibleStories.filter((story) => !deletedStoryIdsRef.current.has(String(story.id))), ...pendingStories]
         .sort((left, right) => left.createdAt - right.createdAt);
       setStories((prev) => sameStories(prev, mergedStories) ? prev : mergedStories);
     } catch {
@@ -1326,7 +1326,7 @@ export default function App() {
   const handleStoryPublished = useCallback((optimisticId: string, story: Story) => {
     if (story.clientId) pendingStoriesRef.current.set(story.clientId, story);
     setStories((previous) => {
-      if (deletedStoryIdsRef.current.has(optimisticId) || deletedStoryIdsRef.current.has(story.id)) return previous;
+      if (deletedStoryIdsRef.current.has(String(optimisticId)) || deletedStoryIdsRef.current.has(String(story.id))) return previous;
       const next = previous.filter((item) => item.id !== optimisticId && item.clientId !== story.clientId);
       return [...next, story].sort((left, right) => left.createdAt - right.createdAt);
     });
@@ -1338,14 +1338,15 @@ export default function App() {
     setStories((previous) => previous.filter((story) => story.id !== optimisticId));
   }, []);
   const handleStoryDeleted = useCallback((storyId: string) => {
-    deletedStoryIdsRef.current.add(storyId);
+    const deletedId = String(storyId);
+    deletedStoryIdsRef.current.add(deletedId);
     for (const [clientId, story] of pendingStoriesRef.current) {
-      if (story.id === storyId) pendingStoriesRef.current.delete(clientId);
+      if (String(story.id) === deletedId) pendingStoriesRef.current.delete(clientId);
     }
-    setStories((previous) => previous.filter((story) => story.id !== storyId || story.userId !== currentUser?.id));
+    setStories((previous) => previous.filter((story) => String(story.id) !== deletedId || story.userId !== currentUser?.id));
   }, [currentUser?.id]);
   const handleStoryDeleteFailed = useCallback((story: Story) => {
-    deletedStoryIdsRef.current.delete(story.id);
+    deletedStoryIdsRef.current.delete(String(story.id));
     setStories((previous) => previous.some((item) => item.id === story.id)
       ? previous
       : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));

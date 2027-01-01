@@ -232,7 +232,7 @@ export const api = {
     return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}/view`, {method: 'POST'});
   },
   deleteStory(storyId: string) {
-    return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}`, {method: 'DELETE'});
+    return apiRequest<{ok: boolean}>(`/api/stories/${encodeURIComponent(storyId)}/delete`, {method: 'POST'});
   },
   replyToStory(userId: string, text: string) {
     return apiRequest<{conversation: Conversation; message: Message}>('/api/stories/reply', {
