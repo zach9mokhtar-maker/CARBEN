@@ -41,20 +41,28 @@ const AVATAR_COLORS = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#
 async function compressAvatar(file: File): Promise<string> {
   const image = await createImageBitmap(file);
   try {
-    const scale = Math.min(1, 512 / Math.max(image.width, image.height));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.width = 320;
+    canvas.height = 320;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not process the selected photo');
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const cropSize = Math.min(image.width, image.height);
+    const sourceX = (image.width - cropSize) / 2;
+    const sourceY = (image.height - cropSize) / 2;
+    context.drawImage(image, sourceX, sourceY, cropSize, cropSize, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Could not compress the selected photo')), 'image/jpeg', 0.82);
     });
-    if (blob.size > 1024 * 1024) throw new Error('Compressed profile photo is too large');
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (dataUrl.length > 500_000) {
+          reject(new Error('Compressed profile photo is too large'));
+          return;
+        }
+        resolve(dataUrl);
+      };
       reader.onerror = () => reject(new Error('Could not read the compressed photo'));
       reader.readAsDataURL(blob);
     });
@@ -886,6 +894,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [avatarColor, setAvatarColor] = useState(user.avatarColor);
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || '');
   const [avatarPreview, setAvatarPreview] = useState('');
+  const [processingAvatar, setProcessingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [sounds, setSounds] = useState(() => localStorage.getItem('corben_calls_sound') !== 'false');
@@ -980,18 +989,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     setSettingsError('');
+    setProcessingAvatar(true);
     setAvatarPreview(URL.createObjectURL(file));
     try {
       const compressedDataUrl = await compressAvatar(file);
-      const base64 = compressedDataUrl.split(',')[1] || '';
-      try {
-        const upload = await api.uploadFile(file.name.replace(/\.[^.]+$/, '.jpg'), 'image/jpeg', base64);
-        setAvatarUrl(upload.url);
-      } catch {
-        setAvatarUrl(compressedDataUrl);
-      }
+      setAvatarUrl(compressedDataUrl);
+      setAvatarPreview('');
     } catch (error) {
       setSettingsError(error instanceof Error ? error.message : 'Could not process profile photo');
+    } finally {
+      setProcessingAvatar(false);
     }
   };
 
@@ -1250,10 +1257,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="p-4 border-t border-slate-200 dark:border-white/10">
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || processingAvatar}
             className="corben-metal-btn w-full min-h-[50px] rounded-2xl font-bold text-sm"
           >
-            {saving ? '...' : t.save}
+            {saving || processingAvatar ? '...' : t.save}
           </button>
         </div>
       </form>
