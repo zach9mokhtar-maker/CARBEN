@@ -821,7 +821,7 @@ export const StoriesBar = React.memo(({stories, currentUser, isRtl, onStoriesCha
             <div className="absolute inset-0 z-20 bg-black/55 flex items-end" onClick={() => { setViewersOpen(false); setPaused(false); }}>
               <section data-story-control className="w-full max-h-[65vh] rounded-t-3xl bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 overflow-y-auto" onClick={(event) => event.stopPropagation()}>
                 <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mb-4" />
-                <div className="flex items-center gap-2 mb-4"><Eye className="w-5 h-5 text-violet-500" /><h3 className="font-bold text-lg">Viewed by {selected.viewerCount}</h3></div>
+                <div className="flex items-center gap-2 mb-4"><Eye className="w-5 h-5 text-slate-400" /><h3 className="text-lg font-semibold tracking-tight text-slate-800">Viewed by {selected.viewerCount}</h3></div>
                 {selected.viewers?.length ? selected.viewers.map((entry) => (
                   <div key={entry.userId} className="flex items-center gap-3 py-2.5">
                     <Avatar name={entry.user.displayName} color={entry.user.avatarColor} size={40} online={entry.user.online} src={entry.user.avatarUrl} />
