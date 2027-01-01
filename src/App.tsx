@@ -68,30 +68,62 @@ function mergeMessages(serverMessages: Message[], localMessages: Message[], now 
   return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
 }
 
+function sameAttachment(left: Message['attachment'], right: Message['attachment']): boolean {
+  return left?.id === right?.id && left?.name === right?.name && left?.mimeType === right?.mimeType &&
+    left?.size === right?.size && left?.url === right?.url && left?.kind === right?.kind;
+}
+
+function samePublicUser(left: PublicUser, right: PublicUser): boolean {
+  return left.id === right.id && left.identifier === right.identifier && left.authMethod === right.authMethod &&
+    left.displayName === right.displayName && left.username === right.username && left.bio === right.bio &&
+    left.avatarColor === right.avatarColor && left.avatarUrl === right.avatarUrl && left.language === right.language &&
+    left.online === right.online && left.lastSeen === right.lastSeen && left.createdAt === right.createdAt &&
+    left.isContact === right.isContact && left.showLastSeen === right.showLastSeen && left.showOnline === right.showOnline;
+}
+
 function sameMessages(left: Message[], right: Message[]): boolean {
-  return left.length === right.length && left.every((message, index) => {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const message = left[index];
     const other = right[index];
-    return message.id === other.id && message.text === other.text && message.createdAt === other.createdAt &&
-      message.editedAt === other.editedAt && message.deleted === other.deleted &&
-      message.callId === other.callId && message.callType === other.callType &&
-      message.callStatus === other.callStatus && message.durationSeconds === other.durationSeconds &&
-    message.attachment?.id === other.attachment?.id && message.attachment?.url === other.attachment?.url &&
-    message.readBy.length === other.readBy.length &&
-      message.readBy.every((id, readIndex) => id === other.readBy[readIndex]);
-  });
+    if (message.id !== other.id || message.conversationId !== other.conversationId ||
+      message.senderId !== other.senderId || message.text !== other.text || message.replyToId !== other.replyToId ||
+      message.createdAt !== other.createdAt || message.editedAt !== other.editedAt || message.deleted !== other.deleted ||
+      message.callId !== other.callId || message.callType !== other.callType ||
+      message.callStatus !== other.callStatus || message.durationSeconds !== other.durationSeconds ||
+      !sameAttachment(message.attachment, other.attachment) ||
+      message.readBy.length !== other.readBy.length) return false;
+    for (let readIndex = 0; readIndex < message.readBy.length; readIndex++) {
+      if (message.readBy[readIndex] !== other.readBy[readIndex]) return false;
+    }
+  }
+  return true;
 }
 
 function sameConversation(left: Conversation, right: Conversation): boolean {
-  return left.id === right.id && left.updatedAt === right.updatedAt && left.unreadCount === right.unreadCount &&
-    left.name === right.name && left.lastMessage?.id === right.lastMessage?.id &&
-    left.lastMessage?.createdAt === right.lastMessage?.createdAt && left.lastMessage?.text === right.lastMessage?.text &&
-    left.peer?.online === right.peer?.online && left.peer?.lastSeen === right.peer?.lastSeen &&
-    left.peer?.username === right.peer?.username && left.peer?.avatarUrl === right.peer?.avatarUrl &&
+  const last = left.lastMessage;
+  const otherLast = right.lastMessage;
+  const samePeer = left.peer === null
+    ? right.peer === null
+    : Boolean(right.peer && samePublicUser(left.peer, right.peer));
+  const sameLastMessage = last === null
+    ? otherLast === null
+    : Boolean(otherLast && last.id === otherLast.id && last.senderId === otherLast.senderId &&
+      last.text === otherLast.text && last.attachmentKind === otherLast.attachmentKind &&
+      last.attachmentName === otherLast.attachmentName && last.createdAt === otherLast.createdAt);
+  return left.id === right.id && left.type === right.type && left.name === right.name &&
+    left.description === right.description && left.avatarColor === right.avatarColor &&
+    left.unreadCount === right.unreadCount && left.createdBy === right.createdBy &&
+    left.createdAt === right.createdAt && left.updatedAt === right.updatedAt &&
     left.blockedByMe === right.blockedByMe && left.blockedByPeer === right.blockedByPeer &&
-    left.members.length === right.members.length && left.members.every((member, index) =>
-      member.id === right.members[index].id && member.online === right.members[index].online &&
-      member.lastSeen === right.members[index].lastSeen && member.displayName === right.members[index].displayName &&
-      member.username === right.members[index].username && member.avatarUrl === right.members[index].avatarUrl);
+    left.memberIds.length === right.memberIds.length &&
+    left.memberIds.every((id, index) => id === right.memberIds[index]) &&
+    left.adminIds.length === right.adminIds.length &&
+    left.adminIds.every((id, index) => id === right.adminIds[index]) &&
+    samePeer &&
+    left.members.length === right.members.length &&
+    left.members.every((member, index) => samePublicUser(member, right.members[index])) &&
+    sameLastMessage;
 }
 
 function sameConversationList(left: Conversation[], right: Conversation[]): boolean {
@@ -117,11 +149,17 @@ function preserveProfileAvatar(
 function sameStories(left: Story[], right: Story[]): boolean {
   return left.length === right.length && left.every((story, index) => {
     const other = right[index];
-    return story.id === other.id && story.viewerCount === other.viewerCount &&
-      story.viewedByMe === other.viewedByMe && story.expiresAt === other.expiresAt &&
-      story.user.displayName === other.user.displayName && story.user.username === other.user.username &&
-      story.user.avatarUrl === other.user.avatarUrl && story.user.online === other.user.online &&
-      story.user.lastSeen === other.user.lastSeen;
+    return story.id === other.id && story.userId === other.userId && samePublicUser(story.user, other.user) &&
+      story.text === other.text && sameAttachment(story.attachment, other.attachment) &&
+      sameAttachment(story.audioAttachment, other.audioAttachment) && story.createdAt === other.createdAt &&
+      story.expiresAt === other.expiresAt && story.viewerCount === other.viewerCount &&
+      story.viewedByMe === other.viewedByMe && story.background === other.background &&
+      story.fontStyle === other.fontStyle && story.viewers?.length === other.viewers?.length &&
+      (story.viewers || []).every((viewer, viewerIndex) => {
+        const otherViewer = other.viewers?.[viewerIndex];
+        return Boolean(otherViewer && viewer.userId === otherViewer.userId && viewer.viewedAt === otherViewer.viewedAt &&
+          samePublicUser(viewer.user, otherViewer.user));
+      });
   });
 }
 
@@ -151,7 +189,7 @@ const ConversationListItem = React.memo(({
     <button
       type="button"
       onClick={() => onSelect(conversation)}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 active:scale-[.97] ${
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
         selected
           ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
           : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
@@ -234,6 +272,8 @@ export default function App() {
       return [];
     }
   });
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
@@ -762,20 +802,26 @@ export default function App() {
   }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
-    const loadConversations = useCallback(async () => {
+  const applyPolledConversations = useCallback((list: Conversation[]) => {
+    if (sameConversationList(conversationsRef.current, list)) return;
+    conversationsRef.current = list;
+    setConversations(list);
+    try {
+      localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const loadConversations = useCallback(async () => {
     try {
       const {conversations: serverList} = await api.getConversations();
       const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
-      setConversations((prev) => sameConversationList(prev, list) ? prev : list);
-      try {
-        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
-      } catch {
-        // ignore storage quota errors
-      }
+      applyPolledConversations(list);
     } catch {
       // ignore transient network errors
     }
-  }, []);
+  }, [applyPolledConversations]);
 
   const loadStories = useCallback(async () => {
     try {
@@ -896,12 +942,7 @@ export default function App() {
       try {
         const {conversations: serverList} = await api.getConversations();
         const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
-        setConversations((prev) => sameConversationList(prev, list) ? prev : list);
-        try {
-          localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
-        } catch {
-          // ignore
-        }
+        applyPolledConversations(list);
         await loadStories();
 
         const currentConvId = activeConvIdRef.current;
@@ -925,7 +966,7 @@ export default function App() {
     void syncNow();
     const interval = setInterval(syncNow, 2000);
     return () => clearInterval(interval);
-}, [currentUser, loadStories]);
+}, [applyPolledConversations, currentUser, loadStories]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -1014,6 +1055,7 @@ export default function App() {
       return sameConversationList(previous, updated) ? previous : updated;
     });
   }, []);
+  const handleOpenProfile = useCallback((user: PublicUser) => setProfileViewer(user), []);
 
   const handleBlockChanged = useCallback((userId: string, blocked: boolean) => {
     setConversations((prev) => prev.map((conversation) =>
@@ -1270,11 +1312,18 @@ export default function App() {
   const handleConversationCall = useCallback((callType: CallType) => {
     if (activeConv?.peer) void startCall(activeConv.id, activeConv.peer, callType);
   }, [activeConv, startCall]);
+  const handleUnblock = useCallback(async () => {
+    const peer = activeConv?.peer;
+    if (!peer) return;
+    await api.unblockUser(peer.id);
+    handleBlockChanged(peer.id, false);
+  }, [activeConv?.peer, handleBlockChanged]);
   const handleOpenGroupInfo = useCallback(() => setShowGroupInfo(true), []);
+  const typingConversationId = activeConv?.id;
   const handleTyping = useCallback((active: boolean) => {
-    if (!activeConv) return;
-    sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: activeConv.id});
-  }, [activeConv, sendWs]);
+    if (!typingConversationId) return;
+    sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: typingConversationId});
+  }, [sendWs, typingConversationId]);
 
   // Render Onboarding
   if (view === 'onboarding') {
@@ -1441,7 +1490,7 @@ export default function App() {
         </div>
 
         {/* Chats List or Exact Screenshot Empty State */}
-        <div className="flex-1 overflow-y-auto corben-scroll px-3 py-3">
+        <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 py-3">
           <StoriesBar
             stories={stories}
             currentUser={currentUser}
@@ -1482,7 +1531,7 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="space-y-1.5 pb-32">
+            <div className="corben-list-content space-y-1.5 pb-32">
               {filteredConversations.map((conv) => {
                 return (
                   <ConversationListItem
@@ -1539,7 +1588,7 @@ export default function App() {
 
         <nav
           aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[26px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
+          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[26px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-md dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
         >
           {([
             {id: 'contacts', icon: ContactRound, label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
@@ -1555,7 +1604,7 @@ export default function App() {
                 type="button"
                 onClick={action}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] duration-200 transform-gpu ${
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] duration-200 [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
                   active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
                 } active:scale-[.97]`}
               >
@@ -1571,7 +1620,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main className={`flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+      <main key={activeConv?.id || 'empty'} className={`corben-screen-pane flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
@@ -1583,13 +1632,8 @@ export default function App() {
             onBack={handleBackConversation}
             onCall={handleConversationCall}
             onOpenGroupInfo={handleOpenGroupInfo}
-            onOpenProfile={(user) => setProfileViewer(user)}
-            onUnblock={async () => {
-              const peer = activeConv.peer;
-              if (!peer) return;
-              await api.unblockUser(peer.id);
-              handleBlockChanged(peer.id, false);
-            }}
+            onOpenProfile={handleOpenProfile}
+            onUnblock={handleUnblock}
             onShare={handleShare}
             onTyping={handleTyping}
             onMessageSent={handleMessageSent}

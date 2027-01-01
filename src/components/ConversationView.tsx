@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -29,6 +29,143 @@ import {safeUrl} from '../utils/share';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const QUICK_EMOJIS = ['😊', '👍', '❤️', '🔥', '🎉', '🙏', '😂', '👏', '✅', '💬'];
+
+interface MessageComposerHandle {
+  getDraft: () => string;
+  setDraft: (value: string) => void;
+}
+
+interface MessageComposerProps {
+  isBlocked: boolean;
+  isEditing: boolean;
+  isRtl: boolean;
+  sending: boolean;
+  uploading: boolean;
+  t: TranslationKeys;
+  onTyping: (active: boolean) => void;
+  onSend: (text: string) => Promise<boolean>;
+  onFilePick: (file: File, draft: string) => Promise<boolean>;
+}
+
+const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, MessageComposerProps>(
+  function MessageComposer({isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick}, ref) {
+    const [draft, setDraft] = useState('');
+    const [showEmoji, setShowEmoji] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    React.useImperativeHandle(ref, () => ({
+      getDraft: () => draft,
+      setDraft,
+    }), [draft]);
+
+    useEffect(() => () => {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    }, []);
+
+    const handleDraftChange = (value: string) => {
+      setDraft(value);
+      onTyping(value.trim().length > 0);
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = setTimeout(() => onTyping(false), 1800);
+    };
+
+    const submit = async (event?: React.FormEvent) => {
+      event?.preventDefault();
+      const sent = await onSend(draft);
+      if (sent) {
+        if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+        setDraft('');
+      }
+    };
+
+    const pickFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (file && !isEditing && await onFilePick(file, draft)) {
+        if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+        onTyping(false);
+        setDraft('');
+      }
+    };
+
+    return (
+      <form
+        onSubmit={(event) => void submit(event)}
+        className="shrink-0 relative px-3 sm:px-5 py-2.5 pb-safe bg-white/90 dark:bg-[#1b2342]/95 border-t border-black/8 dark:border-white/10 flex items-end gap-2"
+      >
+        {showEmoji && (
+          <div className="absolute bottom-full mb-2 start-3 flex items-center gap-1 p-2 rounded-2xl bg-white dark:bg-[#232d52] shadow-xl border border-black/8 dark:border-white/10">
+            {QUICK_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => {
+                  handleDraftChange(draft + emoji);
+                  setShowEmoji(false);
+                }}
+                className="w-9 h-9 text-lg rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          onChange={(event) => void pickFile(event)}
+          accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,.doc,.docx,.xls,.xlsx,.zip,audio/*,video/*"
+        />
+
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading || isEditing || isBlocked}
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          aria-label="Attach file"
+        >
+          <Paperclip className={`w-5 h-5 ${uploading ? 'animate-pulse text-[#eb8a34]' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowEmoji((value) => !value)}
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          aria-label="Emoji"
+        >
+          <Smile className="w-5 h-5" />
+        </button>
+
+        <textarea
+          value={draft}
+          onChange={(event) => handleDraftChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+          rows={1}
+          placeholder={t.messagePlaceholder}
+          disabled={isBlocked}
+          className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
+        />
+
+        <button
+          type="submit"
+          disabled={!draft.trim() || sending || isBlocked}
+          className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
+          aria-label="Send"
+        >
+          {isEditing ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
+        </button>
+      </form>
+    );
+  },
+));
 
 interface ConversationViewProps {
   conversation: Conversation;
@@ -82,9 +219,7 @@ export const ConversationView = React.memo(({
   onMessageUpdated,
   onDeleteMessage,
 }: ConversationViewProps) => {
-  const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
-  const [showEmoji, setShowEmoji] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,9 +228,8 @@ export const ConversationView = React.memo(({
   const [editTarget, setEditTarget] = useState<Message | null>(null);
   const [toast, setToast] = useState('');
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<MessageComposerHandle>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -106,7 +240,7 @@ export const ConversationView = React.memo(({
 
   useEffect(() => {
     setReplyTo(null);
-    setDraft('');
+    composerRef.current?.setDraft('');
     setEditTarget(null);
     setContextMenu(null);
     setError(null);
@@ -120,18 +254,11 @@ export const ConversationView = React.memo(({
     },
     [],
   );
+  useEffect(() => () => onTyping(false), [conversation.id, onTyping]);
 
-  const handleDraftChange = (val: string) => {
-    setDraft(val);
-    onTyping(val.trim().length > 0);
-    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-    typingTimerRef.current = setTimeout(() => onTyping(false), 1800);
-  };
-
-  const handleSend = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleSend = useCallback(async (draft: string) => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if (!text || sending) return false;
     setSending(true);
     setError(null);
     onTyping(false);
@@ -147,21 +274,21 @@ export const ConversationView = React.memo(({
         });
         onMessageSent(message);
       }
-      setDraft('');
       setReplyTo(null);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send');
+      return false;
     } finally {
       setSending(false);
     }
-  };
-  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || editTarget) return;
+  }, [conversation.id, editTarget, onMessageSent, onMessageUpdated, onTyping, replyTo?.id, sending]);
+
+  const handleFilePick = useCallback(async (file: File, draft: string) => {
+    if (editTarget) return false;
     if (file.size > MAX_FILE_BYTES) {
       setError(t.fileTooLarge);
-      return;
+      return false;
     }
     setUploading(true);
     setError(null);
@@ -182,15 +309,16 @@ export const ConversationView = React.memo(({
         attachmentId: uploaded.id,
         replyToId: replyTo?.id,
       });
-      setDraft('');
       setReplyTo(null);
       onMessageSent(message);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
+      return false;
     } finally {
       setUploading(false);
     }
-  };
+  }, [conversation.id, editTarget, onMessageSent, replyTo?.id, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
@@ -231,7 +359,8 @@ export const ConversationView = React.memo(({
       if (!navigator.clipboard?.readText) throw new Error(isRtl ? 'تعذر الوصول إلى الحافظة' : 'Clipboard access is unavailable');
       const content = await navigator.clipboard.readText();
       if (!content) throw new Error(isRtl ? 'الحافظة فارغة' : 'Clipboard is empty');
-      handleDraftChange(`${draft}${draft ? ' ' : ''}${content}`);
+      const draft = composerRef.current?.getDraft() || '';
+      composerRef.current?.setDraft(`${draft}${draft ? ' ' : ''}${content}`);
       setContextMenu(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : (isRtl ? 'تعذر اللصق' : 'Could not paste'));
@@ -290,7 +419,7 @@ export const ConversationView = React.memo(({
                 }`}
               >
                 {statusLine}
-              </div>
+            </div>
             </div>
           </button>
         </div>
@@ -354,7 +483,8 @@ export const ConversationView = React.memo(({
       )}
 
       {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4 space-y-2.5">
+      <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4">
+        <div className="corben-list-content min-h-full space-y-2.5">
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center opacity-60 px-6">
             <Avatar
@@ -510,7 +640,7 @@ export const ConversationView = React.memo(({
                   <button
                     onClick={() => {
                       setEditTarget(null);
-                      setDraft('');
+                      composerRef.current?.setDraft('');
                       setReplyTo(msg);
                     }}
                     className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
@@ -524,7 +654,7 @@ export const ConversationView = React.memo(({
                       onClick={() => {
                         setReplyTo(null);
                         setEditTarget(msg);
-                        setDraft(msg.text);
+                        composerRef.current?.setDraft(msg.text);
                       }}
                       className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
                       title={isRtl ? 'تعديل' : 'Edit'}
@@ -569,7 +699,8 @@ export const ConversationView = React.memo(({
             );
           })
         )}
-        <div ref={bottomRef} />
+          <div ref={bottomRef} />
+        </div>
       </div>
 
       {contextMenu && (
@@ -577,11 +708,11 @@ export const ConversationView = React.memo(({
         <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default bg-black/20 backdrop-blur-[2px]" onClick={() => setContextMenu(null)} />
         <div
           role="menu"
-          className="corben-menu-panel fixed z-40 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] rounded-2xl border border-[#9aa5b8]/45 bg-white/90 p-1.5 text-[#141d3c] shadow-2xl backdrop-blur-2xl dark:border-[#9aa5b8]/30 dark:bg-[#1b2342]/88 dark:text-white"
+          className="corben-menu-panel fixed z-40 min-w-56 max-w-[min(20rem,calc(100vw-1rem))] rounded-2xl border border-[#9aa5b8]/45 bg-white/90 p-1.5 text-[#141d3c] shadow-2xl backdrop-blur-sm dark:border-[#9aa5b8]/30 dark:bg-[#1b2342]/88 dark:text-white"
           style={{left: contextMenu.x, top: contextMenu.y}}
           onClick={(event) => event.stopPropagation()}
         >
-          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); composerRef.current?.setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
             <Reply className="w-4 h-4" /> {t.reply}
           </button>
           {contextMenu.message.text && <button
@@ -618,7 +749,7 @@ export const ConversationView = React.memo(({
             <ClipboardPaste className="w-4 h-4" /> {isRtl ? 'لصق' : 'Paste'}
           </button>
           {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
-            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); composerRef.current?.setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
               <Pencil className="w-4 h-4" /> {isRtl ? 'تعديل' : 'Edit'}
             </button>
           )}
@@ -669,80 +800,18 @@ export const ConversationView = React.memo(({
         </div>
       )}
 
-      {/* Composer */}
-      <form
-        onSubmit={handleSend}
-        className="shrink-0 relative px-3 sm:px-5 py-2.5 pb-safe bg-white/90 dark:bg-[#1b2342]/95 border-t border-black/8 dark:border-white/10 flex items-end gap-2"
-      >
-        {showEmoji && (
-          <div className="absolute bottom-full mb-2 start-3 flex items-center gap-1 p-2 rounded-2xl bg-white dark:bg-[#232d52] shadow-xl border border-black/8 dark:border-white/10">
-            {QUICK_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  handleDraftChange(draft + emoji);
-                  setShowEmoji(false);
-                }}
-                className="w-9 h-9 text-lg rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          className="hidden"
-          onChange={handleFilePick}
-          accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,.doc,.docx,.xls,.xlsx,.zip,audio/*,video/*"
-        />
-
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploading || Boolean(editTarget) || isBlocked}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
-          aria-label="Attach file"
-        >
-          <Paperclip className={`w-5 h-5 ${uploading ? 'animate-pulse text-[#eb8a34]' : ''}`} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowEmoji((v) => !v)}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
-          aria-label="Emoji"
-        >
-          <Smile className="w-5 h-5" />
-        </button>
-
-        <textarea
-          value={draft}
-          onChange={(e) => handleDraftChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void handleSend();
-            }
-          }}
-          rows={1}
-          placeholder={t.messagePlaceholder}
-          disabled={isBlocked}
-          className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
-        />
-
-        <button
-          type="submit"
-          disabled={!draft.trim() || sending || isBlocked}
-          className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
-          aria-label="Send"
-        >
-          {editTarget ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
-        </button>
-      </form>
+      <MessageComposer
+        ref={composerRef}
+        isBlocked={isBlocked}
+        isEditing={Boolean(editTarget)}
+        isRtl={isRtl}
+        sending={sending}
+        uploading={uploading}
+        t={t}
+        onTyping={onTyping}
+        onSend={handleSend}
+        onFilePick={handleFilePick}
+      />
       {/* Image Lightbox */}
       {lightboxUrl && (
         <div
