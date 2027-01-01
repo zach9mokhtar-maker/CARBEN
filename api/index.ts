@@ -105,6 +105,7 @@ interface StoredStory {
   id: string;
   clientId?: string;
   userId: string;
+  ownerId?: string;
   text: string;
   attachment?: StoredAttachment;
   audioAttachment?: StoredAttachment;
@@ -151,6 +152,7 @@ interface StoreData {
   messages: StoredMessage[];
   calls: StoredCall[];
   stories?: StoredStory[];
+  deletedStoryIds?: string[];
   uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string}>;
   callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
 }
@@ -167,6 +169,7 @@ const DEFAULT_STORE: StoreData = {
   messages: [],
   calls: [],
   stories: [],
+  deletedStoryIds: [],
   uploads: {},
 };
 
@@ -182,6 +185,15 @@ function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
   for (const item of base) map.set(item.id, item);
   for (const item of incoming) map.set(item.id, item);
   return Array.from(map.values());
+}
+
+function mergeDeletedStoryIds(...ids: Array<string[] | undefined>): string[] {
+  return [...new Set(ids.flatMap((list) => list || []))];
+}
+
+function withoutDeletedStories(stories: StoredStory[], deletedStoryIds: string[]): StoredStory[] {
+  const deleted = new Set(deletedStoryIds);
+  return stories.filter((story) => !deleted.has(String(story.id)));
 }
 
 async function fetchLatestCloudStore(): Promise<StoreData | null> {
@@ -206,6 +218,9 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         calls: Array.isArray(parsed.calls) ? parsed.calls : [],
         stories: Array.isArray(parsed.stories) ? parsed.stories : [],
+        deletedStoryIds: Array.isArray(parsed.deletedStoryIds)
+          ? parsed.deletedStoryIds.filter((id): id is string => typeof id === 'string')
+          : [],
         uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
         callSignals: Array.isArray(parsed.callSignals) ? parsed.callSignals : [],
       };
@@ -221,8 +236,26 @@ async function syncFromSupabase() {
   if (isDirty || saveInProgress) return;
   const cloud = await fetchLatestCloudStore();
   if (cloud && !isDirty && !saveInProgress) {
-    store = cloud;
+    const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+    store = {
+      ...cloud,
+      deletedStoryIds,
+      stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
+    };
   }
+}
+
+async function ensureLoaded(): Promise<void> {
+  await flushSaveToSupabase();
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  const cloud = await fetchLatestCloudStore();
+  if (!cloud) throw new Error('Could not load the latest story state');
+  const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+  store = {
+    ...cloud,
+    deletedStoryIds,
+    stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
+  };
 }
 
 function scheduleSave() {
@@ -241,12 +274,17 @@ async function flushSaveToSupabase(): Promise<void> {
   saveInProgress = (async () => {
     const latestCloud = await fetchLatestCloudStore();
     if (latestCloud) {
+      const deletedStoryIds = mergeDeletedStoryIds(latestCloud.deletedStoryIds, store.deletedStoryIds);
       store = {
         users: mergeById(latestCloud.users, store.users),
         conversations: mergeById(latestCloud.conversations, store.conversations),
         messages: mergeById(latestCloud.messages, store.messages),
         calls: mergeById(latestCloud.calls, store.calls),
-        stories: mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+        stories: withoutDeletedStories(
+          mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+          deletedStoryIds,
+        ),
+        deletedStoryIds,
         uploads: {...latestCloud.uploads, ...store.uploads},
         callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
           (signal) => signal.createdAt > Date.now() - 60_000,
@@ -1570,34 +1608,50 @@ app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   res.status(201).json({story: dto});
 });
 
-app.delete('/api/stories/:id', authMiddleware, async (req: AuthedRequest, res) => {
+const deleteStoryHandler = async (req: AuthedRequest, res: Response) => {
+  try {
+    await ensureLoaded();
+  } catch (error) {
+    console.error('Could not load current stories before deletion:', error);
+    res.status(503).json({error: 'Could not load current stories. Please retry.'});
+    return;
+  }
+
   const uid = req.userId!;
   const storyId = String(req.params.id);
   const existingStories = store.stories || [];
   const story = existingStories.find(
-    (item) => item.id === storyId && item.expiresAt > Date.now(),
+    (item) => String(item.id) === String(storyId),
   );
   if (!story) {
     res.status(404).json({error: 'Story not found'});
     return;
   }
-  if (story.userId !== uid) {
+  if (String(story.userId || story.ownerId) !== String(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
-  store.stories = existingStories.filter((item) => item.id !== storyId || item.userId !== uid);
+  const previousDeletedStoryIds = store.deletedStoryIds || [];
+  store.deletedStoryIds = mergeDeletedStoryIds(previousDeletedStoryIds, [storyId]);
+  store.stories = existingStories.filter(
+    (item) => String(item.id) !== String(storyId) || String(item.userId || item.ownerId) !== String(uid),
+  );
   scheduleSave();
   try {
     await flushSaveToSupabase();
   } catch (error) {
     console.error('Could not persist story deletion:', error);
     store.stories = existingStories;
+    store.deletedStoryIds = previousDeletedStoryIds;
     scheduleSave();
     res.status(503).json({error: 'Could not persist story deletion. Please retry.'});
     return;
   }
   res.json({ok: true});
-});
+};
+
+app.delete('/api/stories/:id', authMiddleware, deleteStoryHandler);
+app.post('/api/stories/:id/delete', authMiddleware, deleteStoryHandler);
 
 app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
