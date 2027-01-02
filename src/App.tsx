@@ -1652,14 +1652,18 @@ export default function App() {
                 type="button"
                 onClick={() => setShowPeople(true)}
                 className="corben-metal-icon corben-action-tap relative h-10 sm:h-11 px-2.5 sm:px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
-                aria-label={t.additions}
+                aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
                 title={t.additions}
               >
                 <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
                 <span className="text-[11px] sm:text-xs font-bold leading-none">{t.additions}</span>
                 {incomingRequests.length > 0 && (
-                  <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 border-2 border-white dark:border-[#141d3c] text-[10px] font-bold leading-none text-white flex items-center justify-center shadow-sm tabular-nums">
-                    {incomingRequests.length > 99 ? '99+' : incomingRequests.length}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 right-0 flex h-2.5 w-2.5"
+                  >
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
                   </span>
                 )}
               </button>
