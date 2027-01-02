@@ -98,6 +98,7 @@ const RTC_CONFIG: RTCConfiguration = {
 const DELETED_CHATS_STORAGE_KEY = 'corben_hidden_chats';
 const POLL_ACTION_COOLDOWN_MS = 2500;
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
+const DELETED_STORIES_STORAGE_KEY = 'corben_deleted_stories';
 const CANCELED_REQUESTS_STORAGE_KEY = 'corben_canceled_requests';
 const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
 
@@ -613,7 +614,8 @@ export default function App() {
   });
   const [loadedConvIds, setLoadedConvIds] = useState<Set<string>>(() => new Set());
   const [stories, setStories] = useState<Story[]>([]);
-  const deletedStoryIdsRef = useRef(new Set<string>());
+  const [storyOverlayOpen, setStoryOverlayOpen] = useState(false);
+  const deletedStoryIdsRef = useRef<Set<string>>(loadTombstoneSet(DELETED_STORIES_STORAGE_KEY));
   const pendingStoriesRef = useRef(new Map<string, Story>());
   const pendingSentMessageIdsRef = useRef(new Map<string, number>());
   const lockedActiveConvRef = useRef<Conversation | null>(null);
@@ -1850,6 +1852,7 @@ export default function App() {
     setLoadedConvIds(new Set());
     deletedChatIdsRef.current.clear();
     deletedMessageIdsRef.current.clear();
+    deletedStoryIdsRef.current.clear();
     canceledRequestIdsRef.current.clear();
     resetLastKnownServerVersion();
     pinnedLocalConversationsRef.current.clear();
@@ -1868,6 +1871,7 @@ export default function App() {
     localStorage.removeItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
     localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
     localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
+    localStorage.removeItem(DELETED_STORIES_STORAGE_KEY);
     localStorage.removeItem(CANCELED_REQUESTS_STORAGE_KEY);
     setView('auth');
   }, [cleanupCallMedia]);
@@ -3024,17 +3028,33 @@ export default function App() {
     handleMessagesDeleted([messageId], scope);
   }, [handleMessagesDeleted]);
   const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
+  const handleStoryOverlayChange = useCallback((open: boolean) => {
+    setStoryOverlayOpen(open);
+    if (open) setFabOpen(false);
+  }, []);
   const handleStoryPublishing = useCallback((story: Story) => {
     if (story.clientId) pendingStoriesRef.current.set(story.clientId, story);
-    setStories((previous) => previous.some((item) => item.id === story.id || item.clientId === story.clientId)
-      ? previous
-      : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
+    setStories((previous) => {
+      const filtered = previous.filter((item) => !deletedStoryIdsRef.current.has(String(item.id)));
+      if (filtered.some((item) => item.id === story.id || (story.clientId && item.clientId === story.clientId))) {
+        return filtered;
+      }
+      return [story, ...filtered];
+    });
   }, []);
   const handleStoryPublished = useCallback((optimisticId: string, story: Story) => {
+    if (deletedStoryIdsRef.current.has(String(optimisticId)) || deletedStoryIdsRef.current.has(String(story.id))) {
+      if (story.clientId) pendingStoriesRef.current.delete(story.clientId);
+      return;
+    }
     if (story.clientId) pendingStoriesRef.current.set(story.clientId, story);
     setStories((previous) => {
-      if (deletedStoryIdsRef.current.has(String(optimisticId)) || deletedStoryIdsRef.current.has(String(story.id))) return previous;
-      const next = previous.filter((item) => item.id !== optimisticId && item.clientId !== story.clientId);
+      const next = previous.filter(
+        (item) =>
+          !deletedStoryIdsRef.current.has(String(item.id)) &&
+          item.id !== optimisticId &&
+          (!story.clientId || item.clientId !== story.clientId),
+      );
       return [...next, story].sort((left, right) => left.createdAt - right.createdAt);
     });
   }, []);
@@ -3047,18 +3067,24 @@ export default function App() {
   const handleStoryDeleted = useCallback((storyId: string) => {
     const deletedId = String(storyId);
     deletedStoryIdsRef.current.add(deletedId);
+    saveTombstoneSet(DELETED_STORIES_STORAGE_KEY, deletedStoryIdsRef.current);
     for (const [clientId, story] of pendingStoriesRef.current) {
       if (String(story.id) === deletedId) pendingStoriesRef.current.delete(clientId);
     }
-    setStories((previous) => previous.filter((story) => String(story.id) !== deletedId || story.userId !== currentUser?.id));
-  }, [currentUser?.id]);
+    setStories((previous) => previous.filter((story) => String(story.id) !== deletedId));
+  }, []);
   const handleStoryDeleteFailed = useCallback((story: Story) => {
     deletedStoryIdsRef.current.delete(String(story.id));
+    saveTombstoneSet(DELETED_STORIES_STORAGE_KEY, deletedStoryIdsRef.current);
     setStories((previous) => previous.some((item) => item.id === story.id)
       ? previous
       : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
     void loadStories();
   }, [loadStories]);
+  const visibleStories = useMemo(
+    () => stories.filter((story) => !deletedStoryIdsRef.current.has(String(story.id))),
+    [stories],
+  );
   const applyLanguage = useCallback((nextLang: string) => {
     const nextOption = getLanguageOption(nextLang);
     document.documentElement.lang = nextOption.code;
@@ -3395,7 +3421,7 @@ export default function App() {
             </div>
           )}
           <StoriesBar
-            stories={stories}
+            stories={visibleStories}
             currentUser={currentUser}
             lang={lang}
             isRtl={isRtl}
@@ -3408,16 +3434,17 @@ export default function App() {
             onStoryPublishFailed={handleStoryPublishFailed}
             onReplySent={handleStoryReply}
             onOpenProfile={setProfileViewer}
+            onOverlayChange={handleStoryOverlayChange}
           />
           {mainSwipeTab === 'moments' && !chatSelectionMode ? (
             <div className="space-y-2 px-1 pb-32 pt-3">
-              {stories.length === 0 ? (
+              {visibleStories.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center opacity-65">
                   <p className="text-sm font-bold">{isRtl ? 'لا توجد لحظات بعد' : 'No moments yet'}</p>
                   <p className="mt-1 text-xs">{isRtl ? 'اضغط + لإضافة لحظتك الأولى أو اسحب للعودة' : 'Tap + to post a moment or swipe back'}</p>
                 </div>
               ) : (
-                stories.map((story) => (
+                visibleStories.map((story) => (
                   <div
                     key={story.id}
                     className="flex items-center gap-3 rounded-2xl bg-white/75 p-3 shadow-xs transition hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
@@ -3517,7 +3544,7 @@ export default function App() {
         </div>
 
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
-        {!chatSelectionMode && (
+        {!chatSelectionMode && !storyOverlayOpen && (
           <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
             {fabOpen && (
               <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">

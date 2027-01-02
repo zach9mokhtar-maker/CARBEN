@@ -3502,7 +3502,10 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const user = store.users.find((item) => item.id === uid)!;
   const cutoff = Date.now();
-  const active = (store.stories || []).filter((story) => story.expiresAt > cutoff);
+  const deletedIds = new Set((store.deletedStoryIds || []).map((id) => String(id)));
+  const active = (store.stories || []).filter(
+    (story) => story.expiresAt > cutoff && !deletedIds.has(String(story.id)),
+  );
   if (active.length !== (store.stories || []).length) {
     store.stories = active;
     scheduleSaveToSupabase();
