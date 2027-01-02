@@ -1575,6 +1575,7 @@ interface ConversationViewProps {
   onDeleteMessages: (msgIds: string[], scope: 'me' | 'other' | 'everyone') => void;
   onMutationStart?: () => void;
   onMutationEnd?: () => void;
+  onConversationResolved?: (conv: Conversation) => void;
 }
 
 function formatCallDuration(seconds: number) {
@@ -1611,6 +1612,7 @@ export const ConversationView = React.memo(({
   onDeleteMessages,
   onMutationStart,
   onMutationEnd,
+  onConversationResolved,
 }: ConversationViewProps) => {
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -2071,7 +2073,10 @@ export const ConversationView = React.memo(({
       recipientId: directRecipientId,
       participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
     }).then(
-      ({message}) => {
+      ({message, conversation: resolvedConv}) => {
+        if (resolvedConv && resolvedConv.id !== conversation.id) {
+          onConversationResolved?.(resolvedConv);
+        }
         onMessageSent(message, tempId);
       },
       (err: unknown) => {
@@ -2082,7 +2087,7 @@ export const ConversationView = React.memo(({
       onMutationEnd?.();
     });
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onMessageSent, onMessageUpdated, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMessageUpdated, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
 
   const handleFilePick = useCallback(async (file: File, draft: string) => {
     if (editTarget) return false;
@@ -2151,7 +2156,7 @@ export const ConversationView = React.memo(({
         const directRecipientId = conversation.type === 'direct'
           ? (conversation.peer?.id || conversation.memberIds.find((id) => id !== currentUser.id))
           : undefined;
-        const {message} = await api.sendMessage(conversation.id, {
+        const {message, conversation: resolvedConv} = await api.sendMessage(conversation.id, {
           text: caption || undefined,
           attachmentId: uploaded.id,
           replyToId: replyId,
@@ -2159,6 +2164,9 @@ export const ConversationView = React.memo(({
           recipientId: directRecipientId,
           participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
         });
+        if (resolvedConv && resolvedConv.id !== conversation.id) {
+          onConversationResolved?.(resolvedConv);
+        }
         if (message.attachment) {
           cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], previewUrl);
         }
@@ -2172,7 +2180,7 @@ export const ConversationView = React.memo(({
     })();
 
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
 
   const handleAudioSend = useCallback(async (blob: Blob, mimeType: string, durationSeconds: number) => {
     if (editTarget) return false;
@@ -2244,7 +2252,7 @@ export const ConversationView = React.memo(({
         const directRecipientId = conversation.type === 'direct'
           ? (conversation.peer?.id || conversation.memberIds.find((id) => id !== currentUser.id))
           : undefined;
-        const {message} = await api.sendMessage(conversation.id, {
+        const {message, conversation: resolvedConv} = await api.sendMessage(conversation.id, {
           audioDataUrl,
           replyToId: replyId,
           clientId: optimisticId,
@@ -2253,6 +2261,9 @@ export const ConversationView = React.memo(({
           recipientId: directRecipientId,
           participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
         });
+        if (resolvedConv && resolvedConv.id !== conversation.id) {
+          onConversationResolved?.(resolvedConv);
+        }
         if (message.attachment) {
           cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], optimisticObjectUrl);
           if (rawArrayBuffer) {
@@ -2269,7 +2280,7 @@ export const ConversationView = React.memo(({
     })();
 
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;

@@ -2552,14 +2552,20 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
     return;
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
+  let mutated = created;
   if (conversation.hiddenForUsers?.[uid]) {
     delete conversation.hiddenForUsers[uid];
+    mutated = true;
   }
   if (conversation.userPrefs?.[uid]?.hiddenAt) {
     conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: Date.now()};
+    mutated = true;
   }
-  removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
-  if (created || isDirty) {
+  if (store.deletedConversationsByUser?.[uid]?.includes(conversation.id)) {
+    removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
+    mutated = true;
+  }
+  if (mutated || isDirty) {
     scheduleSave(true);
     try {
       await flushSaveToSupabase();
@@ -2749,10 +2755,35 @@ async function resolveConversationForMember(
 // Messages
 app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  const requestedId = String(req.params.id || '').trim();
+  const recipientIdQuery = typeof req.query.recipientId === 'string' ? req.query.recipientId.trim() : '';
+  let conv = await resolveConversationForMember(requestedId, uid);
   if (!conv) {
-    res.status(403).json({error: 'Access denied'});
-    return;
+    const isDeletedGlobally = Boolean(requestedId && store.deletedConversationIds?.includes(requestedId));
+    const collision = requestedId ? store.conversations.find((c) => c.id === requestedId) : undefined;
+    if (collision && !collision.deleted && !collision.memberIds.includes(uid)) {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
+    if (isDeletedGlobally) {
+      res.json({messages: [], conversationDeleted: true});
+      return;
+    }
+    if (recipientIdQuery && recipientIdQuery !== uid) {
+      const targetUser = store.users.find((u) => u.id === recipientIdQuery);
+      if (targetUser && !usersBlockEachOther(uid, targetUser.id)) {
+        conv = store.conversations.find(
+          (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(recipientIdQuery),
+        ) || null;
+      }
+      if (!conv) {
+        res.json({messages: []});
+        return;
+      }
+    } else {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
   }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
   const globalDeletedMsgs = new Set(store.deletedMessageIds || []);
@@ -2760,7 +2791,7 @@ app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthedReq
   const items = store.messages
     .filter(
       (m) =>
-        m.conversationId === conv.id &&
+        m.conversationId === conv!.id &&
         !m.deleted &&
         !globalDeletedMsgs.has(m.id) &&
         !userDeletedMsgs.has(m.id) &&
@@ -3043,9 +3074,15 @@ app.post('/api/messages', authMiddleware, async (req: AuthedRequest, res) => {
 
 app.post('/api/conversations/:id/read', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  const requestedId = String(req.params.id || '').trim();
+  const conv = await resolveConversationForMember(requestedId, uid);
   if (!conv) {
-    res.status(403).json({error: 'Access denied'});
+    const collision = requestedId ? store.conversations.find((c) => c.id === requestedId) : undefined;
+    if (collision && !collision.deleted && !collision.memberIds.includes(uid)) {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
+    res.json({ok: true});
     return;
   }
   let changed = false;

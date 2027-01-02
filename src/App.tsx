@@ -28,7 +28,7 @@ import {
   FluidContactsIcon,
   FluidSettingsIcon,
 } from './components/FluidIcons';
-import {api, getAuthToken, isStaleServerVersion, resetLastKnownServerVersion, setAuthToken} from './api';
+import {api, getAuthToken, isStaleServerVersion, resetLastKnownServerVersion, setAuthToken, shouldPauseBackgroundPolling} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
   ActiveCallState,
@@ -671,6 +671,17 @@ export default function App() {
   const lastFriendMutationAtRef = useRef(0);
   const mutationGenerationRef = useRef(0);
   const inFlightMutationsCountRef = useRef(0);
+  const lastLocalMutationFinishedAtRef = useRef(0);
+  const friendsPollInFlightRef = useRef(false);
+  const conversationsPollInFlightRef = useRef(false);
+  const storiesPollInFlightRef = useRef(false);
+  const loadConversationsRef = useRef<(() => Promise<void>) | null>(null);
+
+  const isPollingPaused = useCallback(() => {
+    if (inFlightMutationsCountRef.current > 0) return true;
+    if (lastLocalMutationFinishedAtRef.current > 0 && Date.now() - lastLocalMutationFinishedAtRef.current < 2000) return true;
+    return shouldPauseBackgroundPolling(2000);
+  }, []);
 
   const beginMutation = useCallback(() => {
     mutationGenerationRef.current += 1;
@@ -680,10 +691,12 @@ export default function App() {
 
   const endMutation = useCallback(() => {
     inFlightMutationsCountRef.current = Math.max(0, inFlightMutationsCountRef.current - 1);
+    lastLocalMutationFinishedAtRef.current = Date.now();
     mutationGenerationRef.current += 1;
   }, []);
 
   const bumpMutationGeneration = useCallback(() => {
+    lastLocalMutationFinishedAtRef.current = Date.now();
     mutationGenerationRef.current += 1;
   }, []);
 
@@ -714,15 +727,17 @@ export default function App() {
 
   const loadFriendRequests = useCallback(async () => {
     if (!getAuthToken()) return;
-    if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
+    if (friendsPollInFlightRef.current) return;
+    if (friendMutationsInFlightRef.current > 0 || isPollingPaused()) return;
     if (Date.now() - lastFriendMutationAtRef.current < 5000) return;
+    friendsPollInFlightRef.current = true;
     const requestedAt = Date.now();
     const pollGen = mutationGenerationRef.current;
     try {
       const {incoming, outgoing, stateVersion} = await api.getFriendRequests();
       // Ignore stale responses if a newer server version exists or a mutation started/finished while this GET was in flight.
       if (isStaleServerVersion(stateVersion)) return;
-      if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
+      if (friendMutationsInFlightRef.current > 0 || isPollingPaused()) return;
       if (mutationGenerationRef.current !== pollGen) return;
       if (lastFriendMutationAtRef.current >= requestedAt || Date.now() - lastFriendMutationAtRef.current < 5000) return;
       const filteredIncoming = incoming.filter((req) => !isRequestCanceled(req));
@@ -731,8 +746,10 @@ export default function App() {
       setOutgoingRequests((prev) => (sameFriendRequests(prev, filteredOutgoing) ? prev : filteredOutgoing));
     } catch {
       // ignore transient network errors
+    } finally {
+      friendsPollInFlightRef.current = false;
     }
-  }, [isRequestCanceled]);
+  }, [isPollingPaused, isRequestCanceled]);
 
   const nativeSyncedUserIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1361,11 +1378,7 @@ export default function App() {
         } else if (type === 'friend:request' || type === 'friends:updated') {
           void loadFriendRequests();
           if (type === 'friends:updated') {
-            void api.getConversations().then(({conversations: serverList, stateVersion}) => {
-              if (isStaleServerVersion(stateVersion)) return;
-              const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
-              applyPolledConversations(list);
-            }).catch(() => undefined);
+            void loadConversationsRef.current?.();
           }
         } else if (type.startsWith('call:')) {
           void handleCallSignalEvent(data).catch((err: unknown) => {
@@ -1462,9 +1475,9 @@ export default function App() {
         const batchGen = mutationGenerationRef.current;
         await Promise.all(
           batch.map((target) =>
-            api.getMessages(target.id).then(({messages, stateVersion}) => {
+            api.getMessages(target.id, target.type === 'direct' ? target.peer?.id : undefined).then(({messages, stateVersion}) => {
               if (isStaleServerVersion(stateVersion)) return;
-              if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== batchGen) return;
+              if (isPollingPaused() || mutationGenerationRef.current !== batchGen) return;
               if (deletedChatIdsRef.current.has(target.id)) return;
               const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
               setLoadedConvIds((prev) => (prev.has(target.id) ? prev : new Set(prev).add(target.id)));
@@ -1484,30 +1497,35 @@ export default function App() {
         );
       }
     })();
-  }, []);
+  }, [isPollingPaused]);
 
   const loadConversations = useCallback(async () => {
-    if (inFlightMutationsCountRef.current > 0) return;
+    if (conversationsPollInFlightRef.current || isPollingPaused()) return;
+    conversationsPollInFlightRef.current = true;
     const pollGen = mutationGenerationRef.current;
     try {
       const {conversations: serverList, stateVersion} = await api.getConversations();
       if (isStaleServerVersion(stateVersion)) return;
-      if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+      if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
       const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
       applyPolledConversations(list);
       prefetchTopConversations(list);
     } catch {
       // ignore transient network errors
+    } finally {
+      conversationsPollInFlightRef.current = false;
     }
-  }, [applyPolledConversations, prefetchTopConversations]);
+  }, [applyPolledConversations, isPollingPaused, prefetchTopConversations]);
+  loadConversationsRef.current = loadConversations;
 
   const loadStories = useCallback(async () => {
-    if (inFlightMutationsCountRef.current > 0) return;
+    if (storiesPollInFlightRef.current || isPollingPaused()) return;
+    storiesPollInFlightRef.current = true;
     const pollGen = mutationGenerationRef.current;
     try {
       const {stories: storyList, stateVersion} = await api.getStories();
       if (isStaleServerVersion(stateVersion)) return;
-      if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+      if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
       const visibleStories = currentUser
         ? storyList.map((story) => ({
             ...story,
@@ -1526,8 +1544,10 @@ export default function App() {
       setStories((prev) => sameStories(prev, mergedStories) ? prev : mergedStories);
     } catch {
       // Story polling should not block chat and call synchronization.
+    } finally {
+      storiesPollInFlightRef.current = false;
     }
-  }, [currentUser]);
+  }, [currentUser, isPollingPaused]);
 
   useEffect(() => {
     if (!currentUser || !searchOpen || !searchQuery.trim()) {
@@ -1574,7 +1594,6 @@ export default function App() {
           // ignore
         }
         setView('app');
-        await Promise.all([loadConversations(), loadFriendRequests()]);
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : '';
@@ -1591,7 +1610,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadConversations, loadFriendRequests]);
+  }, []);
 
   // Keep signaling on a short HTTP poll so it does not wait for chat synchronization.
   const hasActiveCall = Boolean(activeCall);
@@ -1680,29 +1699,31 @@ export default function App() {
     if (!currentUser) return;
     let inFlight = false;
     const syncNow = async () => {
-      if (inFlight || document.visibilityState === 'hidden' || inFlightMutationsCountRef.current > 0) return;
+      if (inFlight || document.visibilityState === 'hidden' || isPollingPaused()) return;
       inFlight = true;
+      conversationsPollInFlightRef.current = true;
       const pollGen = mutationGenerationRef.current;
       try {
         const {conversations: serverList, stateVersion: convsVersion} = await api.getConversations();
         if (isStaleServerVersion(convsVersion)) return;
-        if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+        if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
         const list = preserveProfileAvatar(serverList, profileAvatarRef.current).filter(
           (c) => !deletedChatIdsRef.current.has(c.id),
         );
         applyPolledConversations(list);
         await Promise.all([loadStories(), loadFriendRequests()]);
-        if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+        if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
 
         const currentConvId = activeConvIdRef.current;
         if (currentConvId && !deletedChatIdsRef.current.has(currentConvId)) {
-          const {messages, stateVersion: msgsVersion} = await api.getMessages(currentConvId);
+          const activeSummary = list.find((item) => item.id === currentConvId) || lockedActiveConvRef.current;
+          const activePeerId = activeSummary?.type === 'direct' ? activeSummary.peer?.id : undefined;
+          const {messages, stateVersion: msgsVersion} = await api.getMessages(currentConvId, activePeerId);
           if (isStaleServerVersion(msgsVersion)) return;
-          if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+          if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
           if (deletedChatIdsRef.current.has(currentConvId) || activeConvIdRef.current !== currentConvId) return;
           const now = Date.now();
           const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
-          const activeSummary = list.find((item) => item.id === currentConvId);
           setLoadedConvIds((prev) => (prev.has(currentConvId) ? prev : new Set(prev).add(currentConvId)));
           setMessagesByConv((prev) => {
             const merged = mergeMessages(filtered, prev[currentConvId] || [], now, Boolean(activeSummary?.lastMessage), pendingSentMessageIdsRef.current);
@@ -1712,17 +1733,18 @@ export default function App() {
             return {...prev, [currentConvId]: merged};
           });
           if (filtered.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
-            void api.markRead(currentConvId);
+            void api.markRead(currentConvId).catch(() => undefined);
           }
         }
 
         // Prefetch top visible conversations in the background right after list sync
-        if (inFlightMutationsCountRef.current === 0 && mutationGenerationRef.current === pollGen) {
+        if (!isPollingPaused() && mutationGenerationRef.current === pollGen) {
           prefetchTopConversations(list);
         }
       } catch {
         // ignore transient network errors
       } finally {
+        conversationsPollInFlightRef.current = false;
         inFlight = false;
       }
     };
@@ -1738,7 +1760,7 @@ export default function App() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [applyPolledConversations, currentUser, loadFriendRequests, loadStories, prefetchTopConversations]);
+  }, [applyPolledConversations, currentUser, isPollingPaused, loadFriendRequests, loadStories, prefetchTopConversations]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -1812,7 +1834,10 @@ export default function App() {
     }
     const fetchGen = mutationGenerationRef.current;
     try {
-      const {messages, stateVersion} = await api.getMessages(conv.id);
+      const {messages, stateVersion} = await api.getMessages(
+        conv.id,
+        conv.type === 'direct' ? conv.peer?.id : undefined,
+      );
       if (isStaleServerVersion(stateVersion)) return;
       if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== fetchGen) return;
       const now = Date.now();
@@ -1837,7 +1862,9 @@ export default function App() {
       if (startingDirectRef.current) return;
       setShowPeople(false);
       const existing =
-        conversationsRef.current.find((c) => c.type === 'direct' && c.memberIds.includes(user.id)) ||
+        conversationsRef.current.find(
+          (c) => !deletedChatIdsRef.current.has(c.id) && c.type === 'direct' && c.memberIds.includes(user.id),
+        ) ||
         Array.from(pinnedLocalConversationsRef.current.values()).find(
           (c) => !deletedChatIdsRef.current.has(c.id) && c.type === 'direct' && c.memberIds.includes(user.id),
         );
@@ -1963,13 +1990,19 @@ export default function App() {
 
   const startCallWithUser = useCallback(
     async (peer: PublicUser, callType: CallType) => {
-      const {conversation} = await api.openDirect(peer.id);
-      setConversations((prev) =>
-        prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
-      );
-      await startCall(conversation.id, peer, callType);
+      try {
+        const {conversation} = await api.openDirect(peer.id);
+        clearChatTombstone(conversation.id);
+        pinLocalConversation(conversation);
+        setConversations((prev) =>
+          prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
+        );
+        await startCall(conversation.id, peer, callType);
+      } catch {
+        // Gracefully ignore transient network errors instead of throwing unhandled rejections.
+      }
     },
-    [startCall],
+    [clearChatTombstone, pinLocalConversation, startCall],
   );
 
   const acceptCall = useCallback(async () => {
@@ -2784,6 +2817,16 @@ export default function App() {
     setActiveConvSnapshot(null);
     setActiveConvId(null);
   }, []);
+  const handleConversationResolved = useCallback((resolved: Conversation) => {
+    clearChatTombstone(resolved.id);
+    pinLocalConversation(resolved);
+    lockedActiveConvRef.current = resolved;
+    activeConvIdRef.current = resolved.id;
+    setActiveConvSnapshot(resolved);
+    setActiveConvId(resolved.id);
+    setConversations((prev) => [resolved, ...prev.filter((c) => c.id !== resolved.id)]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt));
+  }, [clearChatTombstone, pinLocalConversation]);
   const handleConversationCall = useCallback((callType: CallType) => {
     if (activeConv?.peer) void startCall(activeConv.id, activeConv.peer, callType);
   }, [activeConv, startCall]);
@@ -3311,6 +3354,7 @@ export default function App() {
             onDeleteMessages={handleMessagesDeleted}
             onMutationStart={beginMutation}
             onMutationEnd={endMutation}
+            onConversationResolved={handleConversationResolved}
           />
         ) : (
           <div
@@ -3474,8 +3518,23 @@ export default function App() {
           setConversations((prev) => prev.map((c) => (c.id === conv.id ? conv : c)))
         }
         onLeft={(convId) => {
+          tombstoneChatIds([convId]);
+          unpinLocalConversations([convId]);
           setConversations((prev) => prev.filter((c) => c.id !== convId));
-          if (activeConvId === convId) setActiveConvId(null);
+          setMessagesByConv((prev) => {
+            if (!(convId in prev)) return prev;
+            const next = {...prev};
+            delete next[convId];
+            return next;
+          });
+          saveLocalMessagesSync(convId, []);
+          void removeConversationCache(convId);
+          if (activeConvIdRef.current === convId || activeConvId === convId) {
+            lockedActiveConvRef.current = null;
+            activeConvIdRef.current = null;
+            setActiveConvSnapshot(null);
+            setActiveConvId(null);
+          }
         }}
       />
 
@@ -3779,8 +3838,14 @@ export default function App() {
         t={t}
         onClose={() => setIncomingShare(null)}
         onSendToConversation={async (convId, text) => {
-          await api.sendMessage(convId, {text});
           const conv = conversations.find((c) => c.id === convId);
+          const recipientId = conv?.type === 'direct'
+            ? (conv.peer?.id || conv.memberIds.find((id) => id !== currentUser?.id))
+            : undefined;
+          await api.sendMessage(convId, {
+            text,
+            ...(recipientId ? {recipientId, participantIds: conv?.memberIds} : {}),
+          });
           if (conv) await openConversation(conv);
         }}
       />

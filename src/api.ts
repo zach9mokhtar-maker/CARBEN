@@ -6,6 +6,10 @@ let memoryToken: string | null =
   typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
 
 let lastKnownServerVersion = 0;
+let inFlightMutations = 0;
+let lastMutationFinishedAt = 0;
+const MUTATION_COOLDOWN_MS = 2000;
+const resourceMutationQueues = new Map<string, Promise<unknown>>();
 
 export function getLastKnownServerVersion(): number {
   return lastKnownServerVersion;
@@ -13,10 +17,55 @@ export function getLastKnownServerVersion(): number {
 
 export function resetLastKnownServerVersion(): void {
   lastKnownServerVersion = 0;
+  lastMutationFinishedAt = 0;
 }
 
 export function isStaleServerVersion(version?: number): boolean {
   return typeof version === 'number' && Number.isFinite(version) && version < lastKnownServerVersion;
+}
+
+export function getInFlightMutationsCount(): number {
+  return inFlightMutations;
+}
+
+export function shouldPauseBackgroundPolling(cooldownMs = MUTATION_COOLDOWN_MS): boolean {
+  if (inFlightMutations > 0) return true;
+  if (lastMutationFinishedAt > 0 && Date.now() - lastMutationFinishedAt < cooldownMs) return true;
+  return false;
+}
+
+function isUserMutationPath(method: string, path: string): boolean {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  if (path.startsWith('/api/calls/signal')) return false;
+  if (path.endsWith('/read')) return false;
+  if (path.endsWith('/view')) return false;
+  if (path === '/api/auth/check-identifier' || path === '/api/auth/send-otp') return false;
+  return true;
+}
+
+function runSerializedMutationKeys<T>(resourceKeys: string[], task: () => Promise<T>): Promise<T> {
+  const uniqueSortedKeys = Array.from(new Set(resourceKeys.filter(Boolean))).sort();
+  if (uniqueSortedKeys.length === 0) {
+    return task();
+  }
+  const predecessors = uniqueSortedKeys
+    .map((key) => resourceMutationQueues.get(key))
+    .filter((p): p is Promise<unknown> => Boolean(p));
+
+  const run = Promise.allSettled(predecessors).then(() => task());
+  const marker = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  for (const key of uniqueSortedKeys) {
+    resourceMutationQueues.set(key, marker);
+    void marker.finally(() => {
+      if (resourceMutationQueues.get(key) === marker) {
+        resourceMutationQueues.delete(key);
+      }
+    });
+  }
+  return run;
 }
 
 export function setAuthToken(token: string | null) {
@@ -54,42 +103,54 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method || 'GET').toUpperCase();
   const separator = path.includes('?') ? '&' : '?';
   const finalUrl = method === 'GET' ? `${path}${separator}_t=${Date.now()}` : path;
+  const trackMutation = isUserMutationPath(method, path);
+
+  if (trackMutation) {
+    inFlightMutations += 1;
+  }
 
   let lastError: Error | null = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const res = await fetch(finalUrl, {
-        ...init,
-        cache: 'no-store',
-        headers,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 401 && path === '/api/auth/me') {
-          setAuthToken(null);
+  try {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(finalUrl, {
+          ...init,
+          cache: 'no-store',
+          headers,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (res.status === 401 && path === '/api/auth/me') {
+            setAuthToken(null);
+          }
+          throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
         }
-        throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
-      }
-      const respVersion =
-        data && typeof data === 'object' && typeof (data as {stateVersion?: unknown}).stateVersion === 'number'
-          ? (data as {stateVersion: number}).stateVersion
-          : undefined;
-      if (respVersion !== undefined && Number.isFinite(respVersion)) {
-        if (method !== 'GET' || respVersion > lastKnownServerVersion) {
-          lastKnownServerVersion = Math.max(lastKnownServerVersion, respVersion);
+        const respVersion =
+          data && typeof data === 'object' && typeof (data as {stateVersion?: unknown}).stateVersion === 'number'
+            ? (data as {stateVersion: number}).stateVersion
+            : undefined;
+        if (respVersion !== undefined && Number.isFinite(respVersion)) {
+          if (method !== 'GET' || respVersion > lastKnownServerVersion) {
+            lastKnownServerVersion = Math.max(lastKnownServerVersion, respVersion);
+          }
         }
+        return data as T;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error('Network error');
+        if (attempt < 2 && method === 'GET') {
+          await new Promise((r) => setTimeout(r, 300));
+          continue;
+        }
+        throw lastError;
       }
-      return data as T;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error('Network error');
-      if (attempt < 2 && method === 'GET') {
-        await new Promise((r) => setTimeout(r, 300));
-        continue;
-      }
-      throw lastError;
+    }
+    throw lastError || new Error('Request failed');
+  } finally {
+    if (trackMutation) {
+      inFlightMutations = Math.max(0, inFlightMutations - 1);
+      lastMutationFinishedAt = Date.now();
     }
   }
-  throw lastError || new Error('Request failed');
 }
 
 export const api = {
@@ -144,19 +205,27 @@ export const api = {
     return apiRequest<{contacts: PublicUser[]}>('/api/contacts');
   },
   addContact(contactId: string) {
-    return apiRequest<{contact: PublicUser}>(`/api/contacts/${encodeURIComponent(contactId)}`, {method: 'POST'});
+    return runSerializedMutationKeys(['friends', `friend:${contactId}`], () =>
+      apiRequest<{contact: PublicUser}>(`/api/contacts/${encodeURIComponent(contactId)}`, {method: 'POST'}),
+    );
   },
   removeContact(contactId: string) {
-    return apiRequest<{ok: boolean}>(`/api/contacts/${encodeURIComponent(contactId)}`, {method: 'DELETE'});
+    return runSerializedMutationKeys(['friends', `friend:${contactId}`], () =>
+      apiRequest<{ok: boolean}>(`/api/contacts/${encodeURIComponent(contactId)}`, {method: 'DELETE'}),
+    );
   },
   getBlockedUsers() {
     return apiRequest<{users: PublicUser[]}>('/api/blocked');
   },
   blockUser(userId: string) {
-    return apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/block`, {method: 'POST'});
+    return runSerializedMutationKeys(['friends', `user:${userId}`], () =>
+      apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/block`, {method: 'POST'}),
+    );
   },
   unblockUser(userId: string) {
-    return apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/unblock`, {method: 'POST'});
+    return runSerializedMutationKeys(['friends', `user:${userId}`], () =>
+      apiRequest<{ok: boolean}>(`/api/users/${encodeURIComponent(userId)}/unblock`, {method: 'POST'}),
+    );
   },
   changePassword(currentPassword: string, newPassword: string) {
     return apiRequest<{ok: boolean}>('/api/auth/change-password', {
@@ -168,41 +237,56 @@ export const api = {
     return apiRequest<{conversations: Conversation[]; stateVersion?: number}>('/api/conversations');
   },
   openDirect(targetUserId: string) {
-    return apiRequest<{conversation: Conversation}>('/api/conversations/direct', {
-      method: 'POST',
-      body: JSON.stringify({targetUserId}),
-    });
+    return runSerializedMutationKeys(['conv-list', `direct:${targetUserId}`], () =>
+      apiRequest<{conversation: Conversation}>('/api/conversations/direct', {
+        method: 'POST',
+        body: JSON.stringify({targetUserId}),
+      }),
+    );
   },
   createGroup(name: string, description: string, memberIds: string[]) {
-    return apiRequest<{conversation: Conversation}>('/api/conversations/group', {
-      method: 'POST',
-      body: JSON.stringify({name, description, memberIds}),
-    });
+    return runSerializedMutationKeys(['conv-list'], () =>
+      apiRequest<{conversation: Conversation}>('/api/conversations/group', {
+        method: 'POST',
+        body: JSON.stringify({name, description, memberIds}),
+      }),
+    );
   },
   updateGroup(id: string, patch: {name?: string; description?: string}) {
-    return apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
+    return runSerializedMutationKeys([`conv:${id}`], () =>
+      apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }),
+    );
   },
   addGroupMember(id: string, memberId: string) {
-    return apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}/members`, {
-      method: 'POST',
-      body: JSON.stringify({memberId}),
-    });
+    return runSerializedMutationKeys([`conv:${id}`], () =>
+      apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}/members`, {
+        method: 'POST',
+        body: JSON.stringify({memberId}),
+      }),
+    );
   },
   removeGroupMember(id: string, memberId: string) {
-    return apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`, {
-      method: 'DELETE',
-    });
+    return runSerializedMutationKeys([`conv:${id}`], () =>
+      apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`, {
+        method: 'DELETE',
+      }),
+    );
   },
   toggleGroupAdmin(id: string, memberId: string) {
-    return apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}/admins/${encodeURIComponent(memberId)}`, {
-      method: 'POST',
-    });
+    return runSerializedMutationKeys([`conv:${id}`], () =>
+      apiRequest<{conversation: Conversation}>(`/api/conversations/${encodeURIComponent(id)}/admins/${encodeURIComponent(memberId)}`, {
+        method: 'POST',
+      }),
+    );
   },
-  getMessages(convId: string) {
-    return apiRequest<{messages: Message[]; stateVersion?: number}>(`/api/conversations/${encodeURIComponent(convId)}/messages`);
+  getMessages(convId: string, recipientId?: string) {
+    const query = recipientId ? `?recipientId=${encodeURIComponent(recipientId)}` : '';
+    return apiRequest<{messages: Message[]; conversationDeleted?: boolean; stateVersion?: number}>(
+      `/api/conversations/${encodeURIComponent(convId)}/messages${query}`,
+    );
   },
   sendMessage(convId: string, payload: {
     text?: string;
@@ -215,51 +299,62 @@ export const api = {
     recipientId?: string;
     participantIds?: string[];
   }) {
-    return apiRequest<{message: Message; conversation?: Conversation}>(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return runSerializedMutationKeys([`conv:${convId}`], () =>
+      apiRequest<{message: Message; conversation?: Conversation}>(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    );
   },
   markRead(convId: string) {
     return apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(convId)}/read`, {method: 'POST'});
   },
   deleteMessage(convId: string, msgId: string, scope: 'me' | 'other' | 'everyone' = 'everyone') {
-    return apiRequest<{ok: boolean; scope?: 'me' | 'other' | 'everyone'; message?: Message}>(
-      `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}?scope=${scope}`,
-      {method: 'DELETE'},
+    return runSerializedMutationKeys([`conv:${convId}`], () =>
+      apiRequest<{ok: boolean; scope?: 'me' | 'other' | 'everyone'; message?: Message}>(
+        `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}?scope=${scope}`,
+        {method: 'DELETE'},
+      ),
     );
   },
   bulkDeleteMessages(convId: string, messageIds: string[], scope: 'me' | 'other' | 'everyone' = 'me') {
-    return apiRequest<{
-      ok: boolean;
-      scope: 'me' | 'other' | 'everyone';
-      deletedIds: string[];
-      deletedForOtherIds?: string[];
-      deletedForEveryoneIds?: string[];
-      deletedForMeIds?: string[];
-    }>(
-      `/api/conversations/${encodeURIComponent(convId)}/messages/bulk-delete`,
-      {method: 'POST', body: JSON.stringify({messageIds, scope})},
+    return runSerializedMutationKeys([`conv:${convId}`], () =>
+      apiRequest<{
+        ok: boolean;
+        scope: 'me' | 'other' | 'everyone';
+        deletedIds: string[];
+        deletedForOtherIds?: string[];
+        deletedForEveryoneIds?: string[];
+        deletedForMeIds?: string[];
+      }>(
+        `/api/conversations/${encodeURIComponent(convId)}/messages/bulk-delete`,
+        {method: 'POST', body: JSON.stringify({messageIds, scope})},
+      ),
     );
   },
   bulkConversationAction(
     conversationIds: string[],
     action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
   ) {
-    return apiRequest<{
-      ok: boolean;
-      action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both';
-      updatedIds: string[];
-      skippedIds?: string[];
-    }>('/api/conversations/bulk-action', {
-      method: 'POST',
-      body: JSON.stringify({conversationIds, action}),
-    });
+    const keys = ['conv-list', ...conversationIds.map((id) => `conv:${id}`)];
+    return runSerializedMutationKeys(keys, () =>
+      apiRequest<{
+        ok: boolean;
+        action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both';
+        updatedIds: string[];
+        skippedIds?: string[];
+      }>('/api/conversations/bulk-action', {
+        method: 'POST',
+        body: JSON.stringify({conversationIds, action}),
+      }),
+    );
   },
   editMessage(convId: string, msgId: string, text: string) {
-    return apiRequest<{message: Message}>(
-      `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
-      {method: 'PATCH', body: JSON.stringify({text})},
+    return runSerializedMutationKeys([`conv:${convId}`], () =>
+      apiRequest<{message: Message}>(
+        `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,
+        {method: 'PATCH', body: JSON.stringify({text})},
+      ),
     );
   },
   uploadFile(name: string, mimeType: string, base64: string) {
@@ -335,34 +430,41 @@ export const api = {
     return apiRequest<{incoming: FriendRequest[]; outgoing: FriendRequest[]; pendingCount: number; stateVersion?: number}>('/api/friends/requests');
   },
   sendFriendRequest(targetUserId: string) {
-    return apiRequest<{
-      status: 'pending' | 'friends' | 'accepted';
-      request?: FriendRequest;
-      conversation?: Conversation;
-      incomingRequests?: FriendRequest[];
-      outgoingRequests?: FriendRequest[];
-      friends?: PublicUser[];
-    }>('/api/friends/request', {
-      method: 'POST',
-      body: JSON.stringify({targetUserId}),
-    });
+    return runSerializedMutationKeys(['friends', `friend:${targetUserId}`], () =>
+      apiRequest<{
+        status: 'pending' | 'friends' | 'accepted';
+        request?: FriendRequest;
+        conversation?: Conversation;
+        incomingRequests?: FriendRequest[];
+        outgoingRequests?: FriendRequest[];
+        friends?: PublicUser[];
+      }>('/api/friends/request', {
+        method: 'POST',
+        body: JSON.stringify({targetUserId}),
+      }),
+    );
   },
   respondToFriendRequest(
     requestId: string,
     action: 'accept' | 'decline' | 'cancel',
     extra?: {fromUserId?: string; toUserId?: string},
   ) {
-    return apiRequest<{
-      ok: boolean;
-      status: 'accepted' | 'declined' | 'cancelled';
-      conversation?: Conversation;
-      incomingRequests?: FriendRequest[];
-      outgoingRequests?: FriendRequest[];
-      friends?: PublicUser[];
-    }>('/api/friends/respond', {
-      method: 'POST',
-      body: JSON.stringify({requestId, action, ...(extra?.fromUserId ? {fromUserId: extra.fromUserId} : {}), ...(extra?.toUserId ? {toUserId: extra.toUserId} : {})}),
-    });
+    const keys = ['friends'];
+    if (extra?.fromUserId) keys.push(`friend:${extra.fromUserId}`);
+    if (extra?.toUserId) keys.push(`friend:${extra.toUserId}`);
+    return runSerializedMutationKeys(keys, () =>
+      apiRequest<{
+        ok: boolean;
+        status: 'accepted' | 'declined' | 'cancelled';
+        conversation?: Conversation;
+        incomingRequests?: FriendRequest[];
+        outgoingRequests?: FriendRequest[];
+        friends?: PublicUser[];
+      }>('/api/friends/respond', {
+        method: 'POST',
+        body: JSON.stringify({requestId, action, ...(extra?.fromUserId ? {fromUserId: extra.fromUserId} : {}), ...(extra?.toUserId ? {toUserId: extra.toUserId} : {})}),
+      }),
+    );
   },
   syncPhoneContacts(contacts: Array<{name?: string; phone: string}>) {
     return apiRequest<{syncedCount: number; matched: PublicUser[]}>('/api/contacts/sync', {
