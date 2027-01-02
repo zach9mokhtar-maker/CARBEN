@@ -2192,66 +2192,68 @@ export const ConversationView = React.memo(({
                   )}
                 </div>
 
-                {/* Message quick actions: Reply, Share externally, Delete */}
-                {!isCallLog && !selectionMode && <div className="flex items-center gap-1 mt-1 px-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                  <button
-                    onClick={() => {
-                      setEditTarget(null);
-                      composerRef.current?.setDraft('');
-                      setReplyTo(msg);
-                    }}
-                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
-                    title={t.reply}
-                    aria-label={t.reply}
-                  >
-                    <FluidReplyIcon rtl={isRtl} className="w-[15px] h-[15px]" />
-                  </button>
-                  {mine && msg.text && (
+                {/* Message quick actions: Reply, Edit, Share externally, More */}
+                {!isCallLog && !selectionMode && (
+                  <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-1 rounded-full bg-white/80 dark:bg-[#141d3c]/75 backdrop-blur-md border border-black/[0.05] dark:border-white/[0.08] shadow-sm opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                     <button
                       onClick={() => {
-                        setReplyTo(null);
-                        setEditTarget(msg);
-                        composerRef.current?.setDraft(msg.text);
+                        setEditTarget(null);
+                        composerRef.current?.setDraft('');
+                        setReplyTo(msg);
                       }}
-                      className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
-                      title={isRtl ? 'تعديل' : 'Edit'}
-                      aria-label={isRtl ? 'تعديل' : 'Edit'}
+                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                      title={t.reply}
+                      aria-label={t.reply}
                     >
-                      <FluidEditIcon className="w-[15px] h-[15px]" />
+                      <FluidReplyIcon rtl={isRtl} className="w-[15px] h-[15px]" />
                     </button>
-                  )}
-                  <button
-                    onClick={() =>
-                      onShare({
-                        title: `CORBEN — ${sender?.displayName || conversation.name}`,
-                        text: msg.text || msg.attachment?.name || '',
-                        file: msg.attachment
-                          ? {
-                              url: safeUrl(msg.attachment.url),
-                              name: msg.attachment.name,
-                              mimeType: msg.attachment.mimeType,
-                            }
-                          : undefined,
-                      })
-                    }
-                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
-                    title={t.shareExternal}
-                    aria-label={t.shareExternal}
-                  >
-                    <FluidShareIcon className="w-[15px] h-[15px]" />
-                  </button>
-                  <button
-                    onClick={(event) => {
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      openMessageMenu(msg, rect.left, rect.bottom + 4);
-                    }}
-                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
-                    title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
-                    aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
-                  >
-                    <MoreHorizontal className="w-3.5 h-3.5" />
-                  </button>
-                </div>}
+                    {mine && msg.text && (
+                      <button
+                        onClick={() => {
+                          setReplyTo(null);
+                          setEditTarget(msg);
+                          composerRef.current?.setDraft(msg.text);
+                        }}
+                        className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                        title={isRtl ? 'تعديل' : 'Edit'}
+                        aria-label={isRtl ? 'تعديل' : 'Edit'}
+                      >
+                        <FluidEditIcon className="w-[15px] h-[15px]" />
+                      </button>
+                    )}
+                    <button
+                      onClick={() =>
+                        onShare({
+                          title: `CORBEN — ${sender?.displayName || conversation.name}`,
+                          text: msg.text || msg.attachment?.name || '',
+                          file: msg.attachment
+                            ? {
+                                url: safeUrl(msg.attachment.url),
+                                name: msg.attachment.name,
+                                mimeType: msg.attachment.mimeType,
+                              }
+                            : undefined,
+                        })
+                      }
+                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                      title={t.shareExternal}
+                      aria-label={t.shareExternal}
+                    >
+                      <FluidShareIcon className="w-[15px] h-[15px]" />
+                    </button>
+                    <button
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        openMessageMenu(msg, rect.left, rect.bottom + 4);
+                      }}
+                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                      title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
+                      aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
+                    >
+                      <MoreHorizontal size={15} />
+                    </button>
+                  </div>
+                )}
                 </div>
               </div>
             );

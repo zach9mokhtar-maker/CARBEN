@@ -1,4 +1,5 @@
 import React from 'react';
+import {Phone} from 'lucide-react';
 
 interface FluidIconProps {
   active?: boolean;
@@ -37,23 +38,13 @@ export const FluidContactsIcon: React.FC<FluidIconProps> = ({active = false, cla
 );
 
 export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-5 w-5'}) => (
-  <svg
-    viewBox="0 0 24 24"
-    width="20"
-    height="20"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.6"
-    strokeLinecap="round"
-    strokeLinejoin="round"
+  <Phone
+    size={20}
+    strokeWidth={1.65}
+    fill={active ? 'currentColor' : 'none'}
     className={className}
     aria-hidden="true"
-  >
-    <path
-      d="M6.5 4.2c.8-.8 2.1-.8 2.9 0l1.6 1.6c.7.7.8 1.9.1 2.7l-.9 1.1c-.4.5-.4 1.2 0 1.7 1.1 1.4 2.4 2.7 3.8 3.8.5.4 1.2.4 1.7 0l1.1-.9c.8-.7 2-.6 2.7.1l1.6 1.6c.8.8.8 2.1 0 2.9-1.4 1.4-3.6 1.9-5.5 1.1-3.9-1.6-7.2-4.9-8.8-8.8-.8-1.9-.3-4.1 1.1-5.5z"
-      fill={active ? 'currentColor' : 'none'}
-    />
-  </svg>
+  />
 );
 
 export const FluidChatsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-[21px] w-[21px]'}) => (
@@ -123,18 +114,15 @@ export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, classN
     height="20"
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.6"
+    strokeWidth="1.65"
     strokeLinecap="round"
     strokeLinejoin="round"
     className={className}
     aria-hidden="true"
   >
+    <rect x="2.5" y="6" width="13" height="12" rx="5" fill={active ? 'currentColor' : 'none'} />
     <path
-      d="M7.5 6.5h4.5c2.2 0 4 1.8 4 4v3c0 2.2-1.8 4-4 4H7.5c-2.2 0-4-1.8-4-4v-3c0-2.2 1.8-4 4-4z"
-      fill={active ? 'currentColor' : 'none'}
-    />
-    <path
-      d="M16 10.3l3.6-2.1c.9-.5 1.9.1 1.9 1.1v5.4c0 1-1 1.6-1.9 1.1L16 13.7"
+      d="M15.5 10.5c1.8-1.1 3.3-2 4.3-2.3.8-.2 1.7.4 1.7 1.3v5c0 .9-.9 1.5-1.7 1.3-1-.3-2.5-1.2-4.3-2.3"
       fill={active ? 'currentColor' : 'none'}
     />
   </svg>
