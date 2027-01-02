@@ -99,7 +99,6 @@ const DELETED_CHATS_STORAGE_KEY = 'corben_hidden_chats';
 const POLL_ACTION_COOLDOWN_MS = 2500;
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
 const DELETED_STORIES_STORAGE_KEY = 'corben_deleted_stories';
-const CACHED_STORIES_STORAGE_KEY = 'corben_cached_stories';
 const CANCELED_REQUESTS_STORAGE_KEY = 'corben_canceled_requests';
 const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
 
@@ -146,44 +145,6 @@ function saveTombstoneSet(key: string, set: Set<string>): void {
   try {
     const arr = Array.from(set).slice(-5000);
     localStorage.setItem(key, JSON.stringify(arr));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function loadCachedStories(): Story[] {
-  try {
-    const raw = localStorage.getItem(CACHED_STORIES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const now = Date.now();
-    const deletedSet = loadTombstoneSet(DELETED_STORIES_STORAGE_KEY);
-    return parsed.filter((item): item is Story => {
-      if (!item || typeof item !== 'object') return false;
-      const story = item as Story;
-      if (typeof story.id !== 'string' || !story.id || story.id.startsWith('optimistic-')) return false;
-      if (deletedSet.has(story.id)) return false;
-      if (typeof story.expiresAt === 'number' && story.expiresAt <= now) return false;
-      if (story.attachment?.url?.startsWith('blob:') || story.audioAttachment?.url?.startsWith('blob:')) return false;
-      return true;
-    });
-  } catch {
-    return [];
-  }
-}
-
-function saveCachedStories(list: Story[], deletedIds: Set<string>): void {
-  try {
-    const now = Date.now();
-    const persistable = list.filter((story) => {
-      if (!story || typeof story.id !== 'string' || !story.id || story.id.startsWith('optimistic-')) return false;
-      if (deletedIds.has(String(story.id))) return false;
-      if (typeof story.expiresAt === 'number' && story.expiresAt <= now) return false;
-      if (story.attachment?.url?.startsWith('blob:') || story.audioAttachment?.url?.startsWith('blob:')) return false;
-      return true;
-    });
-    localStorage.setItem(CACHED_STORIES_STORAGE_KEY, JSON.stringify(persistable));
   } catch {
     // ignore storage quota errors
   }
@@ -652,7 +613,7 @@ export default function App() {
     }
   });
   const [loadedConvIds, setLoadedConvIds] = useState<Set<string>>(() => new Set());
-  const [stories, setStories] = useState<Story[]>(() => loadCachedStories());
+  const [stories, setStories] = useState<Story[]>([]);
   const [storyOverlayOpen, setStoryOverlayOpen] = useState(false);
   const deletedStoryIdsRef = useRef<Set<string>>(loadTombstoneSet(DELETED_STORIES_STORAGE_KEY));
   const pendingStoriesRef = useRef(new Map<string, Story>());
@@ -1657,7 +1618,6 @@ export default function App() {
       setCurrentUser(null);
       localStorage.removeItem('corben_cached_user_v1');
       localStorage.removeItem('corben_cached_convs_v1');
-      localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
       return;
     }
     tokenRef.current = savedToken;
@@ -1695,8 +1655,6 @@ export default function App() {
           setCurrentUser(null);
           localStorage.removeItem('corben_cached_user_v1');
           localStorage.removeItem('corben_cached_convs_v1');
-          localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
-          setStories([]);
           setView('auth');
         }
       }
@@ -1869,7 +1827,7 @@ export default function App() {
         // ignore
       }
       setView('app');
-      void Promise.all([loadConversations(), loadFriendRequests()]);
+      await Promise.all([loadConversations(), loadFriendRequests()]);
     },
     [loadConversations, loadFriendRequests],
   );
@@ -1910,13 +1868,11 @@ export default function App() {
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
     localStorage.removeItem('corben_cached_convs_v1');
-    localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
     localStorage.removeItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
     localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
     localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
     localStorage.removeItem(DELETED_STORIES_STORAGE_KEY);
     localStorage.removeItem(CANCELED_REQUESTS_STORAGE_KEY);
-    setStories([]);
     setView('auth');
   }, [cleanupCallMedia]);
 
@@ -2887,10 +2843,7 @@ export default function App() {
   }, [activeConvId, beginMutation, conversations, endMutation, exitChatSelectionMode, loadConversations, selectedChatIds, tombstoneChatIds, unpinLocalConversations]);
 
   const activeConv = useMemo(
-    () =>
-      conversations.find((c) => c.id === activeConvId) ||
-      (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null) ||
-      (lockedActiveConvRef.current?.id === activeConvId ? lockedActiveConvRef.current : null),
+    () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
     [conversations, activeConvId, activeConvSnapshot],
   );
   const activeMessages = useMemo(() => {
@@ -3118,11 +3071,7 @@ export default function App() {
     for (const [clientId, story] of pendingStoriesRef.current) {
       if (String(story.id) === deletedId) pendingStoriesRef.current.delete(clientId);
     }
-    setStories((previous) => {
-      const next = previous.filter((story) => String(story.id) !== deletedId);
-      if (currentUserIdRef.current) saveCachedStories(next, deletedStoryIdsRef.current);
-      return next;
-    });
+    setStories((previous) => previous.filter((story) => String(story.id) !== deletedId));
   }, []);
   const handleStoryDeleteFailed = useCallback((story: Story) => {
     deletedStoryIdsRef.current.delete(String(story.id));
@@ -3132,18 +3081,10 @@ export default function App() {
       : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
     void loadStories();
   }, [loadStories]);
-  useEffect(() => {
-    if (!currentUser) return;
-    saveCachedStories(stories, deletedStoryIdsRef.current);
-  }, [currentUser, stories]);
-  const visibleStories = useMemo(() => {
-    const now = Date.now();
-    return stories.filter(
-      (story) =>
-        !deletedStoryIdsRef.current.has(String(story.id)) &&
-        (typeof story.expiresAt !== 'number' || story.expiresAt > now),
-    );
-  }, [stories]);
+  const visibleStories = useMemo(
+    () => stories.filter((story) => !deletedStoryIdsRef.current.has(String(story.id))),
+    [stories],
+  );
   const applyLanguage = useCallback((nextLang: string) => {
     const nextOption = getLanguageOption(nextLang);
     document.documentElement.lang = nextOption.code;
@@ -3249,30 +3190,17 @@ export default function App() {
   ];
 
   const isDark = theme === 'dark';
-  const anyOverlayOpen =
-    drawerOpen ||
-    showLanguage ||
-    showPeople ||
-    showNewGroup ||
-    showGroupInfo ||
-    showContacts ||
-    showCallsHistory ||
-    showSettings ||
-    Boolean(profileViewer) ||
-    Boolean(chatDeleteConfirmIds?.length) ||
-    Boolean(chatContextMenu) ||
-    storyOverlayOpen;
 
   return (
     <div
-      className={`isolate h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col md:flex-row overflow-hidden overflow-x-hidden ${
+      className={`h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col lg:flex-row overflow-hidden overflow-x-hidden ${
         isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
       }`}
     >
       {/* Left/Start Sidebar — Chats List (exact CORBEN screenshot 9 & 10 styling!) */}
       <section
-        className={`relative flex-col flex-1 md:flex-none min-h-0 h-full w-full md:w-[340px] lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
-          activeConvId ? 'hidden md:flex' : 'flex'
+        className={`relative flex flex-col flex-1 lg:flex-none min-h-0 h-full w-full lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
+          activeConv ? 'hidden lg:flex' : 'flex'
         } ${isDark ? 'corben-dark-canvas' : 'corben-light-canvas'}`}
       >
         {/* Atmospheric Metallic Header */}
@@ -3353,7 +3281,7 @@ export default function App() {
                     setDrawerOpen(false);
                     void loadConversations();
                   }}
-                  className="relative z-20 flex items-center gap-2 min-w-0 rounded-2xl py-1 px-1.5 -ms-1 md:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                  className="relative z-20 flex items-center gap-2 min-w-0 rounded-2xl py-1 px-1.5 -ms-1 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
                   aria-label="CORBEN Home"
                   title="تحديث والعودة إلى الرئيسية"
                 >
@@ -3378,18 +3306,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowPeople(true)}
-                  className="corben-metal-icon relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0"
-                  aria-label="الإضافات / Additions"
+                  className="corben-metal-icon corben-action-tap relative h-9 sm:h-10 px-2.5 py-1 rounded-full flex items-center justify-center gap-1.5 text-[11px] shrink-0 whitespace-nowrap"
+                  aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
                   title={t.additions}
                 >
-                  <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
+                  <FluidAdditionsIcon className="w-[16px] h-[16px] shrink-0" />
+                  <span className="text-[11px] font-bold leading-none">{t.additions}</span>
                   {incomingRequests.length > 0 && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-0 end-0 flex h-2 w-2"
+                      className="pointer-events-none absolute -top-0.5 -end-0.5 flex h-2.5 w-2.5"
                     >
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
-                      <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
                     </span>
                   )}
                 </button>
@@ -3473,7 +3402,7 @@ export default function App() {
             if (!touch) return;
             updateChatDragSelect(touch.clientX, touch.clientY);
           }}
-          className={`corben-list-scroll touch-pan-y flex-1 overflow-y-auto corben-scroll px-3 py-3 will-change-transform ${
+          className={`corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 py-3 will-change-transform ${
             isSwipeSelectingChats ? 'corben-swipe-selecting' : ''
           }`}
         >
@@ -3496,7 +3425,6 @@ export default function App() {
             currentUser={currentUser}
             lang={lang}
             isRtl={isRtl}
-            isDark={isDark}
             t={t}
             onStoriesChanged={handleStoriesChanged}
             onStoryDeleted={handleStoryDeleted}
@@ -3617,13 +3545,9 @@ export default function App() {
 
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
         {!chatSelectionMode && !storyOverlayOpen && (
-          <div
-            className={`absolute bottom-[calc(86px+env(safe-area-inset-bottom))] end-5 z-30 flex flex-col items-end gap-2.5 transition-opacity duration-150 ${
-              anyOverlayOpen ? 'pointer-events-none opacity-0' : 'pointer-events-none opacity-100'
-            }`}
-          >
+          <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
             {fabOpen && (
-              <div className="corben-menu-panel pointer-events-auto p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
+              <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
                 <button
                   onClick={() => {
                     setFabOpen(false);
@@ -3649,7 +3573,7 @@ export default function App() {
 
             <button
               onClick={() => setFabOpen((v) => !v)}
-              className="corben-metal-icon pointer-events-auto w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
+              className="corben-metal-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
               aria-label={fabOpen ? t.close : t.newChat}
             >
               {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
@@ -3660,9 +3584,7 @@ export default function App() {
         {!chatSelectionMode && (
           <nav
             aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-            className={`absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-20 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 transition-opacity duration-150 ${
-              anyOverlayOpen ? 'pointer-events-none opacity-60' : 'pointer-events-auto opacity-100'
-            }`}
+            className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
           >
             {([
               {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
@@ -3699,7 +3621,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 w-full max-w-full overflow-x-hidden ${activeConvId ? 'flex' : 'hidden md:flex'}`}>
+      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 w-full max-w-full overflow-x-hidden ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
@@ -3867,7 +3789,6 @@ export default function App() {
 
       <NewGroupModal
         open={showNewGroup}
-        isRtl={isRtl}
         t={t}
         onClose={() => setShowNewGroup(false)}
         onCreated={(conv) => {
@@ -3932,7 +3853,7 @@ export default function App() {
             await api.addContact(u.id);
           }
         }}
-        stories={visibleStories}
+        stories={stories}
         optimisticContacts={optimisticContacts}
         onOpenProfile={setProfileViewer}
       />

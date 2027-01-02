@@ -1250,12 +1250,11 @@ app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const isHealth = req.method === 'GET' && req.path === '/api/health';
   const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
-  const isAuthEntry = req.method === 'POST' && (req.path === '/api/auth/login' || req.path === '/api/auth/register');
   const isFriendRoute =
     (req.method === 'GET' && (req.path === '/api/friends/requests' || req.path === '/api/friends')) ||
     (req.method === 'POST' && (req.path === '/api/friends/request' || req.path === '/api/friends/respond' || req.path === '/api/friends/cancel')) ||
     (req.method === 'DELETE' && req.path.startsWith('/api/friends/request/'));
-  if (!isHealth && !isFastSearch && !isAuthEntry && !isFriendRoute) {
+  if (!isHealth && !isFastSearch && !isFriendRoute) {
     await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
   }
 
@@ -1464,9 +1463,6 @@ app.post('/api/auth/register', async (req, res) => {
     res.status(400).json({error: 'Display name must be at least 2 characters'});
     return;
   }
-  if (store.users.length === 0) {
-    await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
-  }
   if (store.users.some((u) => u.identifier === norm)) {
     res.status(409).json({error: 'Account already exists'});
     return;
@@ -1496,13 +1492,14 @@ app.post('/api/auth/register', async (req, res) => {
   };
   store.users.push(user);
   notifyContactsAboutNewPhoneUser(user);
-  scheduleSave(true);
+  scheduleSave();
+  await flushSaveToSupabase().catch(() => {});
 
   const token = signToken(user.id);
   res.status(201).json({token, user: toPublicUser(user, user.id), contactIds: user.contactIds});
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', (req, res) => {
   const {identifier, authMethod, phoneCode, password} = req.body || {};
   if (
     typeof identifier !== 'string' ||
@@ -1513,17 +1510,13 @@ app.post('/api/auth/login', async (req, res) => {
     return;
   }
   const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
-  let user = store.users.find((u) => u.identifier === norm);
-  if (!user) {
-    await syncFromSupabase(true);
-    user = store.users.find((u) => u.identifier === norm);
-  }
+  const user = store.users.find((u) => u.identifier === norm);
   if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
     res.status(401).json({error: 'Invalid credentials'});
     return;
   }
   user.lastSeen = Date.now();
-  scheduleSave(false);
+  scheduleSave();
 
   const token = signToken(user.id);
   res.json({token, user: toPublicUser(user, user.id), contactIds: user.contactIds});
@@ -2596,21 +2589,9 @@ app.post('/api/conversations/group', authMiddleware, async (req: AuthedRequest, 
     res.status(400).json({error: 'Group name must be at least 2 characters'});
     return;
   }
-  const me = store.users.find((u) => u.id === uid);
-  const knownIds = me ? getVisibleKnownIds(me) : new Set<string>();
   const rawMembers = Array.isArray(memberIds) ? memberIds.filter((x): x is string => typeof x === 'string') : [];
   const validMembers = Array.from(
-    new Set([
-      uid,
-      ...rawMembers.filter((id) => {
-        if (id === uid) return false;
-        const target = store.users.find((u) => u.id === id);
-        if (!target) return false;
-        if (usersBlockEachOther(uid, target.id)) return false;
-        if (target.onlyFriendsCanMessage === true && !knownIds.has(target.id)) return false;
-        return true;
-      }),
-    ]),
+    new Set([uid, ...rawMembers.filter((id) => store.users.some((u) => u.id === id))]),
   ).slice(0, 100);
 
   const conv: StoredConversation = {

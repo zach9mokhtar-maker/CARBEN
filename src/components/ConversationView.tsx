@@ -1644,7 +1644,7 @@ export const ConversationView = React.memo(({
   const swipeBack = useHorizontalDismiss<HTMLDivElement>({
     isRtl,
     enabled: !selectionMode && !contextMenu && !bulkDeleteConfirmOpen && !lightboxUrl,
-    edgeOnly: true,
+    edgeOnly: false,
     direction: 'back',
     onComplete: onBack,
   });
@@ -2487,7 +2487,7 @@ export const ConversationView = React.memo(({
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             onClick={onBack}
-            className="md:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
             aria-label={t.back}
           >
             {isRtl ? <ArrowRight className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}

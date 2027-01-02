@@ -12,7 +12,6 @@ import {
   KeyRound,
   Languages,
   Loader2,
-  Lock,
   MessageCircle,
   MessageSquare,
   Moon,
@@ -666,23 +665,17 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
 /* -------------------- New Group Modal -------------------- */
 interface NewGroupModalProps {
   open: boolean;
-  isRtl?: boolean;
   t: TranslationKeys;
   onClose: () => void;
   onCreated: (conv: Conversation) => void;
 }
 
-export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, isRtl: isRtlProp, t, onClose, onCreated}) => {
-  const isRtl = isRtlProp ?? (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
+export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, onCreated}) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [contacts, setContacts] = useState<PublicUser[]>([]);
-  const [searchResults, setSearchResults] = useState<PublicUser[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [selectedMap, setSelectedMap] = useState<Record<string, PublicUser>>({});
+  const [users, setUsers] = useState<PublicUser[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const groupSheetSwipe = useSwipeDownDismiss<HTMLFormElement>({
     enabled: open,
     onDismiss: onClose,
@@ -692,91 +685,31 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, isRtl: isRtlP
     if (!open) return;
     setName('');
     setDescription('');
-    setSearchQuery('');
-    setSearchResults([]);
-    setSelectedMap({});
-    setError('');
+    setSelected([]);
     api
-      .searchUsers('', 'known')
-      .then((res) => setContacts(res.users))
-      .catch(() => setContacts([]));
+      .searchUsers('')
+      .then((res) => setUsers(res.users))
+      .catch(() => setUsers([]));
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const trimmed = searchQuery.trim();
-    if (!trimmed) {
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    const controller = new AbortController();
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      api
-        .searchUsers(trimmed, 'discover', controller.signal)
-        .then((res) => {
-          if (!controller.signal.aborted) setSearchResults(res.users);
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setSearchResults([]);
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setSearching(false);
-        });
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [open, searchQuery]);
 
   if (!open) return null;
 
-  const selectedIds = Object.keys(selectedMap);
-  const selectedUsers = Object.values(selectedMap);
-  const isUserRestricted = (u: PublicUser) =>
-    u.onlyFriendsCanMessage === true && u.friendStatus !== 'friends' && !u.isContact;
-
-  const toggle = (u: PublicUser) => {
-    if (isUserRestricted(u)) return;
-    setSelectedMap((prev) => {
-      if (u.id in prev) {
-        const next = {...prev};
-        delete next[u.id];
-        return next;
-      }
-      return {...prev, [u.id]: u};
-    });
+  const toggle = (id: string) => {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (name.trim().length < 2 || saving) return;
     setSaving(true);
-    setError('');
     try {
-      const {conversation} = await api.createGroup(name.trim(), description.trim(), selectedIds);
+      const {conversation} = await api.createGroup(name.trim(), description.trim(), selected);
       onCreated(conversation);
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : (isRtl ? 'تعذر إنشاء المجموعة' : 'Could not create group'));
     } finally {
       setSaving(false);
     }
   };
-
-  const trimmedQuery = searchQuery.trim();
-  const displayUsers = trimmedQuery ? searchResults : contacts;
-  const contactIdSet = new Set(contacts.map((c) => c.id));
-  const sortedUsers = [...displayUsers].sort((a, b) => {
-    const aFriend = contactIdSet.has(a.id) || a.friendStatus === 'friends' || a.isContact ? 0 : 1;
-    const bFriend = contactIdSet.has(b.id) || b.friendStatus === 'friends' || b.isContact ? 0 : 1;
-    if (aFriend !== bFriend) return aFriend - bFriend;
-    const aRestricted = isUserRestricted(a) ? 1 : 0;
-    const bRestricted = isUserRestricted(b) ? 1 : 0;
-    return aRestricted - bRestricted;
-  });
 
   return (
     <div ref={groupSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
@@ -784,7 +717,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, isRtl: isRtlP
         ref={groupSheetSwipe.sheetRef}
         {...groupSheetSwipe.handlers}
         onSubmit={handleCreate}
-        className="corben-modal-panel w-full sm:max-w-md max-h-[88vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -798,7 +731,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, isRtl: isRtlP
           </button>
         </div>
 
-        <div className="p-4 space-y-3 overflow-y-auto touch-pan-y corben-scroll">
+        <div className="p-4 space-y-3 overflow-y-auto corben-scroll">
           <input
             type="text"
             value={name}
@@ -815,115 +748,39 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, isRtl: isRtlP
             className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-sm outline-none"
           />
 
-          {selectedUsers.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {selectedUsers.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => toggle(u)}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#7261e6]/15 border border-[#7261e6]/30 ps-1 pe-2.5 py-1 text-xs font-semibold"
-                >
-                  <Avatar name={u.displayName} color={u.avatarColor} size={22} src={u.avatarUrl} />
-                  <span className="max-w-[120px] truncate">{u.contactName || u.displayName}</span>
-                  <X className="w-3.5 h-3.5 opacity-70" />
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="relative pt-1">
-            <Search className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 mt-0.5 w-4 h-4 opacity-50" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isRtl ? 'ابحث باسم المستخدم أو @username لإضافة أي شخص...' : 'Search by name or @username to add anyone…'}
-              className="w-full min-h-[44px] ps-10 pe-9 rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-sm outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label={t.close}
-                className="absolute end-2.5 top-1/2 -translate-y-1/2 mt-0.5 flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-              >
-                <X className="w-3.5 h-3.5 opacity-60" />
-              </button>
-            )}
-          </div>
-
-          <div className="pt-1 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-semibold opacity-70 px-1">
-              <span>
-                {trimmedQuery
-                  ? (isRtl ? 'نتائج البحث' : 'Search results')
-                  : t.addMember}
-              </span>
-              {searching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            </div>
-            {sortedUsers.length === 0 ? (
-              <div className="text-xs opacity-60 py-5 text-center px-3">
-                {trimmedQuery
-                  ? (searching
-                      ? (isRtl ? 'جارٍ البحث...' : 'Searching…')
-                      : (isRtl ? 'لم يتم العثور على مستخدمين بهذا الاسم' : 'No users found matching your search'))
-                  : (isRtl ? 'ابحث بالأعلى لإضافة أي مستخدم مسجّل في CORBEN' : 'Search above to find and add any CORBEN user')}
-              </div>
+          <div className="pt-2 space-y-1.5">
+            <div className="text-xs font-semibold opacity-70 px-1">{t.addMember}</div>
+            {users.length === 0 ? (
+              <div className="text-xs opacity-60 py-4 text-center">{t.noContactsYet}</div>
             ) : (
-              sortedUsers.map((u) => {
-                const picked = u.id in selectedMap;
-                const restricted = isUserRestricted(u);
-                const isFriend = contactIdSet.has(u.id) || u.friendStatus === 'friends' || u.isContact;
+              users.map((u) => {
+                const picked = selected.includes(u.id);
                 return (
                   <button
                     key={u.id}
                     type="button"
-                    disabled={restricted}
-                    onClick={() => toggle(u)}
-                    className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl transition ${
-                      restricted
-                        ? 'opacity-55 cursor-not-allowed bg-black/[0.02] dark:bg-white/[0.03] border border-transparent'
-                        : picked
-                          ? 'bg-[#7261e6]/15 border border-[#7261e6]/40'
-                          : 'hover:bg-black/5 dark:hover:bg-white/5 border border-transparent'
+                    onClick={() => toggle(u.id)}
+                    className={`w-full flex items-center justify-between p-2.5 rounded-2xl transition ${
+                      picked ? 'bg-[#7261e6]/15 border border-[#7261e6]/40' : 'hover:bg-black/5 dark:hover:bg-white/5 border border-transparent'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0 text-start">
-                      <Avatar name={u.displayName} color={u.avatarColor} size={38} src={u.avatarUrl} online={u.online} presenceStatus={u.presenceStatus} />
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold truncate">{u.contactName || u.displayName}</span>
-                        <span className="flex items-center gap-1.5 text-[11px] opacity-60 truncate">
-                          <span dir="ltr">@{u.username}</span>
-                          {isFriend && !restricted && (
-                            <span className="rounded-full bg-[#1f2c56]/10 dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold">
-                              {isRtl ? 'صديق' : 'Friend'}
-                            </span>
-                          )}
-                        </span>
-                      </span>
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Avatar name={u.displayName} color={u.avatarColor} size={38} />
+                      <span className="text-sm font-semibold truncate">{u.displayName}</span>
                     </span>
-                    {restricted ? (
-                      <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 px-2 py-1 text-[10px] font-bold">
-                        <Lock className="w-3 h-3" />
-                        {isRtl ? 'للأصدقاء فقط' : 'Friends only'}
-                      </span>
-                    ) : picked ? (
-                      <Check className="w-4 h-4 shrink-0 text-[#7261e6]" />
-                    ) : null}
+                    {picked && <Check className="w-4 h-4 text-[#7261e6]" />}
                   </button>
                 );
               })
             )}
           </div>
-          {error && <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300 text-center">{error}</p>}
         </div>
 
         <div className="p-4 border-t border-slate-200 dark:border-white/10">
           <button
             type="submit"
             disabled={name.trim().length < 2 || saving}
-            className="corben-metal-btn w-full min-h-[50px] rounded-2xl font-bold text-sm disabled:opacity-50"
+            className="corben-metal-btn w-full min-h-[50px] rounded-2xl font-bold text-sm"
           >
             {saving ? '...' : t.create}
           </button>

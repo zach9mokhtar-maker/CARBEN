@@ -13,7 +13,6 @@ interface StoriesBarProps {
   currentUser: PublicUser;
   lang: string;
   isRtl: boolean;
-  isDark?: boolean;
   t: TranslationKeys;
   onStoriesChanged: () => void;
   onStoryDeleted: (storyId: string) => void;
@@ -108,20 +107,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile, onOverlayChange}: StoriesBarProps) => {
-  const [docIsDark, setDocIsDark] = useState(() =>
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  );
-  useEffect(() => {
-    if (typeof isDark === 'boolean' || typeof document === 'undefined') return;
-    const root = document.documentElement;
-    const sync = () => setDocIsDark(root.classList.contains('dark'));
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(root, {attributes: true, attributeFilter: ['class']});
-    return () => observer.disconnect();
-  }, [isDark]);
-  const isDarkMode = typeof isDark === 'boolean' ? isDark : docIsDark;
+export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile, onOverlayChange}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [storyMenuOpen, setStoryMenuOpen] = useState(false);
@@ -197,9 +183,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
   const cameraCancelRecordingRef = useRef(false);
   const isPublishingRef = useRef(false);
   const optimisticObjectUrlsRef = useRef<Set<string>>(new Set());
-  const preloadedMediaRef = useRef<Set<string>>(new Set());
-  const preloadLinksRef = useRef<Map<string, HTMLLinkElement>>(new Map());
-  const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
 
   const isOverlayOpen = composerOpen || cameraOpen || Boolean(viewer);
   useEffect(() => {
@@ -211,10 +194,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
       URL.revokeObjectURL(url);
     }
     optimisticObjectUrlsRef.current.clear();
-    for (const link of preloadLinksRef.current.values()) {
-      link.remove();
-    }
-    preloadLinksRef.current.clear();
   }, [onOverlayChange]);
 
   const owners = useMemo(() => {
@@ -227,38 +206,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
   const selected = selectedRef ? stories.find((story) => story.id === selectedRef.id) || selectedRef : null;
   const durationMs = selected?.attachment?.kind === 'video' ? mediaDuration : selected?.attachment || selected?.audioAttachment ? 7000 : 5000;
   const durationLabel = `${Math.floor(mediaDuration / 60_000)}:${String(Math.floor(mediaDuration / 1000) % 60).padStart(2, '0')}`;
-
-  useEffect(() => {
-    const queueStoryPreload = (story?: Story) => {
-      const attachment = story?.attachment;
-      if (!attachment?.url || attachment.url.startsWith('blob:')) return;
-      const url = attachment.kind === 'image' ? storyImageUrl(attachment.url) : safeUrl(attachment.url);
-      if (!url || preloadedMediaRef.current.has(url)) return;
-      preloadedMediaRef.current.add(url);
-      if (attachment.kind === 'image') {
-        const img = new Image();
-        img.decoding = 'async';
-        img.src = url;
-      }
-      if (!url.startsWith('data:') && preloadLinksRef.current.size < 8) {
-        const link = document.createElement('link');
-        link.rel = 'preload';
-        link.as = attachment.kind === 'video' ? 'video' : 'image';
-        link.href = url;
-        document.head.appendChild(link);
-        preloadLinksRef.current.set(url, link);
-      }
-    };
-
-    if (viewer) {
-      queueStoryPreload(viewer.items[viewer.index]);
-      queueStoryPreload(viewer.items[viewer.index + 1]);
-      queueStoryPreload(viewer.items[viewer.index - 1]);
-    }
-    for (const items of owners.slice(0, 6)) {
-      queueStoryPreload(items[0]);
-    }
-  }, [owners, viewer]);
 
   const showStory = (items: Story[], index: number) => {
     const story = items[index];
@@ -765,18 +712,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }}
-            style={{
-              backgroundColor: isDarkMode ? '#cbd5e1' : '#0f1b4c',
-              color: isDarkMode ? '#0f1b4c' : '#ffffff',
-              borderColor: isDarkMode ? 'rgba(15, 27, 76, 0.2)' : 'rgba(255, 255, 255, 0.35)',
-            }}
-            className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border ring-2 ring-[#edf0f6] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 bg-[#0f1b4c] text-white dark:bg-[#cbd5e1] dark:text-[#0f1b4c] dark:ring-[#151c38]"
-            aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}
-          >
-            <Plus className="w-4 h-4" strokeWidth={2.5} color={isDarkMode ? '#0f1b4c' : '#ffffff'} />
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0f1b4c] border border-[#cbd5e1]/40 ring-2 ring-[#edf0f6] text-[#d8dee9] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:ring-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
+            <Plus className="w-4 h-4" />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">Moment</span>
         </div>
@@ -799,19 +736,19 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
       {composerOpen && (
         <div
           ref={composerSheetSwipe.backdropRef}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#090d1c]/70 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] md:p-6"
+          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#10182f]/55 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] sm:p-5"
           onClick={() => { stopCamera(); setComposerOpen(false); }}
         >
           <section
             ref={composerSheetSwipe.sheetRef}
             {...composerSheetSwipe.handlers}
-            className="corben-sheet-panel relative flex flex-col w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#edf0f6]/95 text-[#141d3c] dark:bg-[#141d3c]/95 dark:text-white touch-pan-y will-change-transform"
+            className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[22px] sm:rounded-[22px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe touch-pan-y will-change-transform"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="mx-auto mt-2.5 h-1.5 w-11 shrink-0 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 md:hidden" />
+            <div className="mx-auto mt-2.5 h-1.5 w-11 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 sm:hidden" />
             <header
               {...composerTabSwipe.handlers}
-              className="shrink-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 pt-safe md:pt-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90"
+              className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90"
             >
               <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={t.close} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
               <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
@@ -826,7 +763,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
             <div
               ref={composerTabSwipe.containerRef}
               {...composerTabSwipe.handlers}
-              className="flex-1 overflow-y-auto corben-scroll space-y-4 p-4 sm:p-5 pb-safe will-change-transform"
+              className="space-y-4 p-4 sm:p-5 will-change-transform"
             >
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -1138,69 +1075,38 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
       )}
 
       {cameraOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#090d1c]/85 p-0 md:p-6 backdrop-blur-md">
-          <div className="relative flex flex-col justify-between w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#090d1c] text-white">
-            <video ref={cameraVideoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/65" />
-            <header className="relative z-10 flex items-center justify-between p-4 pt-safe">
-              <span className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold backdrop-blur-xl">{isRtl ? 'كاميرا مباشرة' : 'Live camera'}</span>
-              <button type="button" onClick={stopCamera} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><X className="h-5 w-5" /></button>
-            </header>
-            <div className="relative z-10 flex items-center justify-center gap-4 p-6 pb-safe">
-              <button type="button" onClick={() => void switchCameraFacing()} aria-label={isRtl ? 'تبديل الكاميرا' : 'Switch Front/Back Camera'} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><span className="text-[10px] font-bold">{cameraFacing === 'user' ? 'BACK' : 'FRONT'}</span></button>
-              <button type="button" onClick={() => void captureCameraPhoto()} disabled={cameraRecording} className="rounded-full border border-white/70 bg-white/20 px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] disabled:opacity-50">{isRtl ? 'التقط صورة' : 'Capture Photo'}</button>
-              <button type="button" onClick={toggleCameraVideoRecording} className={`rounded-full border px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] ${cameraRecording ? 'border-rose-300 bg-rose-500/80' : 'border-white/25 bg-white/15'}`}>{cameraRecording ? (isRtl ? 'إيقاف الفيديو' : 'Stop Video') : (isRtl ? 'تسجيل فيديو' : 'Record Video')}</button>
-            </div>
+        <div className="fixed inset-0 z-[100] flex flex-col justify-between bg-[#090d1c] text-white">
+          <video ref={cameraVideoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/65" />
+          <header className="relative z-10 flex items-center justify-between p-4 pt-safe">
+            <span className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold backdrop-blur-xl">{isRtl ? 'كاميرا مباشرة' : 'Live camera'}</span>
+            <button type="button" onClick={stopCamera} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><X className="h-5 w-5" /></button>
+          </header>
+          <div className="relative z-10 flex items-center justify-center gap-4 p-6 pb-safe">
+            <button type="button" onClick={() => void switchCameraFacing()} aria-label={isRtl ? 'تبديل الكاميرا' : 'Switch Front/Back Camera'} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><span className="text-[10px] font-bold">{cameraFacing === 'user' ? 'BACK' : 'FRONT'}</span></button>
+            <button type="button" onClick={() => void captureCameraPhoto()} disabled={cameraRecording} className="rounded-full border border-white/70 bg-white/20 px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] disabled:opacity-50">{isRtl ? 'التقط صورة' : 'Capture Photo'}</button>
+            <button type="button" onClick={toggleCameraVideoRecording} className={`rounded-full border px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] ${cameraRecording ? 'border-rose-300 bg-rose-500/80' : 'border-white/25 bg-white/15'}`}>{cameraRecording ? (isRtl ? 'إيقاف الفيديو' : 'Stop Video') : (isRtl ? 'تسجيل فيديو' : 'Record Video')}</button>
           </div>
         </div>
       )}
 
       {selected && viewer && (
         <div
-          ref={storyViewerSwipe.backdropRef}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#070a16]/85 p-0 md:p-6 backdrop-blur-md transition-opacity duration-200 will-change-[opacity]"
-          onClick={() => setViewer(null)}
-        >
-        <div
           ref={storyViewerSwipe.sheetRef}
           {...storyViewerSwipe.handlers}
-          className="corben-screen-pane relative flex flex-col w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#141d3c] text-white will-change-transform"
+          className="corben-screen-pane fixed inset-0 z-[80] flex flex-col bg-[#141d3c] text-white will-change-transform"
           onPointerDown={() => setPaused(true)}
           onPointerUp={() => setPaused(false)}
           onPointerCancel={() => setPaused(false)}
           onClick={(event) => {
-            event.stopPropagation();
             if ((event.target as HTMLElement).closest('[data-story-control]')) return;
             const rect = event.currentTarget.getBoundingClientRect();
             moveStory(event.clientX < rect.left + rect.width * 0.38 ? -1 : 1);
           }}
         >
           <div className="absolute inset-0" style={{background: selected.attachment ? '#141d3c' : selected.background || TEXT_BACKGROUNDS[0]}} />
-          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><img src={storyImageUrl(selected.attachment.url)} alt="" decoding="async" fetchPriority="high" onError={() => setStoryImageErrorId(selected.id)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
-          {selected.attachment?.kind === 'video' && (
-            <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
-              {videoReadyId !== selected.id && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#141d3c]">
-                  <Avatar name={selected.user.displayName} color={selected.user.avatarColor} size={64} src={selected.user.avatarUrl} />
-                </div>
-              )}
-              <video
-                ref={storyVideoRef}
-                data-story-control
-                autoPlay
-                playsInline
-                preload="auto"
-                loop
-                muted={videoMuted}
-                onLoadedData={() => setVideoReadyId(selected.id)}
-                onCanPlay={() => setVideoReadyId(selected.id)}
-                onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))}
-                src={safeUrl(selected.attachment.url)}
-                style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}}
-                className={`relative z-[1] h-full w-full transition-opacity duration-200 ${videoReadyId === selected.id ? 'opacity-100' : 'opacity-0'}`}
-              />
-            </div>
-          )}
+          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><img src={storyImageUrl(selected.attachment.url)} alt="" onError={() => setStoryImageErrorId(selected.id)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
+          {selected.attachment?.kind === 'video' && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
           <div className="relative z-10 flex flex-col h-full p-3 sm:p-5">
             <div className="flex gap-1 mb-4">
               {viewer.items.map((item, index) => (
@@ -1280,7 +1186,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
 
           <button data-story-control type="button" onClick={() => moveStory(-1)} aria-label="Previous status" className="absolute start-0 top-1/3 bottom-1/3 w-[28%] z-[5] flex items-center justify-start p-3 opacity-0 hover:opacity-100"><ChevronLeft /></button>
           <button data-story-control type="button" onClick={() => moveStory(1)} aria-label="Next status" className="absolute end-0 top-1/3 bottom-1/3 w-[28%] z-[5] flex items-center justify-end p-3 opacity-0 hover:opacity-100"><ChevronRight /></button>
-        </div>
         </div>
       )}
     </>
