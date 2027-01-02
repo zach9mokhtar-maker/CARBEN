@@ -3378,19 +3378,18 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowPeople(true)}
-                  className="corben-metal-icon corben-action-tap relative h-9 sm:h-10 px-2.5 py-1 rounded-full flex items-center justify-center gap-1.5 text-[11px] shrink-0 whitespace-nowrap"
-                  aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
+                  className="corben-metal-icon relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0"
+                  aria-label="الإضافات / Additions"
                   title={t.additions}
                 >
-                  <FluidAdditionsIcon className="w-[16px] h-[16px] shrink-0" />
-                  <span className="text-[11px] font-bold leading-none">{t.additions}</span>
+                  <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
                   {incomingRequests.length > 0 && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-0.5 -end-0.5 flex h-2.5 w-2.5"
+                      className="pointer-events-none absolute top-0 end-0 flex h-2 w-2"
                     >
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
-                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
                     </span>
                   )}
                 </button>
@@ -3497,6 +3496,7 @@ export default function App() {
             currentUser={currentUser}
             lang={lang}
             isRtl={isRtl}
+            isDark={isDark}
             t={t}
             onStoriesChanged={handleStoriesChanged}
             onStoryDeleted={handleStoryDeleted}
