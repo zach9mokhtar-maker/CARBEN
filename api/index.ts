@@ -759,12 +759,15 @@ function normalizeSearchText(raw: string): string {
     .toLowerCase();
 }
 
-function toPublicUser(u: StoredUser, viewerId?: string) {
+function sanitizeUser(u: StoredUser, viewerId?: string) {
   const showPhoneNumber = u.showPhoneNumber === true;
-  const canSeePhone = u.authMethod !== 'phone' || showPhoneNumber || u.id === viewerId;
+  const isSelf = Boolean(viewerId && u.id === viewerId);
+  const canSeePhone = isSelf || showPhoneNumber;
+  const isPhoneAuth = u.authMethod === 'phone';
   return {
     id: u.id,
-    identifier: canSeePhone ? u.identifier : '',
+    identifier: isPhoneAuth ? (canSeePhone ? u.identifier : '') : u.identifier,
+    phone: isPhoneAuth && canSeePhone ? u.identifier : '',
     authMethod: u.authMethod,
     displayName: u.displayName,
     username: u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`,
@@ -780,6 +783,10 @@ function toPublicUser(u: StoredUser, viewerId?: string) {
     showPhoneNumber,
     presenceStatus: u.presenceStatus || 'available',
   };
+}
+
+function toPublicUser(u: StoredUser, viewerId?: string) {
+  return sanitizeUser(u, viewerId);
 }
 
 function usersBlockEachOther(firstId: string, secondId: string): boolean {
@@ -1502,11 +1509,11 @@ app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => 
       const displayNorm = normalizeSearchText(u.displayName);
       const synced = getSyncedContactForUser(me, u);
       const syncedNorm = synced ? normalizeSearchText(synced.name) : '';
-      const isKnown = knownIds.has(u.id);
-      const canMatchPartialPhone = u.authMethod !== 'phone' || u.showPhoneNumber === true || isKnown;
+      const canMatchPartialPhone = u.authMethod !== 'phone' || u.showPhoneNumber === true;
       const userDigits = u.identifier.replace(/\D/g, '');
       const isExactPhoneMatch =
         u.authMethod === 'phone' &&
+        u.showPhoneNumber === true &&
         qDigits.length >= 7 &&
         (userDigits === qDigits || Boolean(normalizedQueryPhone && u.identifier === normalizedQueryPhone));
       let matched = !qNormalized;
@@ -1516,7 +1523,7 @@ app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => 
         else if (syncedNorm && syncedNorm.includes(qNormalized)) matched = true;
         else if (isExactPhoneMatch) matched = true;
         else if (scope === 'known' && canMatchPartialPhone && u.identifier.toLowerCase().includes(qNormalized)) matched = true;
-        else if (u.authMethod === 'phone' && canMatchPartialPhone && qDigits.length >= 4 && userDigits.includes(qDigits)) matched = true;
+        else if (u.authMethod === 'phone' && u.showPhoneNumber === true && qDigits.length >= 4 && userDigits.includes(qDigits)) matched = true;
       }
       return matched ? {user: u, synced, rank: getRank(usernameNorm, displayNorm, syncedNorm)} : null;
     })
@@ -1612,7 +1619,7 @@ app.post('/api/contacts/sync', authMiddleware, async (req: AuthedRequest, res) =
   res.json({
     syncedCount: me.syncedContacts.length,
     matched: matchedUsers.map(({user: u, synced}) => ({
-      ...toPublicUser(u),
+      ...sanitizeUser(u, me.id),
       isContact: true,
       contactName: synced.name,
       isSyncedContact: true,
@@ -1987,7 +1994,7 @@ app.post('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest, 
     return;
   }
   if (me.contactIds.includes(targetId) || Boolean(getSyncedContactForUser(me, target))) {
-    res.json({contact: {...toPublicUser(target), isContact: true, friendStatus: 'friends'}});
+    res.json({contact: {...sanitizeUser(target, me.id), isContact: true, friendStatus: 'friends'}});
     return;
   }
   if (!store.friendRequests) store.friendRequests = [];
@@ -2480,8 +2487,15 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     return;
   }
 
+  const messageId = typeof clientId === 'string' && clientId.trim() ? clientId.trim() : crypto.randomUUID();
+  const existingMsg = store.messages.find((item) => item.id === messageId && item.conversationId === conv.id && item.senderId === uid);
+  if (existingMsg) {
+    res.status(200).json({message: existingMsg});
+    return;
+  }
+
   const msg: StoredMessage = {
-    id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
+    id: messageId,
     conversationId: conv.id,
     senderId: uid,
     text: cleanText,
@@ -2494,7 +2508,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   };
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
-  scheduleSave();
+  scheduleSave(true);
 
   try {
     await flushSaveToSupabase();
@@ -2816,7 +2830,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
     id: story.id,
     clientId: story.clientId,
     userId: story.userId,
-    user: toPublicUser(user),
+    user: sanitizeUser(user, viewerId),
     text: story.text,
     attachment: story.attachment,
     audioAttachment: story.audioAttachment,
@@ -2833,7 +2847,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
           .map((id) => {
             const viewer = store.users.find((item) => item.id === id);
             return viewer
-              ? {userId: id, user: toPublicUser(viewer), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
+              ? {userId: id, user: sanitizeUser(viewer, viewerId), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
               : null;
           })
           .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
@@ -3302,7 +3316,7 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
   res.json({ok: true});
 });
 
-app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/stories/reply', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const targetId = typeof req.body?.userId === 'string' ? req.body.userId : '';
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
@@ -3346,6 +3360,13 @@ app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
   store.messages.push(message);
   conv.updatedAt = message.createdAt;
   scheduleSave(true);
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist story reply:', error);
+    res.status(503).json({error: 'Could not persist story reply. Please retry.'});
+    return;
+  }
   for (const memberId of conv.memberIds) {
     sendToUser(memberId, {type: 'message:created', message});
     sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conv, memberId)});
@@ -3438,7 +3459,7 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
         callId,
         conversationId,
         callType,
-        fromUser: toPublicUser(caller),
+        fromUser: sanitizeUser(caller, toUserId),
       });
     } else {
       callRecord.status = 'missed';
@@ -3524,7 +3545,7 @@ app.get('/api/calls', authMiddleware, (req: AuthedRequest, res) => {
       return {
         ...c,
         direction: c.callerId === uid ? 'outgoing' : 'incoming',
-        peer: peer ? toPublicUser(peer) : null,
+        peer: peer ? sanitizeUser(peer, uid) : null,
       };
     });
   res.json({calls});
@@ -3654,7 +3675,7 @@ wss.on('connection', (ws) => {
           callId,
           conversationId,
           callType,
-          fromUser: toPublicUser(caller),
+          fromUser: sanitizeUser(caller, toUserId),
         });
         sendToUser(senderId, {type: 'call:ringing', callId, toUserId});
       } else {

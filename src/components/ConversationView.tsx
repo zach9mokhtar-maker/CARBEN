@@ -942,6 +942,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
     const micDownAtRef = useRef(0);
     const micDownXRef = useRef(0);
     const micHoldCancelledRef = useRef(false);
+    const pendingReleaseRef = useRef<'send' | 'cancel' | null>(null);
     const skipNextMicClickRef = useRef(false);
     const [holdCancelling, setHoldCancelling] = useState(false);
 
@@ -1057,7 +1058,28 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         recorder.start(100);
         setRecordingSeconds(0);
         setIsRecording(true);
+        const pendingAction = pendingReleaseRef.current;
+        pendingReleaseRef.current = null;
+        if (pendingAction === 'cancel') {
+          cancelRecordingRef.current = true;
+          recorder.stop();
+        } else if (pendingAction === 'send') {
+          // Wait briefly so at least one audio frame is encoded before stopping
+          setTimeout(() => {
+            if (recorderRef.current === recorder && recorder.state === 'recording') {
+              setIsSendingAudio(true);
+              try {
+                recorder.requestData();
+              } catch {
+                // ignore if unsupported before stop
+              }
+              recorder.stop();
+            }
+          }, 180);
+        }
       } catch (error) {
+        pendingReleaseRef.current = null;
+        micHoldingRef.current = false;
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
         recordingStreamRef.current = null;
         setAudioSessionType('playback');
@@ -1091,6 +1113,53 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
       }
       recorder.stop();
     };
+
+    const finalizeMicRelease = (forceCancel = false) => {
+      const wasHolding = micHoldingRef.current;
+      if (!wasHolding && !isRecording) return;
+      micHoldingRef.current = false;
+      const shouldCancel = forceCancel || micHoldCancelledRef.current;
+      micHoldCancelledRef.current = false;
+      setHoldCancelling(false);
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state === 'recording') {
+        if (shouldCancel) {
+          cancelVoiceRecording();
+        } else {
+          sendVoiceRecording();
+        }
+        return;
+      }
+      if (startingRecordingRef.current) {
+        pendingReleaseRef.current = shouldCancel ? 'cancel' : 'send';
+      }
+    };
+
+    useEffect(() => {
+      if (!isRecording) return;
+      const handleWindowRelease = (event: Event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest?.('[data-voice-cancel="true"]')) return;
+        if (micHoldingRef.current || recorderRef.current?.state === 'recording') {
+          finalizeMicRelease(false);
+        }
+      };
+      const handleWindowCancel = () => {
+        if (micHoldingRef.current) {
+          finalizeMicRelease(true);
+        }
+      };
+      window.addEventListener('pointerup', handleWindowRelease, true);
+      window.addEventListener('touchend', handleWindowRelease, true);
+      window.addEventListener('pointercancel', handleWindowCancel, true);
+      window.addEventListener('touchcancel', handleWindowCancel, true);
+      return () => {
+        window.removeEventListener('pointerup', handleWindowRelease, true);
+        window.removeEventListener('touchend', handleWindowRelease, true);
+        window.removeEventListener('pointercancel', handleWindowCancel, true);
+        window.removeEventListener('touchcancel', handleWindowCancel, true);
+      };
+    }, [isRecording]);
 
     const handleDraftChange = (value: string) => {
       setDraft(value);
@@ -1176,6 +1245,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
               {isRecording && (
                 <button
                   type="button"
+                  data-voice-cancel="true"
                   onClick={cancelVoiceRecording}
                   disabled={isSendingAudio}
                   className="corben-action-tap flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-500/12 text-rose-500 hover:bg-rose-500/20 disabled:opacity-40"
@@ -1252,13 +1322,17 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         {/* Floating signature CORBEN morphing orb: Mic (hold to record, release to send) <-> Send/Check */}
         <button
           type={showSendOrb ? 'submit' : 'button'}
+          data-no-swipe="true"
+          style={{touchAction: 'none'}}
           onContextMenu={(event) => {
             if (!showSendOrb) event.preventDefault();
           }}
           onPointerDown={(event) => {
+            event.stopPropagation();
             if (showSendOrb || isBlocked || isSendingAudio || sending || uploading) return;
             if (event.pointerType === 'mouse' && event.button !== 0) return;
             skipNextMicClickRef.current = true;
+            pendingReleaseRef.current = null;
             micHoldingRef.current = true;
             micDownAtRef.current = Date.now();
             micDownXRef.current = event.clientX;
@@ -1272,6 +1346,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
             void startVoiceRecording();
           }}
           onPointerMove={(event) => {
+            event.stopPropagation();
             if (!micHoldingRef.current) return;
             const cancelled = Math.abs(event.clientX - micDownXRef.current) > 85;
             if (cancelled !== micHoldCancelledRef.current) {
@@ -1279,25 +1354,45 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
               setHoldCancelling(cancelled);
             }
           }}
-          onPointerUp={() => {
+          onPointerUp={(event) => {
+            event.stopPropagation();
+            finalizeMicRelease(false);
+          }}
+          onPointerCancel={(event) => {
+            event.stopPropagation();
+            // Do not cancel recording solely due to parent gesture interception;
+            // explicit slide-to-cancel is tracked by micHoldCancelledRef.
             if (!micHoldingRef.current) return;
-            micHoldingRef.current = false;
-            const heldMs = Date.now() - micDownAtRef.current;
-            const shouldCancel = micHoldCancelledRef.current;
+            finalizeMicRelease(micHoldCancelledRef.current);
+          }}
+          onTouchStart={(event) => {
+            event.stopPropagation();
+            if (showSendOrb || isBlocked || isSendingAudio || sending || uploading) return;
+            if (micHoldingRef.current || startingRecordingRef.current || isRecording) return;
+            const touch = event.touches[0];
+            skipNextMicClickRef.current = true;
+            pendingReleaseRef.current = null;
+            micHoldingRef.current = true;
+            micDownAtRef.current = Date.now();
+            micDownXRef.current = touch ? touch.clientX : 0;
             micHoldCancelledRef.current = false;
             setHoldCancelling(false);
-            if (shouldCancel) {
-              cancelVoiceRecording();
-            } else if (heldMs >= 350 && recorderRef.current?.state === 'recording') {
-              sendVoiceRecording();
+            void startVoiceRecording();
+          }}
+          onTouchMove={(event) => {
+            event.stopPropagation();
+            if (!micHoldingRef.current) return;
+            const touch = event.touches[0];
+            if (!touch) return;
+            const cancelled = Math.abs(touch.clientX - micDownXRef.current) > 85;
+            if (cancelled !== micHoldCancelledRef.current) {
+              micHoldCancelledRef.current = cancelled;
+              setHoldCancelling(cancelled);
             }
           }}
-          onPointerCancel={() => {
-            if (!micHoldingRef.current) return;
-            micHoldingRef.current = false;
-            micHoldCancelledRef.current = false;
-            setHoldCancelling(false);
-            cancelVoiceRecording();
+          onTouchEnd={(event) => {
+            event.stopPropagation();
+            finalizeMicRelease(false);
           }}
           onClick={() => {
             if (skipNextMicClickRef.current) {

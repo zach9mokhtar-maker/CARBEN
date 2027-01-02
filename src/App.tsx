@@ -100,14 +100,23 @@ function mergeMessages(
   localMessages: Message[],
   now = Date.now(),
   expectNonEmpty = false,
+  pendingSentIds?: Map<string, number>,
 ): Message[] {
   if (serverMessages.length === 0 && localMessages.length > 0 && expectNonEmpty) {
     return localMessages;
   }
   const merged = new Map(serverMessages.map((message) => [message.id, message]));
+  if (pendingSentIds) {
+    for (const serverMsg of serverMessages) {
+      pendingSentIds.delete(serverMsg.id);
+    }
+  }
   for (const local of localMessages) {
-    const isPendingMedia = Boolean(local.attachment?.url.startsWith('blob:')) && now - local.createdAt <= 60_000;
-    if (!merged.has(local.id) && (Boolean(local.callType && local.callStatus) || now - local.createdAt <= 15_000 || isPendingMedia)) {
+    if (merged.has(local.id)) continue;
+    const isTrackedPending = Boolean(pendingSentIds && pendingSentIds.has(local.id));
+    const isPendingMedia = Boolean(local.attachment?.url.startsWith('blob:')) && now - local.createdAt <= 120_000;
+    const isRecentLocal = now - local.createdAt <= 120_000;
+    if (isTrackedPending || Boolean(local.callType && local.callStatus) || isRecentLocal || isPendingMedia) {
       merged.set(local.id, local);
     }
   }
@@ -120,7 +129,7 @@ function sameAttachment(left: Message['attachment'], right: Message['attachment'
 }
 
 function samePublicUser(left: PublicUser, right: PublicUser): boolean {
-  return left.id === right.id && left.identifier === right.identifier && left.authMethod === right.authMethod &&
+  return left.id === right.id && left.identifier === right.identifier && left.phone === right.phone && left.authMethod === right.authMethod &&
     left.displayName === right.displayName && left.username === right.username && left.bio === right.bio &&
     left.avatarColor === right.avatarColor && left.avatarUrl === right.avatarUrl && left.language === right.language &&
     left.online === right.online && left.lastSeen === right.lastSeen && left.createdAt === right.createdAt &&
@@ -549,6 +558,7 @@ export default function App() {
   const [stories, setStories] = useState<Story[]>([]);
   const deletedStoryIdsRef = useRef(new Set<string>());
   const pendingStoriesRef = useRef(new Map<string, Story>());
+  const pendingSentMessageIdsRef = useRef(new Map<string, number>());
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1260,7 +1270,7 @@ export default function App() {
               const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
               setLoadedConvIds((prev) => (prev.has(target.id) ? prev : new Set(prev).add(target.id)));
               setMessagesByConv((prev) => {
-                const merged = mergeMessages(filtered, prev[target.id] || [], Date.now(), Boolean(target.lastMessage));
+                const merged = mergeMessages(filtered, prev[target.id] || [], Date.now(), Boolean(target.lastMessage), pendingSentMessageIdsRef.current);
                 if (sameMessages(prev[target.id] || [], merged)) return prev;
                 saveLocalMessagesSync(target.id, merged);
                 if (currentUserIdRef.current) {
@@ -1478,7 +1488,7 @@ export default function App() {
           const activeSummary = list.find((item) => item.id === currentConvId);
           setLoadedConvIds((prev) => (prev.has(currentConvId) ? prev : new Set(prev).add(currentConvId)));
           setMessagesByConv((prev) => {
-            const merged = mergeMessages(filtered, prev[currentConvId] || [], now, Boolean(activeSummary?.lastMessage));
+            const merged = mergeMessages(filtered, prev[currentConvId] || [], now, Boolean(activeSummary?.lastMessage), pendingSentMessageIdsRef.current);
             if (sameMessages(prev[currentConvId] || [], merged)) return prev;
             saveLocalMessagesSync(currentConvId, merged);
             void saveCachedConversationMessages(currentUser.id, currentConvId, merged);
@@ -1570,7 +1580,7 @@ export default function App() {
       const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
       setLoadedConvIds((prev) => (prev.has(conv.id) ? prev : new Set(prev).add(conv.id)));
       setMessagesByConv((prev) => {
-        const merged = mergeMessages(filtered, prev[conv.id] || [], now, Boolean(conv.lastMessage));
+        const merged = mergeMessages(filtered, prev[conv.id] || [], now, Boolean(conv.lastMessage), pendingSentMessageIdsRef.current);
         if (sameMessages(prev[conv.id] || [], merged)) return prev;
         saveLocalMessagesSync(conv.id, merged);
         if (currentUserIdRef.current) {
@@ -2258,6 +2268,7 @@ export default function App() {
   );
   const handleMessageSent = useCallback((message: Message) => {
     deletedMessageIdsRef.current.delete(message.id);
+    pendingSentMessageIdsRef.current.set(message.id, Date.now());
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
       const next = current.some((item) => item.id === message.id)
@@ -2290,6 +2301,7 @@ export default function App() {
     });
   }, []);
   const handleOptimisticMessageDiscard = useCallback((conversationId: string, messageId: string) => {
+    pendingSentMessageIdsRef.current.delete(messageId);
     setMessagesByConv((prev) => {
       const current = prev[conversationId] || [];
       const next = current.filter((message) => message.id !== messageId);

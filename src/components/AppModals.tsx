@@ -1074,7 +1074,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.contactName || u.displayName}</div>
-                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{!u.isSyncedContact && u.identifier && (u.authMethod !== 'phone' || u.showPhoneNumber === true) ? ` · ${u.identifier}` : ''}</div>
+                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{!u.isSyncedContact && (u.authMethod !== 'phone' ? Boolean(u.identifier) : (u.showPhoneNumber === true && Boolean(u.phone))) ? ` · ${u.authMethod === 'phone' ? u.phone : u.identifier}` : ''}</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1267,9 +1267,9 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           <p className="mt-0.5 text-[13px] font-medium text-[#5f6e8d] dark:text-slate-300/80" dir="ltr">
             @{profile.username}
           </p>
-          {profile.authMethod === 'phone' && profile.showPhoneNumber === true && profile.identifier && (
+          {profile.authMethod === 'phone' && profile.showPhoneNumber === true && Boolean(profile.phone) && (
             <p className="mt-0.5 text-[12px] font-medium text-[#5f6e8d]/85 dark:text-slate-300/70 tabular-nums" dir="ltr">
-              {profile.identifier}
+              {profile.phone}
             </p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">

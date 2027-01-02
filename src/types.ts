@@ -11,6 +11,7 @@ export type FriendStatus = 'none' | 'friends' | 'incoming' | 'outgoing';
 export interface PublicUser {
   id: string;
   identifier: string;
+  phone?: string;
   authMethod: AuthMethod;
   displayName: string;
   username: string;
