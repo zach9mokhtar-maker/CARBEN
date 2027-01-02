@@ -27,8 +27,8 @@ export const Avatar: React.FC<AvatarProps> = ({
   showOfflineDot = false,
 }) => {
   const initial = (name || '?').trim().charAt(0).toUpperCase();
-  const badgeSize = size >= 90 ? 20 : size >= 58 ? 16 : 14;
-  const iconSize = badgeSize - 4;
+  const badgeSize = size >= 90 ? 26 : size >= 58 ? 20 : 17;
+  const iconSize = size >= 90 ? 19 : size >= 58 ? 15 : 12;
   return (
     <div
       className={`relative shrink-0 rounded-full flex items-center justify-center font-bold text-white shadow-inner select-none ${className}`}
@@ -38,13 +38,13 @@ export const Avatar: React.FC<AvatarProps> = ({
       {!isGroup && (online || showOfflineDot) && (
         <span
           aria-label={online ? 'Online' : 'Offline'}
-          className="absolute bottom-0 end-0 flex items-center justify-center rounded-full bg-[#edf0f6] shadow-xs dark:bg-[#151c38]"
+          className="absolute -bottom-0.5 -end-0.5 flex items-center justify-center rounded-full bg-white shadow-xs ring-[1.5px] ring-[#edf0f6] dark:bg-[#1a2444] dark:ring-[#151c38]"
           style={{width: badgeSize, height: badgeSize}}
         >
           {online ? (
             <PresenceStatusIcon status={presenceStatus} size={iconSize} />
           ) : (
-            <OfflinePresenceIcon size={iconSize} />
+            <OfflinePresenceIcon size={Math.max(10, iconSize - 2)} />
           )}
         </span>
       )}
