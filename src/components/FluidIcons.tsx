@@ -28,25 +28,23 @@ export const FluidContactsIcon: React.FC<FluidIconProps> = ({active = false, cla
   </svg>
 );
 
-export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-[21px] w-[21px]'}) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-5 w-5'}) => (
+  <svg
+    viewBox="0 0 24 24"
+    width="20"
+    height="20"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={active ? 1.5 : 1.6}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
     <path
-      d="M6.4 4.2L8.9 4.5C9.6 4.6 10.2 5.1 10.4 5.8L11 8.1C11.2 8.7 11 9.4 10.5 9.9L9.1 11.2C10.2 13.3 11.9 15 14 16.1L15.3 14.7C15.8 14.2 16.5 14 17.1 14.2L19.4 14.8C20.1 15 20.6 15.6 20.7 16.3L21 18.8C21.1 19.8 20.3 20.7 19.2 20.7C11.2 20.7 4.5 14 4.5 6C4.5 4.9 5.4 4.1 6.4 4.2Z"
+      d="M6.5 4.2c.8-.8 2.1-.8 2.9 0l1.6 1.6c.7.7.8 1.9.1 2.7l-.9 1.1c-.4.5-.4 1.2 0 1.7 1.1 1.4 2.4 2.7 3.8 3.8.5.4 1.2.4 1.7 0l1.1-.9c.8-.7 2-.6 2.7.1l1.6 1.6c.8.8.8 2.1 0 2.9-1.4 1.4-3.6 1.9-5.5 1.1-3.9-1.6-7.2-4.9-8.8-8.8-.8-1.9-.3-4.1 1.1-5.5z"
       fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={active ? 1.3 : 1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
     />
-    {active && (
-      <path
-        d="M14.5 5.2C16.8 5.5 18.7 7.4 19 9.7"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        opacity="0.78"
-      />
-    )}
   </svg>
 );
 
@@ -110,25 +108,23 @@ export const FluidSendIcon: React.FC<{className?: string; rtl?: boolean}> = ({cl
   </svg>
 );
 
-export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-[20px] w-[20px]'}) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <rect
-      x="3.2"
-      y="6.2"
-      width="12.6"
-      height="11.6"
-      rx="3.8"
-      fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={active ? 1.3 : 1.9}
-    />
+export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-5 w-5'}) => (
+  <svg
+    viewBox="0 0 24 24"
+    width="20"
+    height="20"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={active ? 1.5 : 1.6}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <rect x="2.5" y="6" width="13.5" height="12" rx="4" fill={active ? 'currentColor' : 'none'} />
     <path
-      d="M15.8 10.2L19.4 8.1C20.2 7.6 21.1 8.2 21.1 9.1V14.9C21.1 15.8 20.2 16.4 19.4 15.9L15.8 13.8"
+      d="M16 10.2l3.8-2.3c.8-.5 1.7.1 1.7 1v6.2c0 .9-.9 1.5-1.7 1L16 13.8"
       fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={active ? 1.3 : 1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
     />
   </svg>
 );

@@ -1048,22 +1048,33 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           aria-label={isRtl ? 'إجراءات التواصل' : 'Contact actions'}
           className="mt-6 grid grid-cols-3 gap-2 rounded-[22px] border border-white/70 bg-white/75 p-2 shadow-[0_14px_38px_rgba(20,29,60,0.14)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/85"
         >
-          {([
-            {id: 'msg', icon: MessageCircle, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
-            {id: 'audio', icon: Phone, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
-            {id: 'video', icon: Video, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
-          ] as const).map(({id, icon: Icon, label, onClick}) => (
-            <button
-              key={id}
-              type="button"
-              onClick={onClick}
-              disabled={blockedByMe || blockedByThem}
-              className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-2 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
-            >
-              <Icon size={20} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
-              <span className="max-w-full truncate leading-[1.25]">{label}</span>
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={onMessage}
+            disabled={blockedByMe || blockedByThem}
+            className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-3 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
+          >
+            <MessageCircle size={20} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+            <span className="max-w-full truncate leading-[1.25]">{isRtl ? 'رسالة' : 'Message'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onCall('audio')}
+            disabled={blockedByMe || blockedByThem}
+            className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-3 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
+          >
+            <FluidCallsIcon className="h-5 w-5" />
+            <span className="max-w-full truncate leading-[1.25]">{isRtl ? 'مكالمة' : 'Call'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onCall('video')}
+            disabled={blockedByMe || blockedByThem}
+            className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-3 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
+          >
+            <FluidVideoIcon className="h-5 w-5" />
+            <span className="max-w-full truncate leading-[1.25]">{isRtl ? 'فيديو' : 'Video'}</span>
+          </button>
         </div>
 
         {/* Shared media section */}
@@ -1209,7 +1220,7 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t
                     }}
                     className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
                   >
-                    {c.type === 'video' ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                    {c.type === 'video' ? <FluidVideoIcon className="h-5 w-5" /> : <FluidCallsIcon className="h-5 w-5" />}
                   </button>
                 )}
               </div>

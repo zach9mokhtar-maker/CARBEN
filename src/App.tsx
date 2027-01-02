@@ -2286,7 +2286,7 @@ export default function App() {
             >
               <FluidReadIcon unread={false} className="h-[21px] w-[21px]" />
               <span className="max-w-full truncate leading-tight">
-                {isRtl ? 'تحديد كمقروء' : 'Mark Read'}
+                {isRtl ? 'تحديد كمقروء' : 'Mark as Read'}
               </span>
             </button>
             <button
