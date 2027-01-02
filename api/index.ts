@@ -365,16 +365,35 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
   }
 }
 
-async function syncFromSupabase() {
+let lastCloudSyncAt = 0;
+let syncInProgress: Promise<void> | null = null;
+const SEARCH_CLOUD_SYNC_TTL_MS = 15_000;
+
+async function syncFromSupabase(force = true) {
   if (isDirty || saveInProgress) return;
-  const cloud = await fetchLatestCloudStore();
-  if (cloud && !isDirty && !saveInProgress) {
-    const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
-    store = {
-      ...cloud,
-      deletedStoryIds,
-      stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
-    };
+  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < SEARCH_CLOUD_SYNC_TTL_MS) {
+    return;
+  }
+  if (syncInProgress) {
+    await syncInProgress;
+    return;
+  }
+  syncInProgress = (async () => {
+    const cloud = await fetchLatestCloudStore();
+    if (cloud && !isDirty && !saveInProgress) {
+      const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+      store = {
+        ...cloud,
+        deletedStoryIds,
+        stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
+      };
+      lastCloudSyncAt = Date.now();
+    }
+  })();
+  try {
+    await syncInProgress;
+  } finally {
+    syncInProgress = null;
   }
 }
 
@@ -389,6 +408,7 @@ async function ensureLoaded(): Promise<void> {
     deletedStoryIds,
     stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
   };
+  lastCloudSyncAt = Date.now();
 }
 
 function scheduleSave() {
@@ -439,7 +459,10 @@ async function flushSaveToSupabase(): Promise<void> {
           },
           body: JSON.stringify({id: 'main', data: store}),
         });
-        if (res.ok) return;
+        if (res.ok) {
+          lastCloudSyncAt = Date.now();
+          return;
+        }
         lastError = new Error(`Supabase save failed with HTTP ${res.status}`);
         console.error(`Supabase save attempt ${attempt} failed:`, lastError.message);
       } catch (err) {
@@ -831,7 +854,8 @@ function sanitizeFileName(raw: string): string {
 const app = express();
 app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  await syncFromSupabase();
+  const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
+  await syncFromSupabase(!isFastSearch);
 
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
@@ -1244,37 +1268,53 @@ app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, re
 });
 
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
-  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const q = rawQ.toLowerCase();
-  const qUsername = q.replace(/^@/, '');
-  const qDigits = q.replace(/\D/g, '');
+  const rawQ = typeof req.query.q === 'string' ? req.query.q : '';
+  const qNormalized = rawQ.trim().replace(/^@+/, '').toLowerCase();
+  const qRawLower = rawQ.trim().toLowerCase();
+  const qDigits = qNormalized.replace(/\D/g, '');
   const scope = req.query.scope === 'discover' ? 'discover' : 'known';
   const me = store.users.find((u) => u.id === req.userId)!;
   const knownIds = getVisibleKnownIds(me);
 
-  if (scope === 'discover' && !qUsername) {
+  if (scope === 'discover' && !qNormalized) {
     res.json({users: []});
     return;
   }
 
-  const matches = store.users
+  const getRank = (u: StoredUser, username: string, synced?: SyncedPhoneContact): number => {
+    if (!qNormalized) return 5;
+    const display = u.displayName.toLowerCase();
+    const syncedName = synced?.name.toLowerCase() || '';
+    if (username === qNormalized) return 0;
+    if (username.startsWith(qNormalized)) return 1;
+    if (display === qNormalized || display === qRawLower) return 2;
+    if (display.startsWith(qNormalized) || display.startsWith(qRawLower)) return 3;
+    if (syncedName && (syncedName === qNormalized || syncedName.startsWith(qNormalized))) return 3;
+    if (username.includes(qNormalized) || display.includes(qNormalized)) return 4;
+    return 5;
+  };
+
+  const candidates = store.users
     .filter((u) => u.id !== me.id)
     .filter((u) => !usersBlockEachOther(me.id, u.id))
     .filter((u) => (scope === 'discover' ? true : knownIds.has(u.id)))
-    .filter((u) => {
-      if (!q) return true;
+    .map((u) => {
       const username = (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase();
       const synced = getSyncedContactForUser(me, u);
-      if (u.displayName.toLowerCase().includes(q)) return true;
-      if (username.includes(qUsername)) return true;
-      if (synced && synced.name.toLowerCase().includes(q)) return true;
-      if (scope === 'known' && u.identifier.toLowerCase().includes(q)) return true;
-      if (qDigits.length >= 7 && u.identifier.replace(/\D/g, '').includes(qDigits)) return true;
-      return false;
+      let matched = !qNormalized;
+      if (!matched) {
+        if (username.includes(qNormalized)) matched = true;
+        else if (u.displayName.toLowerCase().includes(qNormalized) || u.displayName.toLowerCase().includes(qRawLower)) matched = true;
+        else if (synced && (synced.name.toLowerCase().includes(qNormalized) || synced.name.toLowerCase().includes(qRawLower))) matched = true;
+        else if (scope === 'known' && u.identifier.toLowerCase().includes(qRawLower)) matched = true;
+        else if (u.authMethod === 'phone' && qDigits.length >= 4 && u.identifier.replace(/\D/g, '').includes(qDigits)) matched = true;
+      }
+      return matched ? {user: u, synced, rank: getRank(u, username, synced)} : null;
     })
+    .filter((item): item is {user: StoredUser; synced: SyncedPhoneContact | undefined; rank: number} => Boolean(item))
+    .sort((a, b) => a.rank - b.rank || a.user.displayName.localeCompare(b.user.displayName))
     .slice(0, 30)
-    .map((u) => {
-      const synced = getSyncedContactForUser(me, u);
+    .map(({user: u, synced}) => {
       const relation = getFriendRelation(me, u);
       return {
         ...toPublicUser(u),
@@ -1285,7 +1325,7 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
         pendingRequestId: relation.pendingRequestId,
       };
     });
-  res.json({users: matches});
+  res.json({users: candidates});
 });
 
 app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {

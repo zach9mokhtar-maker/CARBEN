@@ -110,8 +110,8 @@ export const api = {
       body: JSON.stringify(patch),
     });
   },
-  searchUsers(q: string, scope: 'known' | 'discover' = 'known') {
-    return apiRequest<{users: PublicUser[]}>(`/api/users/search?q=${encodeURIComponent(q)}&scope=${scope}`);
+  searchUsers(q: string, scope: 'known' | 'discover' = 'known', signal?: AbortSignal) {
+    return apiRequest<{users: PublicUser[]}>(`/api/users/search?q=${encodeURIComponent(q)}&scope=${scope}`, {signal});
   },
   getUserProfile(userId: string) {
     return apiRequest<{user: PublicUser; blockedByMe: boolean; blockedByThem: boolean}>(`/api/user/${encodeURIComponent(userId)}/profile`);

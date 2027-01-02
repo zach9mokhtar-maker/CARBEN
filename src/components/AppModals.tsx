@@ -90,6 +90,8 @@ interface PeopleModalProps {
   onRequestAdded?: (request: FriendRequest) => void;
   onOptimisticRemoveRequest?: (requestId: string, list: 'incoming' | 'outgoing') => FriendRequest | undefined;
   onRestoreRequest?: (request: FriendRequest, list: 'incoming' | 'outgoing') => void;
+  onOptimisticFriendAccepted?: (user: PublicUser) => void;
+  onRollbackFriendAccepted?: (userId: string) => void;
   onConversationCreated?: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
@@ -106,6 +108,8 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   onRequestAdded,
   onOptimisticRemoveRequest,
   onRestoreRequest,
+  onOptimisticFriendAccepted,
+  onRollbackFriendAccepted,
   onConversationCreated,
   onOpenProfile,
 }) => {
@@ -137,23 +141,27 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     const id = setTimeout(() => {
       api
-        .searchUsers(trimmed, 'discover')
+        .searchUsers(trimmed, 'discover', controller.signal)
         .then((res) => {
-          if (!cancelled) setResults(res.users);
+          if (!cancelled) {
+            setResults(res.users);
+            setLoading(false);
+          }
         })
-        .catch(() => {
-          if (!cancelled) setResults([]);
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
+        .catch((err: unknown) => {
+          if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
+          setResults([]);
+          setLoading(false);
         });
     }, 200);
     return () => {
       cancelled = true;
       clearTimeout(id);
+      controller.abort();
     };
   }, [open, tab, query]);
 
@@ -221,8 +229,12 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
     const list: 'incoming' | 'outgoing' = action === 'cancel' ? 'outgoing' : 'incoming';
     const removedRequest = onOptimisticRemoveRequest?.(requestId, list);
     const prevResult = userId ? results.find((item) => item.id === userId) : undefined;
+    const acceptedUser = action === 'accept' ? (removedRequest?.user || prevResult) : undefined;
 
-    // Instant optimistic UI update
+    // Instant optimistic UI update (0ms)
+    if (acceptedUser && onOptimisticFriendAccepted) {
+      onOptimisticFriendAccepted({...acceptedUser, isContact: true, friendStatus: 'friends', pendingRequestId: undefined});
+    }
     if (userId) {
       setResults((prev) => prev.map((item) => (
         item.id === userId
@@ -244,6 +256,9 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
       }
     } catch (err) {
       // Roll back optimistic state on genuine failure
+      if (acceptedUser && onRollbackFriendAccepted) {
+        onRollbackFriendAccepted(acceptedUser.id);
+      }
       if (removedRequest && onRestoreRequest) {
         onRestoreRequest(removedRequest, list);
       }
@@ -765,6 +780,7 @@ interface ContactsModalProps {
   onOpenPeople: () => void;
   onToggleContact: (user: PublicUser) => Promise<void>;
   stories: Story[];
+  optimisticContacts?: PublicUser[];
   onOpenProfile: (user: PublicUser) => void;
 }
 
@@ -777,6 +793,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   onOpenPeople,
   onToggleContact,
   stories,
+  optimisticContacts = [],
   onOpenProfile,
 }) => {
   const [contacts, setContacts] = useState<PublicUser[]>([]);
@@ -793,15 +810,21 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
     }
     return state;
   }, [stories]);
+  const mergedContacts = useMemo(() => {
+    const byId = new Map<string, PublicUser>();
+    for (const c of optimisticContacts) byId.set(c.id, c);
+    for (const c of contacts) byId.set(c.id, c);
+    return Array.from(byId.values());
+  }, [contacts, optimisticContacts]);
   const visibleContacts = useMemo(() => {
-    const needle = query.trim().toLowerCase().replace(/^@/, '');
-    if (!needle) return contacts;
-    return contacts.filter((user) =>
+    const needle = query.trim().toLowerCase().replace(/^@+/, '');
+    if (!needle) return mergedContacts;
+    return mergedContacts.filter((user) =>
       user.username.toLowerCase().includes(needle) ||
       user.displayName.toLowerCase().includes(needle) ||
       (user.contactName || '').toLowerCase().includes(needle),
     );
-  }, [contacts, query]);
+  }, [mergedContacts, query]);
 
   const loadContacts = () => {
     setLoading(true);

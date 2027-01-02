@@ -446,6 +446,7 @@ export default function App() {
   const [userSearchResults, setUserSearchResults] = useState<PublicUser[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
+  const [optimisticContacts, setOptimisticContacts] = useState<PublicUser[]>([]);
   const [profileViewer, setProfileViewer] = useState<PublicUser | null>(null);
   const [chatSelectionMode, setChatSelectionMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
@@ -2470,6 +2471,12 @@ export default function App() {
             setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
           }
         }}
+        onOptimisticFriendAccepted={(user) => {
+          setOptimisticContacts((prev) => [user, ...prev.filter((item) => item.id !== user.id)]);
+        }}
+        onRollbackFriendAccepted={(userId) => {
+          setOptimisticContacts((prev) => prev.filter((item) => item.id !== userId));
+        }}
         onConversationCreated={(conv) => {
           setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
         }}
@@ -2509,10 +2516,15 @@ export default function App() {
         onStartCall={(u, type) => void startCallWithUser(u, type)}
         onOpenPeople={() => setShowPeople(true)}
         onToggleContact={async (u) => {
-          if (u.isContact) await api.removeContact(u.id);
-          else await api.addContact(u.id);
+          if (u.isContact) {
+            setOptimisticContacts((prev) => prev.filter((item) => item.id !== u.id));
+            await api.removeContact(u.id);
+          } else {
+            await api.addContact(u.id);
+          }
         }}
         stories={stories}
+        optimisticContacts={optimisticContacts}
         onOpenProfile={setProfileViewer}
       />
 
