@@ -1573,6 +1573,8 @@ interface ConversationViewProps {
   onMessageUpdated: (msg: Message) => void;
   onDeleteMessage: (msgId: string, scope: 'me' | 'other' | 'everyone') => void;
   onDeleteMessages: (msgIds: string[], scope: 'me' | 'other' | 'everyone') => void;
+  onMutationStart?: () => void;
+  onMutationEnd?: () => void;
 }
 
 function formatCallDuration(seconds: number) {
@@ -1607,6 +1609,8 @@ export const ConversationView = React.memo(({
   onMessageUpdated,
   onDeleteMessage,
   onDeleteMessages,
+  onMutationStart,
+  onMutationEnd,
 }: ConversationViewProps) => {
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -2028,13 +2032,16 @@ export const ConversationView = React.memo(({
       setEditTarget(null);
       setReplyTo(null);
       onMessageUpdated({...target, text, editedAt: Date.now()});
+      onMutationStart?.();
       void api.editMessage(conversation.id, target.id, text).then(
         ({message}) => onMessageUpdated(message),
         (err: unknown) => {
           onMessageUpdated({...target, text: previousText, editedAt: previousEditedAt});
           setError(err instanceof Error ? err.message : 'Failed to edit');
         },
-      );
+      ).finally(() => {
+        onMutationEnd?.();
+      });
       return true;
     }
 
@@ -2052,6 +2059,7 @@ export const ConversationView = React.memo(({
     setReplyTo(null);
     onMessageSent(optimisticMessage);
     setSending(false);
+    onMutationStart?.();
 
     void api.sendMessage(conversation.id, {
       text,
@@ -2065,9 +2073,11 @@ export const ConversationView = React.memo(({
         onOptimisticMessageDiscard(conversation.id, tempId);
         setError(err instanceof Error ? err.message : 'Failed to send');
       },
-    );
+    ).finally(() => {
+      onMutationEnd?.();
+    });
     return true;
-  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onMessageUpdated, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onMessageUpdated, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
 
   const handleFilePick = useCallback(async (file: File, draft: string) => {
     if (editTarget) return false;
@@ -2128,6 +2138,7 @@ export const ConversationView = React.memo(({
           throw new Error(t.fileTooLarge);
         }
 
+        onMutationStart?.();
         const base64 = await blobToBase64(prepared.blob);
         const uploaded = await api.uploadFile(prepared.name, prepared.mimeType, base64);
         cacheLocalMediaUrl([uploaded.id, uploaded.url], previewUrl);
@@ -2145,11 +2156,13 @@ export const ConversationView = React.memo(({
       } catch (err) {
         onOptimisticMessageDiscard(conversation.id, optimisticId);
         setError(err instanceof Error ? err.message : 'Upload failed');
+      } finally {
+        onMutationEnd?.();
       }
     })();
 
     return true;
-  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
 
   const handleAudioSend = useCallback(async (blob: Blob, mimeType: string, durationSeconds: number) => {
     if (editTarget) return false;
@@ -2214,6 +2227,7 @@ export const ConversationView = React.memo(({
     setUploading(false);
 
     void (async () => {
+      onMutationStart?.();
       try {
         const base64 = await blobToBase64(typedBlob);
         const audioDataUrl = `data:${normalizedMimeType};base64,${base64}`;
@@ -2234,11 +2248,13 @@ export const ConversationView = React.memo(({
       } catch (err) {
         onOptimisticMessageDiscard(conversation.id, optimisticId);
         setError(err instanceof Error ? err.message : 'Could not send voice message');
+      } finally {
+        onMutationEnd?.();
       }
     })();
 
     return true;
-  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
@@ -2335,10 +2351,13 @@ export const ConversationView = React.memo(({
   const deleteFromMenu = (message: Message, scope: 'me' | 'other' | 'everyone') => {
     closeMessageMenu();
     setError(null);
+    onMutationStart?.();
     onDeleteMessage(message.id, scope);
     void api.deleteMessage(conversation.id, message.id, scope).catch((err: unknown) => {
       onMessageSent(message);
       setError(err instanceof Error ? err.message : 'Failed to delete message');
+    }).finally(() => {
+      onMutationEnd?.();
     });
   };
   const showCopiedToast = () => {
@@ -3297,10 +3316,13 @@ export const ConversationView = React.memo(({
                   const ids = targets.map((m) => m.id);
                   exitSelectionMode();
                   setError(null);
+                  onMutationStart?.();
                   onDeleteMessages(ids, 'me');
                   void api.bulkDeleteMessages(conversation.id, ids, 'me').catch((err: unknown) => {
                     for (const target of targets) onMessageSent(target);
                     setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                  }).finally(() => {
+                    onMutationEnd?.();
                   });
                 }}
                 className="corben-action-tap w-full min-h-[58px] px-3.5 py-2.5 rounded-[22px] bg-white/85 hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-black/[0.06] dark:border-white/10 text-[#141d3c] dark:text-white flex items-center gap-3 text-start transition"
@@ -3328,10 +3350,13 @@ export const ConversationView = React.memo(({
                       const ids = targets.map((m) => m.id);
                       exitSelectionMode();
                       setError(null);
+                      onMutationStart?.();
                       onDeleteMessages(ids, 'everyone');
                       void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
                         for (const target of targets) onMessageSent(target);
                         setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      }).finally(() => {
+                        onMutationEnd?.();
                       });
                     }}
                     className="corben-action-tap w-full min-h-[58px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 border border-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
@@ -3362,10 +3387,13 @@ export const ConversationView = React.memo(({
                       const ids = targets.map((m) => m.id);
                       exitSelectionMode();
                       setError(null);
+                      onMutationStart?.();
                       onDeleteMessages(ids, 'other');
                       void api.bulkDeleteMessages(conversation.id, ids, 'other').catch((err: unknown) => {
                         for (const target of targets) onMessageSent(target);
                         setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      }).finally(() => {
+                        onMutationEnd?.();
                       });
                     }}
                     className="corben-action-tap w-full min-h-[58px] px-3.5 py-2.5 rounded-[22px] bg-amber-500/10 hover:bg-amber-500/16 border border-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center gap-3 text-start transition"

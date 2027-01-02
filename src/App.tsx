@@ -95,6 +95,30 @@ const RTC_CONFIG: RTCConfiguration = {
   ],
 };
 
+const DELETED_CHATS_STORAGE_KEY = 'corben_deleted_chats';
+const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
+
+function loadTombstoneSet(key: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveTombstoneSet(key: string, set: Set<string>): void {
+  try {
+    const arr = Array.from(set).slice(-5000);
+    localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function mergeMessages(
   serverMessages: Message[],
   localMessages: Message[],
@@ -602,16 +626,35 @@ export default function App() {
 
   const friendMutationsInFlightRef = useRef(0);
   const lastFriendMutationAtRef = useRef(0);
+  const mutationGenerationRef = useRef(0);
+  const inFlightMutationsCountRef = useRef(0);
+
+  const beginMutation = useCallback(() => {
+    mutationGenerationRef.current += 1;
+    inFlightMutationsCountRef.current += 1;
+    return mutationGenerationRef.current;
+  }, []);
+
+  const endMutation = useCallback(() => {
+    inFlightMutationsCountRef.current = Math.max(0, inFlightMutationsCountRef.current - 1);
+    mutationGenerationRef.current += 1;
+  }, []);
+
+  const bumpMutationGeneration = useCallback(() => {
+    mutationGenerationRef.current += 1;
+  }, []);
 
   const loadFriendRequests = useCallback(async () => {
     if (!getAuthToken()) return;
-    if (friendMutationsInFlightRef.current > 0) return;
+    if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
     if (Date.now() - lastFriendMutationAtRef.current < 5000) return;
     const requestedAt = Date.now();
+    const pollGen = mutationGenerationRef.current;
     try {
       const {incoming, outgoing} = await api.getFriendRequests();
       // Ignore stale responses if a mutation started or finished while this GET was in flight.
-      if (friendMutationsInFlightRef.current > 0) return;
+      if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
+      if (mutationGenerationRef.current !== pollGen) return;
       if (lastFriendMutationAtRef.current >= requestedAt || Date.now() - lastFriendMutationAtRef.current < 5000) return;
       setIncomingRequests((prev) => (sameFriendRequests(prev, incoming) ? prev : incoming));
       setOutgoingRequests((prev) => (sameFriendRequests(prev, outgoing) ? prev : outgoing));
@@ -661,7 +704,33 @@ export default function App() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<ActiveCallState | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
-  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const deletedChatIdsRef = useRef<Set<string>>(loadTombstoneSet(DELETED_CHATS_STORAGE_KEY));
+  const deletedMessageIdsRef = useRef<Set<string>>(loadTombstoneSet(DELETED_MSGS_STORAGE_KEY));
+  const tombstoneChatIds = useCallback((ids: string[]) => {
+    let changed = false;
+    for (const id of ids) {
+      if (id && !deletedChatIdsRef.current.has(id)) {
+        deletedChatIdsRef.current.add(id);
+        changed = true;
+      }
+    }
+    if (changed) saveTombstoneSet(DELETED_CHATS_STORAGE_KEY, deletedChatIdsRef.current);
+  }, []);
+  const clearChatTombstone = useCallback((id: string) => {
+    if (deletedChatIdsRef.current.delete(id)) {
+      saveTombstoneSet(DELETED_CHATS_STORAGE_KEY, deletedChatIdsRef.current);
+    }
+  }, []);
+  const tombstoneMessageIds = useCallback((ids: string[]) => {
+    let changed = false;
+    for (const id of ids) {
+      if (id && !deletedMessageIdsRef.current.has(id)) {
+        deletedMessageIdsRef.current.add(id);
+        changed = true;
+      }
+    }
+    if (changed) saveTombstoneSet(DELETED_MSGS_STORAGE_KEY, deletedMessageIdsRef.current);
+  }, []);
   const prefetchedConvIdsRef = useRef<Set<string>>(new Set());
   const cacheHydratedUserIdRef = useRef<string | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
@@ -1102,6 +1171,7 @@ export default function App() {
 
         if (type === 'conversation:updated' && data.conversation) {
           const conv = data.conversation as Conversation;
+          if (deletedChatIdsRef.current.has(conv.id)) return;
           setConversations((prev) => {
             const existing = prev.find((item) => item.id === conv.id);
             if (existing && sameConversation(existing, conv)) return prev;
@@ -1110,6 +1180,8 @@ export default function App() {
           });
         } else if (type === 'conversation:removed' || type === 'conversation:deleted') {
           const convId = String(data.conversationId || '');
+          if (convId) tombstoneChatIds([convId]);
+          bumpMutationGeneration();
           setConversations((prev) => prev.filter((c) => c.id !== convId));
           setMessagesByConv((prev) => {
             if (!(convId in prev)) return prev;
@@ -1127,6 +1199,7 @@ export default function App() {
           }
         } else if (type === 'message:created' && data.message) {
           const msg = data.message as Message;
+          if (deletedMessageIdsRef.current.has(msg.id) || deletedChatIdsRef.current.has(msg.conversationId)) return;
           if (msg.senderId !== currentUser.id) {
             if (localStorage.getItem('corben_calls_sound') !== 'false') playChime();
             if (document.hidden && localStorage.getItem('corben_browser_alerts') === 'true' && 'Notification' in window && Notification.permission === 'granted') {
@@ -1143,6 +1216,7 @@ export default function App() {
           }
         } else if (type === 'message:updated' && data.message) {
           const message = data.message as Message;
+          if (deletedMessageIdsRef.current.has(message.id)) return;
           setMessagesByConv((prev) => {
             const current = prev[message.conversationId] || [];
             if (!current.some((item) => item.id === message.id && (
@@ -1160,7 +1234,8 @@ export default function App() {
         } else if (type === 'message:deleted') {
           const convId = String(data.conversationId || '');
           const msgId = String(data.messageId || '');
-          if (msgId) deletedMessageIdsRef.current.add(msgId);
+          if (msgId) tombstoneMessageIds([msgId]);
+          bumpMutationGeneration();
           setMessagesByConv((prev) => {
             const current = prev[convId] || [];
             const next = current.filter((m) => m.id !== msgId);
@@ -1249,12 +1324,18 @@ export default function App() {
   }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, loadFriendRequests, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
-  const applyPolledConversations = useCallback((list: Conversation[]) => {
+  const applyPolledConversations = useCallback((rawList: Conversation[]) => {
+    const list = rawList.filter((c) => !deletedChatIdsRef.current.has(c.id));
     const locked = lockedActiveConvRef.current;
     let mergedList = list;
-    if (locked && activeConvIdRef.current === locked.id && !list.some((c) => c.id === locked.id)) {
+    if (
+      locked &&
+      activeConvIdRef.current === locked.id &&
+      !deletedChatIdsRef.current.has(locked.id) &&
+      !list.some((c) => c.id === locked.id)
+    ) {
       mergedList = [locked, ...list];
-    } else if (locked && activeConvIdRef.current === locked.id) {
+    } else if (locked && activeConvIdRef.current === locked.id && !deletedChatIdsRef.current.has(locked.id)) {
       const fresh = list.find((c) => c.id === locked.id);
       if (fresh) {
         lockedActiveConvRef.current = fresh;
@@ -1275,7 +1356,7 @@ export default function App() {
     const uid = currentUserIdRef.current;
     if (!uid) return;
     const candidates = list
-      .filter((c) => c.id !== activeConvIdRef.current && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
+      .filter((c) => !deletedChatIdsRef.current.has(c.id) && c.id !== activeConvIdRef.current && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
       .slice(0, 8);
     if (candidates.length === 0) return;
     for (const target of candidates) {
@@ -1284,9 +1365,12 @@ export default function App() {
     void (async () => {
       for (let i = 0; i < candidates.length; i += 3) {
         const batch = candidates.slice(i, i + 3);
+        const batchGen = mutationGenerationRef.current;
         await Promise.all(
           batch.map((target) =>
             api.getMessages(target.id).then(({messages}) => {
+              if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== batchGen) return;
+              if (deletedChatIdsRef.current.has(target.id)) return;
               const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
               setLoadedConvIds((prev) => (prev.has(target.id) ? prev : new Set(prev).add(target.id)));
               setMessagesByConv((prev) => {
@@ -1308,8 +1392,11 @@ export default function App() {
   }, []);
 
   const loadConversations = useCallback(async () => {
+    if (inFlightMutationsCountRef.current > 0) return;
+    const pollGen = mutationGenerationRef.current;
     try {
       const {conversations: serverList} = await api.getConversations();
+      if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
       const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
       applyPolledConversations(list);
       prefetchTopConversations(list);
@@ -1319,8 +1406,11 @@ export default function App() {
   }, [applyPolledConversations, prefetchTopConversations]);
 
   const loadStories = useCallback(async () => {
+    if (inFlightMutationsCountRef.current > 0) return;
+    const pollGen = mutationGenerationRef.current;
     try {
       const {stories: storyList} = await api.getStories();
+      if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
       const visibleStories = currentUser
         ? storyList.map((story) => ({
             ...story,
@@ -1470,6 +1560,7 @@ export default function App() {
         const next = {...prev};
         let changed = false;
         for (const [convId, msgs] of entries) {
+          if (deletedChatIdsRef.current.has(convId)) continue;
           const filtered = msgs.filter((m) => !deletedMessageIdsRef.current.has(m.id));
           if (filtered.length === 0) continue;
           const existing = next[convId] || [];
@@ -1492,17 +1583,24 @@ export default function App() {
     if (!currentUser) return;
     let inFlight = false;
     const syncNow = async () => {
-      if (inFlight || document.visibilityState === 'hidden') return;
+      if (inFlight || document.visibilityState === 'hidden' || inFlightMutationsCountRef.current > 0) return;
       inFlight = true;
+      const pollGen = mutationGenerationRef.current;
       try {
         const {conversations: serverList} = await api.getConversations();
-        const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
+        if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+        const list = preserveProfileAvatar(serverList, profileAvatarRef.current).filter(
+          (c) => !deletedChatIdsRef.current.has(c.id),
+        );
         applyPolledConversations(list);
         await Promise.all([loadStories(), loadFriendRequests()]);
+        if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
 
         const currentConvId = activeConvIdRef.current;
-        if (currentConvId) {
+        if (currentConvId && !deletedChatIdsRef.current.has(currentConvId)) {
           const {messages} = await api.getMessages(currentConvId);
+          if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
+          if (deletedChatIdsRef.current.has(currentConvId) || activeConvIdRef.current !== currentConvId) return;
           const now = Date.now();
           const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
           const activeSummary = list.find((item) => item.id === currentConvId);
@@ -1520,7 +1618,9 @@ export default function App() {
         }
 
         // Prefetch top visible conversations in the background right after list sync
-        prefetchTopConversations(list);
+        if (inFlightMutationsCountRef.current === 0 && mutationGenerationRef.current === pollGen) {
+          prefetchTopConversations(list);
+        }
       } catch {
         // ignore transient network errors
       } finally {
@@ -1568,6 +1668,7 @@ export default function App() {
     setConversations([]);
     setMessagesByConv({});
     setLoadedConvIds(new Set());
+    deletedChatIdsRef.current.clear();
     deletedMessageIdsRef.current.clear();
     prefetchedConvIdsRef.current.clear();
     cacheHydratedUserIdRef.current = null;
@@ -1575,15 +1676,21 @@ export default function App() {
     setIncomingRequests([]);
     setOutgoingRequests([]);
     processedCallSignalsRef.current.clear();
+    lockedActiveConvRef.current = null;
+    activeConvIdRef.current = null;
+    setActiveConvSnapshot(null);
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
     localStorage.removeItem('corben_cached_convs_v1');
+    localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
+    localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
     setView('auth');
   }, [cleanupCallMedia]);
 
 
   // Select conversation immediately (0ms from memory/localStorage) & sync silently in background
   const openConversation = useCallback(async (conv: Conversation) => {
+    clearChatTombstone(conv.id);
     const syncCached = loadLocalMessagesSync(conv.id).filter((m) => !deletedMessageIdsRef.current.has(m.id));
     if (syncCached.length > 0) {
       setMessagesByConv((prev) => (prev[conv.id]?.length ? prev : {...prev, [conv.id]: syncCached}));
@@ -1598,8 +1705,10 @@ export default function App() {
       setConversations((prev) => prev.map((c) => (c.id === conv.id ? {...c, unreadCount: 0} : c)));
       void api.markRead(conv.id).catch(() => undefined);
     }
+    const fetchGen = mutationGenerationRef.current;
     try {
       const {messages} = await api.getMessages(conv.id);
+      if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== fetchGen) return;
       const now = Date.now();
       const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
       setLoadedConvIds((prev) => (prev.has(conv.id) ? prev : new Set(prev).add(conv.id)));
@@ -1615,7 +1724,7 @@ export default function App() {
     } catch {
       setLoadedConvIds((prev) => (prev.has(conv.id) ? prev : new Set(prev).add(conv.id)));
     }
-  }, []);
+  }, [clearChatTombstone]);
 
   const startDirectWithUser = useCallback(
     async (user: PublicUser) => {
@@ -1627,19 +1736,23 @@ export default function App() {
         return;
       }
       startingDirectRef.current = true;
+      beginMutation();
       try {
         const {conversation} = await api.openDirect(user.id);
+        clearChatTombstone(conversation.id);
         void openConversation(conversation);
       } catch {
         // Keep drawer closed to avoid enter/exit/re-enter flicker on transient errors.
       } finally {
+        endMutation();
         startingDirectRef.current = false;
       }
     },
-    [openConversation],
+    [beginMutation, clearChatTombstone, endMutation, openConversation],
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
+    bumpMutationGeneration();
     profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
     setCurrentUser(user);
     setUserSearchResults((previous) => previous.map((candidate) => candidate.id === user.id ? user : candidate));
@@ -2255,15 +2368,31 @@ export default function App() {
 
     setChatDeleteConfirmIds(null);
     exitChatSelectionMode();
+    beginMutation();
 
     if (action === 'delete_me' || action === 'delete_both') {
-      setConversations((prev) => prev.filter((c) => !idSet.has(c.id)));
+      tombstoneChatIds(ids);
+      setConversations((prev) => {
+        const next = prev.filter((c) => !idSet.has(c.id));
+        conversationsRef.current = next;
+        try {
+          localStorage.setItem('corben_cached_convs_v1', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
       setMessagesByConv((prev) => {
         const next = {...prev};
         for (const id of ids) delete next[id];
         return next;
       });
-      if (prevActive && idSet.has(prevActive)) setActiveConvId(null);
+      if (prevActive && idSet.has(prevActive)) {
+        lockedActiveConvRef.current = null;
+        activeConvIdRef.current = null;
+        setActiveConvSnapshot(null);
+        setActiveConvId(null);
+      }
       for (const id of ids) void removeConversationCache(id);
     } else if (action === 'read') {
       setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: 0, markedUnread: false} : c)));
@@ -2282,18 +2411,28 @@ export default function App() {
     try {
       await api.bulkConversationAction(ids, action);
     } catch {
+      if (action === 'delete_me' || action === 'delete_both') {
+        for (const id of ids) clearChatTombstone(id);
+      }
       setConversations(prevConvs);
+      conversationsRef.current = prevConvs;
       if (prevActive && idSet.has(prevActive)) setActiveConvId(prevActive);
       void loadConversations();
+    } finally {
+      endMutation();
     }
-  }, [activeConvId, conversations, exitChatSelectionMode, loadConversations, selectedChatIds]);
+  }, [activeConvId, beginMutation, clearChatTombstone, conversations, endMutation, exitChatSelectionMode, loadConversations, selectedChatIds, tombstoneChatIds]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
     [conversations, activeConvId, activeConvSnapshot],
   );
   const handleMessageSent = useCallback((message: Message, replaceTempId?: string) => {
-    deletedMessageIdsRef.current.delete(message.id);
+    bumpMutationGeneration();
+    clearChatTombstone(message.conversationId);
+    if (deletedMessageIdsRef.current.delete(message.id)) {
+      saveTombstoneSet(DELETED_MSGS_STORAGE_KEY, deletedMessageIdsRef.current);
+    }
     if (replaceTempId && replaceTempId !== message.id) {
       pendingSentMessageIdsRef.current.delete(replaceTempId);
     }
@@ -2349,6 +2488,7 @@ export default function App() {
     });
   }, []);
   const handleMessageUpdated = useCallback((message: Message) => {
+    bumpMutationGeneration();
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
       if (!current.some((item) => item.id === message.id && (
@@ -2363,9 +2503,10 @@ export default function App() {
       }
       return {...prev, [message.conversationId]: next};
     });
-  }, []);
+  }, [bumpMutationGeneration]);
   const handleMessagesDeleted = useCallback((messageIds: string[], scope?: 'me' | 'other' | 'everyone') => {
     if (messageIds.length === 0) return;
+    bumpMutationGeneration();
     const idSet = new Set(messageIds);
     const convId = activeConvIdRef.current || activeConvId;
     if (!convId) return;
@@ -2386,7 +2527,7 @@ export default function App() {
           if (item.senderId === currentUser?.id || isGroupAdmin) {
             next.push({...item, deletedForOthers: true});
           } else {
-            deletedMessageIdsRef.current.add(item.id);
+            tombstoneMessageIds([item.id]);
           }
         }
         if (currentUserIdRef.current) {
@@ -2420,9 +2561,7 @@ export default function App() {
       return;
     }
 
-    for (const id of messageIds) {
-      deletedMessageIdsRef.current.add(id);
-    }
+    tombstoneMessageIds(messageIds);
     let nextLastMessage: Conversation['lastMessage'] | undefined;
     let shouldUpdateLast = false;
     setMessagesByConv((prev) => {
@@ -2457,7 +2596,7 @@ export default function App() {
           : c
       )));
     }
-  }, [activeConvId, conversations, currentUser]);
+  }, [activeConvId, bumpMutationGeneration, conversations, currentUser, tombstoneMessageIds]);
   const handleMessageDeleted = useCallback((messageId: string, scope?: 'me' | 'other' | 'everyone') => {
     handleMessagesDeleted([messageId], scope);
   }, [handleMessagesDeleted]);
@@ -3045,6 +3184,8 @@ export default function App() {
             onMessageUpdated={handleMessageUpdated}
             onDeleteMessage={handleMessageDeleted}
             onDeleteMessages={handleMessagesDeleted}
+            onMutationStart={beginMutation}
+            onMutationEnd={endMutation}
           />
         ) : (
           <div
@@ -3077,11 +3218,14 @@ export default function App() {
         onSignOut={handleSignOut}
         onUpdatePresenceStatus={(nextStatus) => {
           const prevUser = currentUser;
+          beginMutation();
           handleUserUpdated({...prevUser, presenceStatus: nextStatus});
           void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
             handleUserUpdated(user);
           }).catch(() => {
             handleUserUpdated(prevUser);
+          }).finally(() => {
+            endMutation();
           });
         }}
       />
@@ -3111,13 +3255,16 @@ export default function App() {
         onFriendMutationStart={() => {
           friendMutationsInFlightRef.current += 1;
           lastFriendMutationAtRef.current = Date.now();
+          beginMutation();
         }}
         onFriendMutationEnd={() => {
           friendMutationsInFlightRef.current = Math.max(0, friendMutationsInFlightRef.current - 1);
           lastFriendMutationAtRef.current = Date.now();
+          endMutation();
         }}
         onFriendSnapshotUpdated={(snapshot) => {
           lastFriendMutationAtRef.current = Date.now();
+          bumpMutationGeneration();
           if (snapshot.incomingRequests) {
             setIncomingRequests(snapshot.incomingRequests);
           }
@@ -3130,10 +3277,12 @@ export default function App() {
         }}
         onRequestAdded={(req) => {
           lastFriendMutationAtRef.current = Date.now();
+          bumpMutationGeneration();
           setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id && item.toUserId !== req.toUserId)]);
         }}
         onReplaceRequest={(tempId, realReq) => {
           lastFriendMutationAtRef.current = Date.now();
+          bumpMutationGeneration();
           setOutgoingRequests((prev) => {
             const without = prev.filter((item) => item.id !== tempId && item.id !== realReq.id);
             return [realReq, ...without];
@@ -3141,6 +3290,7 @@ export default function App() {
         }}
         onOptimisticRemoveRequest={(requestId, list) => {
           lastFriendMutationAtRef.current = Date.now();
+          bumpMutationGeneration();
           let removed: FriendRequest | undefined;
           if (list === 'incoming') {
             removed = incomingRequests.find((item) => item.id === requestId);

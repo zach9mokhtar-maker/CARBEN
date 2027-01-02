@@ -192,6 +192,10 @@ interface StoreData {
   calls: StoredCall[];
   stories?: StoredStory[];
   deletedStoryIds?: string[];
+  deletedMessageIds?: string[];
+  deletedConversationIds?: string[];
+  deletedMessagesByUser?: Record<string, string[]>;
+  deletedConversationsByUser?: Record<string, string[]>;
   friendRequests?: StoredFriendRequest[];
   uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string; url?: string; storagePath?: string}>;
   callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
@@ -210,6 +214,10 @@ const DEFAULT_STORE: StoreData = {
   calls: [],
   stories: [],
   deletedStoryIds: [],
+  deletedMessageIds: [],
+  deletedConversationIds: [],
+  deletedMessagesByUser: {},
+  deletedConversationsByUser: {},
   friendRequests: [],
   uploads: {},
 };
@@ -350,6 +358,38 @@ function mergeDeletedStoryIds(...ids: Array<string[] | undefined>): string[] {
   return [...new Set(ids.flatMap((list) => list || []))];
 }
 
+function mergeIdLists(...ids: Array<string[] | undefined>): string[] {
+  return [...new Set(ids.flatMap((list) => list || []))];
+}
+
+function mergePerUserIdLists(
+  base?: Record<string, string[]>,
+  incoming?: Record<string, string[]>,
+): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  const keys = new Set([...Object.keys(base || {}), ...Object.keys(incoming || {})]);
+  for (const key of keys) {
+    result[key] = mergeIdLists(base?.[key], incoming?.[key]);
+  }
+  return result;
+}
+
+function addUserTombstone(map: Record<string, string[]> | undefined, userId: string, id: string): Record<string, string[]> {
+  const next = map ? {...map} : {};
+  const list = next[userId] || [];
+  if (!list.includes(id)) {
+    next[userId] = [...list, id].slice(-5000);
+  }
+  return next;
+}
+
+function removeUserTombstone(map: Record<string, string[]> | undefined, userId: string, id: string): void {
+  if (!map?.[userId]) return;
+  const filtered = map[userId].filter((item) => item !== id);
+  if (filtered.length > 0) map[userId] = filtered;
+  else delete map[userId];
+}
+
 function withoutDeletedStories(stories: StoredStory[], deletedStoryIds: string[]): StoredStory[] {
   const deleted = new Set(deletedStoryIds);
   return stories.filter((story) => !deleted.has(String(story.id)));
@@ -486,16 +526,36 @@ async function ensureLoadedFromSupabase(force = false): Promise<void> {
     const cloud = await fetchLatestCloudStore();
     if (!cloud) return;
     const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+    const deletedMessageIds = mergeIdLists(cloud.deletedMessageIds, store.deletedMessageIds);
+    const deletedConversationIds = mergeIdLists(cloud.deletedConversationIds, store.deletedConversationIds);
+    const deletedMessagesByUser = mergePerUserIdLists(cloud.deletedMessagesByUser, store.deletedMessagesByUser);
+    const deletedConversationsByUser = mergePerUserIdLists(cloud.deletedConversationsByUser, store.deletedConversationsByUser);
+    const deletedConvSet = new Set(deletedConversationIds);
+    const deletedMsgSet = new Set(deletedMessageIds);
+    const mergedConversations = mergeStoredConversations(cloud.conversations, store.conversations).map((conv) =>
+      deletedConvSet.has(conv.id) && !conv.deleted
+        ? {...conv, deleted: true, deletedAt: conv.deletedAt || Date.now()}
+        : conv,
+    );
+    const mergedMessages = mergeStoredMessages(cloud.messages, store.messages).map((msg) =>
+      (deletedMsgSet.has(msg.id) || deletedConvSet.has(msg.conversationId)) && !msg.deleted
+        ? {...msg, deleted: true, text: '', attachment: undefined}
+        : msg,
+    );
     store = {
       users: mergeStoredUsers(cloud.users, store.users),
-      conversations: mergeStoredConversations(cloud.conversations, store.conversations),
-      messages: mergeStoredMessages(cloud.messages, store.messages),
+      conversations: mergedConversations,
+      messages: mergedMessages,
       calls: mergeById(cloud.calls, store.calls),
       stories: withoutDeletedStories(
         mergeById(cloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
         deletedStoryIds,
       ),
       deletedStoryIds,
+      deletedMessageIds,
+      deletedConversationIds,
+      deletedMessagesByUser,
+      deletedConversationsByUser,
       friendRequests: mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []),
       uploads: {...cloud.uploads, ...store.uploads},
       callSignals: mergeById(cloud.callSignals || [], store.callSignals || []).filter(
@@ -1923,7 +1983,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
       if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
       const other = uid === fromUser.id ? toUser : fromUser;
       const {conversation} = ensureDirectConversation(uid, other);
-      scheduleSave();
+      scheduleSave(true);
       if (!(await persistChanges(res))) return;
       res.json({
         ok: true,
@@ -1955,7 +2015,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
   if (action === 'decline') {
     request.status = 'declined';
     request.respondedAt = Date.now();
-    scheduleSave();
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     sendToUser(uid, {type: 'friends:updated'});
     sendToUser(fromUser.id, {type: 'friends:updated'});
@@ -1968,7 +2028,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
   if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
   if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
   const {conversation} = ensureDirectConversation(uid, fromUser);
-  scheduleSave();
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
   sendToUser(uid, {type: 'friends:updated'});
   sendToUser(fromUser.id, {type: 'friends:updated'});
@@ -2055,14 +2115,26 @@ app.delete('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest
 // Conversations
 app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const globalDeletedConvs = new Set(store.deletedConversationIds || []);
+  const userDeletedConvs = new Set(store.deletedConversationsByUser?.[uid] || []);
+  const globalDeletedMsgs = new Set(store.deletedMessageIds || []);
+  const userDeletedMsgs = new Set(store.deletedMessagesByUser?.[uid] || []);
   const items = store.conversations
     .filter((c) => {
-      if (c.deleted || !c.memberIds.includes(uid)) return false;
+      if (c.deleted || globalDeletedConvs.has(c.id) || !c.memberIds.includes(uid)) return false;
       const hiddenAt = c.userPrefs?.[uid]?.hiddenAt;
-      if (hiddenAt) {
-        const hasNewer = store.messages.some(
-          (m) => m.conversationId === c.id && !m.deleted && !m.deletedForUserIds?.includes(uid) && m.createdAt > hiddenAt,
-        );
+      if (hiddenAt || userDeletedConvs.has(c.id)) {
+        const hasNewer = hiddenAt
+          ? store.messages.some(
+              (m) =>
+                m.conversationId === c.id &&
+                !m.deleted &&
+                !globalDeletedMsgs.has(m.id) &&
+                !userDeletedMsgs.has(m.id) &&
+                !m.deletedForUserIds?.includes(uid) &&
+                m.createdAt > hiddenAt,
+            )
+          : false;
         if (!hasNewer) return false;
       }
       return true;
@@ -2072,31 +2144,18 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   res.json({conversations: items});
 });
 
-app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedRequest, res) => {
-  const uid = req.userId!;
-  const rawAction = req.body?.action;
-  const validActions = ['read', 'pin', 'unpin', 'mute', 'unmute', 'delete_me', 'delete_both'] as const;
-  type BulkAction = (typeof validActions)[number];
-  if (typeof rawAction !== 'string' || !validActions.includes(rawAction as BulkAction)) {
-    res.status(400).json({error: 'Invalid action'});
-    return;
-  }
-  const action = rawAction as BulkAction;
-  const rawIds = req.body?.conversationIds;
-  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 100) {
-    res.status(400).json({error: 'Provide between 1 and 100 conversation IDs'});
-    return;
-  }
-  const uniqueIds = Array.from(
-    new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)),
-  );
-  if (uniqueIds.length === 0) {
-    res.status(400).json({error: 'No valid conversation IDs provided'});
-    return;
-  }
-
+async function executeConversationBulkAction(
+  uid: string,
+  action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
+  uniqueIds: string[],
+  res: Response,
+): Promise<void> {
   const targetIdSet = new Set(uniqueIds);
-  const targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
+  let targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
+  if (targets.length === 0) {
+    await ensureLoadedFromSupabase(true);
+    targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
+  }
   if (targets.length === 0) {
     res.status(403).json({error: 'No accessible conversations found'});
     return;
@@ -2118,12 +2177,18 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
       conv.deleted = true;
       conv.deletedAt = now;
       conv.updatedAt = now;
+      store.deletedConversationIds = mergeIdLists(store.deletedConversationIds, [conv.id]).slice(-5000);
+      const removedMsgIds: string[] = [];
       for (const msg of store.messages) {
         if (msg.conversationId === conv.id && !msg.deleted) {
           msg.deleted = true;
           msg.text = '';
           msg.attachment = undefined;
+          removedMsgIds.push(msg.id);
         }
+      }
+      if (removedMsgIds.length > 0) {
+        store.deletedMessageIds = mergeIdLists(store.deletedMessageIds, removedMsgIds).slice(-5000);
       }
       deletedConvs.push(conv);
       updatedIds.push(conv.id);
@@ -2147,9 +2212,11 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
     } else if (action === 'unmute') {
       conv.userPrefs[uid] = {...prev, muted: false, updatedAt: now};
     } else if (action === 'delete_me') {
+      store.deletedConversationsByUser = addUserTombstone(store.deletedConversationsByUser, uid, conv.id);
       for (const m of store.messages) {
         if (m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid)) {
           m.deletedForUserIds = Array.from(new Set([...(m.deletedForUserIds || []), uid]));
+          store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, m.id);
         }
       }
       conv.userPrefs[uid] = {...prev, hiddenAt: now, pinned: false, markedUnread: false, updatedAt: now};
@@ -2162,7 +2229,7 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
     return;
   }
 
-  scheduleSave();
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
 
   if (action === 'delete_both') {
@@ -2189,6 +2256,62 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
   }
 
   res.json({ok: true, action, updatedIds, skippedIds});
+}
+
+app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const rawAction = req.body?.action;
+  const validActions = ['read', 'pin', 'unpin', 'mute', 'unmute', 'delete_me', 'delete_both'] as const;
+  type BulkAction = (typeof validActions)[number];
+  if (typeof rawAction !== 'string' || !validActions.includes(rawAction as BulkAction)) {
+    res.status(400).json({error: 'Invalid action'});
+    return;
+  }
+  const action = rawAction as BulkAction;
+  const rawIds = req.body?.conversationIds;
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 100) {
+    res.status(400).json({error: 'Provide between 1 and 100 conversation IDs'});
+    return;
+  }
+  const uniqueIds = Array.from(
+    new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)),
+  );
+  if (uniqueIds.length === 0) {
+    res.status(400).json({error: 'No valid conversation IDs provided'});
+    return;
+  }
+  await executeConversationBulkAction(uid, action, uniqueIds, res);
+});
+
+app.post('/api/conversations/delete', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const scope = req.body?.scope === 'both' || req.body?.scope === 'everyone' ? 'delete_both' : 'delete_me';
+  const rawIds: unknown[] = Array.isArray(req.body?.conversationIds)
+    ? req.body.conversationIds
+    : typeof req.body?.conversationId === 'string'
+      ? [req.body.conversationId]
+      : typeof req.body?.id === 'string'
+        ? [req.body.id]
+        : [];
+  const uniqueIds = Array.from(
+    new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)),
+  );
+  if (uniqueIds.length === 0) {
+    res.status(400).json({error: 'No valid conversation IDs provided'});
+    return;
+  }
+  await executeConversationBulkAction(uid, scope, uniqueIds, res);
+});
+
+app.delete('/api/conversations/:id', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const id = String(req.params.id || '').trim();
+  const scope = req.query?.scope === 'both' || req.query?.scope === 'everyone' ? 'delete_both' : 'delete_me';
+  if (!id) {
+    res.status(400).json({error: 'Invalid conversation ID'});
+    return;
+  }
+  await executeConversationBulkAction(uid, scope, [id], res);
 });
 
 app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest, res) => {
@@ -2233,6 +2356,7 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
     return;
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
+  removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
   if (created || isDirty) {
     scheduleSave(true);
     try {
@@ -2290,10 +2414,10 @@ app.post('/api/conversations/group', authMiddleware, async (req: AuthedRequest, 
   res.status(201).json({conversation: buildConversationDto(conv, uid)});
 });
 
-app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/conversations/:id', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid, true);
+  if (!conv) {
     res.status(404).json({error: 'Conversation not found'});
     return;
   }
@@ -2306,16 +2430,17 @@ app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) =>
   if (typeof description === 'string') conv.description = description.trim().slice(0, 240);
   conv.updatedAt = Date.now();
   scheduleSave(true);
+  if (!(await persistChanges(res))) return;
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
   res.json({conversation: buildConversationDto(conv, uid)});
 });
 
-app.post('/api/conversations/:id/members', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/members', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid, true);
+  if (!conv) {
     res.status(404).json({error: 'Conversation not found'});
     return;
   }
@@ -2332,6 +2457,7 @@ app.post('/api/conversations/:id/members', authMiddleware, (req: AuthedRequest, 
     conv.memberIds.push(memberId);
     conv.updatedAt = Date.now();
     scheduleSave(true);
+    if (!(await persistChanges(res))) return;
   }
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2339,11 +2465,11 @@ app.post('/api/conversations/:id/members', authMiddleware, (req: AuthedRequest, 
   res.json({conversation: buildConversationDto(conv, uid)});
 });
 
-app.delete('/api/conversations/:id/members/:memberId', authMiddleware, (req: AuthedRequest, res) => {
+app.delete('/api/conversations/:id/members/:memberId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const targetId = String(req.params.memberId);
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid, true);
+  if (!conv) {
     res.status(404).json({error: 'Conversation not found'});
     return;
   }
@@ -2362,6 +2488,7 @@ app.delete('/api/conversations/:id/members/:memberId', authMiddleware, (req: Aut
   }
   conv.updatedAt = Date.now();
   scheduleSave(true);
+  if (!(await persistChanges(res))) return;
   sendToUser(targetId, {type: 'conversation:removed', conversationId: conv.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2369,11 +2496,11 @@ app.delete('/api/conversations/:id/members/:memberId', authMiddleware, (req: Aut
   res.json({ok: true});
 });
 
-app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/admins/:memberId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const targetId = String(req.params.memberId);
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid, true);
+  if (!conv) {
     res.status(404).json({error: 'Conversation not found'});
     return;
   }
@@ -2394,6 +2521,7 @@ app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: Authed
   }
   conv.updatedAt = Date.now();
   scheduleSave(true);
+  if (!(await persistChanges(res))) return;
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
@@ -2425,9 +2553,17 @@ app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthedReq
     return;
   }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+  const globalDeletedMsgs = new Set(store.deletedMessageIds || []);
+  const userDeletedMsgs = new Set(store.deletedMessagesByUser?.[uid] || []);
   const items = store.messages
-      .filter((m) => m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid))
-
+    .filter(
+      (m) =>
+        m.conversationId === conv.id &&
+        !m.deleted &&
+        !globalDeletedMsgs.has(m.id) &&
+        !userDeletedMsgs.has(m.id) &&
+        !m.deletedForUserIds?.includes(uid),
+    )
     .slice(-limit);
   res.json({messages: items});
 });
@@ -2580,6 +2716,9 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   };
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
+  for (const mid of conv.memberIds) {
+    removeUserTombstone(store.deletedConversationsByUser, mid, conv.id);
+  }
   scheduleSave(true);
 
   try {
@@ -2640,7 +2779,8 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
   }
   if (scope === 'me') {
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
-    scheduleSave();
+    store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, msg.id);
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
     res.json({ok: true, scope: 'me'});
@@ -2654,8 +2794,11 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
   if (scope === 'other') {
     const otherMemberIds = conv.memberIds.filter((mid) => mid !== uid);
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
+    for (const mid of otherMemberIds) {
+      store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, mid, msg.id);
+    }
     msg.deletedForOthers = true;
-    scheduleSave();
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     broadcastToUsers(otherMemberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
     sendToUser(uid, {type: 'message:updated', message: msg});
@@ -2668,13 +2811,69 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
   msg.deleted = true;
   msg.text = '';
   msg.attachment = undefined;
-  scheduleSave();
+  store.deletedMessageIds = mergeIdLists(store.deletedMessageIds, [msg.id]).slice(-5000);
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
   res.json({ok: true, scope: 'everyone'});
+});
+
+app.delete('/api/messages/:id', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const messageId = String(req.params.id || '').trim();
+  const rawScope = req.query.scope;
+  const scope: 'me' | 'other' | 'everyone' = rawScope === 'me' ? 'me' : rawScope === 'other' ? 'other' : 'everyone';
+  let msg = store.messages.find((m) => m.id === messageId);
+  if (!msg) {
+    await ensureLoadedFromSupabase(true);
+    msg = store.messages.find((m) => m.id === messageId);
+  }
+  if (!msg) {
+    store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, messageId);
+    res.json({ok: true, scope});
+    return;
+  }
+  const conv = await resolveConversationForMember(msg.conversationId, uid);
+  if (!conv) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  if (scope === 'me') {
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+    store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, msg.id);
+    scheduleSave(true);
+    if (!(await persistChanges(res))) return;
+    res.json({ok: true, scope: 'me'});
+    return;
+  }
+  const isGroupAdmin = conv.type === 'group' && conv.adminIds.includes(uid);
+  if (msg.senderId !== uid && !isGroupAdmin) {
+    res.status(403).json({error: 'Not allowed to delete this message for others'});
+    return;
+  }
+  if (scope === 'other') {
+    const otherMemberIds = conv.memberIds.filter((mid) => mid !== uid);
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
+    for (const mid of otherMemberIds) {
+      store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, mid, msg.id);
+    }
+    msg.deletedForOthers = true;
+  } else {
+    msg.deleted = true;
+    msg.text = '';
+    msg.attachment = undefined;
+    store.deletedMessageIds = mergeIdLists(store.deletedMessageIds, [msg.id]).slice(-5000);
+  }
+  scheduleSave(true);
+  if (!(await persistChanges(res))) return;
+  broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
+  for (const mid of conv.memberIds) {
+    sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+  }
+  res.json({ok: true, scope});
 });
 
 app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (req: AuthedRequest, res) => {
@@ -2719,14 +2918,18 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
     const deletedForMeIds: string[] = [];
     for (const msg of ownTargets) {
       msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
+      for (const mid of otherMemberIds) {
+        store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, mid, msg.id);
+      }
       msg.deletedForOthers = true;
       deletedForOtherIds.push(msg.id);
     }
     for (const msg of otherTargets) {
       msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+      store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, msg.id);
       deletedForMeIds.push(msg.id);
     }
-    scheduleSave();
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     for (const messageId of deletedForOtherIds) {
       broadcastToUsers(otherMemberIds, {type: 'message:deleted', conversationId: conv.id, messageId});
@@ -2764,11 +2967,15 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
       }
       deletedForEveryoneIds.push(msg.id);
     }
+    if (deletedForEveryoneIds.length > 0) {
+      store.deletedMessageIds = mergeIdLists(store.deletedMessageIds, deletedForEveryoneIds).slice(-5000);
+    }
     for (const msg of otherTargets) {
       msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+      store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, msg.id);
       deletedForMeIds.push(msg.id);
     }
-    scheduleSave();
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     for (const messageId of deletedForEveryoneIds) {
       broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId});
@@ -2789,9 +2996,10 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
   const deletedIds: string[] = [];
   for (const msg of targets) {
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+    store.deletedMessagesByUser = addUserTombstone(store.deletedMessagesByUser, uid, msg.id);
     deletedIds.push(msg.id);
   }
-  scheduleSave();
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
   sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
   res.json({ok: true, scope: 'me', deletedIds});
@@ -2820,7 +3028,7 @@ app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (r
   }
   msg.text = text;
   msg.editedAt = Date.now();
-  scheduleSave();
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:updated', message: msg});
   res.json({message: msg});
