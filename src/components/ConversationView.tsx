@@ -7,7 +7,6 @@ import {
   Download,
   FileText,
   Info,
-  MoreHorizontal,
   Paperclip,
   Pause,
   Play,
@@ -19,7 +18,6 @@ import {
   FluidCopyIcon,
   FluidEditIcon,
   FluidMicIcon,
-  FluidPasteIcon,
   FluidReplyIcon,
   FluidSelectAllIcon,
   FluidSendIcon,
@@ -1390,13 +1388,13 @@ export const ConversationView = React.memo(({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{message: Message; x: number; y: number} | null>(null);
+  const [contextMenu, setContextMenu] = useState<{message: Message; x: number; y: number; origin: string} | null>(null);
+  const [contextDeleteExpanded, setContextDeleteExpanded] = useState(false);
   const [editTarget, setEditTarget] = useState<Message | null>(null);
   const [toast, setToast] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
-  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
 
   const composerRef = useRef<MessageComposerHandle>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1460,7 +1458,7 @@ export const ConversationView = React.memo(({
 
   const enterSelectionWithMessage = useCallback((message: Message) => {
     setContextMenu(null);
-    setActiveMessageId(null);
+    setContextDeleteExpanded(false);
     setReplyTo(null);
     setEditTarget(null);
     setSelectionMode(true);
@@ -1502,19 +1500,22 @@ export const ConversationView = React.memo(({
   }, [messages.length, conversation.id]);
 
   useEffect(() => {
-    if (!activeMessageId) return;
+    if (!contextMenu) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setActiveMessageId(null);
+      if (event.key === 'Escape') {
+        setContextMenu(null);
+        setContextDeleteExpanded(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeMessageId]);
+  }, [contextMenu]);
 
   useEffect(() => {
     setReplyTo(null);
     setEditTarget(null);
     setContextMenu(null);
-    setActiveMessageId(null);
+    setContextDeleteExpanded(false);
     setSelectionMode(false);
     setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
@@ -1535,7 +1536,8 @@ export const ConversationView = React.memo(({
     const text = draft.trim();
     if (!text) return false;
     setError(null);
-    setActiveMessageId(null);
+    setContextMenu(null);
+    setContextDeleteExpanded(false);
     onTyping(false);
 
     if (editTarget) {
@@ -1632,7 +1634,8 @@ export const ConversationView = React.memo(({
     };
 
     setReplyTo(null);
-    setActiveMessageId(null);
+    setContextMenu(null);
+    setContextDeleteExpanded(false);
     onTyping(false);
     onMessageSent(optimisticMessage);
     setUploading(false);
@@ -1714,7 +1717,8 @@ export const ConversationView = React.memo(({
 
     onMessageSent(optimisticMessage);
     setReplyTo(null);
-    setActiveMessageId(null);
+    setContextMenu(null);
+    setContextDeleteExpanded(false);
     setUploading(false);
 
     void (async () => {
@@ -1781,15 +1785,42 @@ export const ConversationView = React.memo(({
   const deleteOtherHint = isRtl
     ? 'تبقى لديك مع إشعار بالحذف لديهم'
     : 'Stays visible to you with a removed indicator';
-  const openMessageMenu = (message: Message, x: number, y: number) => {
+  const closeMessageMenu = () => {
+    setContextMenu(null);
+    setContextDeleteExpanded(false);
+  };
+  const openMessageMenu = (message: Message, rect: {left: number; right: number; top: number; bottom: number}) => {
+    const mine = message.senderId === currentUser.id;
+    const menuWidth = Math.min(224, window.innerWidth - 24);
+    const hasEdit = mine && Boolean(message.text);
+    const hasCopy = Boolean(message.text);
+    const rowCount = 4 + (hasEdit ? 1 : 0) + (hasCopy ? 1 : 0);
+    const estimatedHeight = rowCount * 44 + 22;
+
+    const alignRight = isRtl ? !mine : mine;
+    const rawX = alignRight ? rect.right - menuWidth : rect.left;
+    const x = Math.max(12, Math.min(rawX, window.innerWidth - menuWidth - 12));
+
+    const spaceBelow = window.innerHeight - rect.bottom - 16;
+    const openedAbove = spaceBelow < estimatedHeight && rect.top - 16 >= spaceBelow;
+    const rawY = openedAbove ? rect.top - estimatedHeight - 8 : rect.bottom + 8;
+    const y = Math.max(12, Math.min(rawY, window.innerHeight - estimatedHeight - 12));
+
+    setContextDeleteExpanded(false);
     setContextMenu({
       message,
-      x: Math.max(8, Math.min(x, window.innerWidth - 260)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 390)),
+      x,
+      y,
+      origin: `${alignRight ? 'right' : 'left'} ${openedAbove ? 'bottom' : 'top'}`,
     });
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      // ignore if vibration is unsupported
+    }
   };
   const deleteFromMenu = (message: Message, scope: 'me' | 'other' | 'everyone') => {
-    setContextMenu(null);
+    closeMessageMenu();
     setError(null);
     onDeleteMessage(message.id, scope);
     void api.deleteMessage(conversation.id, message.id, scope).catch((err: unknown) => {
@@ -1801,19 +1832,6 @@ export const ConversationView = React.memo(({
     setToast(t.copied);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(''), 1800);
-  };
-  const pasteFromClipboard = async () => {
-    try {
-      if (!navigator.clipboard?.readText) throw new Error(isRtl ? 'تعذر الوصول إلى الحافظة' : 'Clipboard access is unavailable');
-      const content = await navigator.clipboard.readText();
-      if (!content) throw new Error(isRtl ? 'الحافظة فارغة' : 'Clipboard is empty');
-      const draft = composerRef.current?.getDraft() || '';
-      composerRef.current?.setDraft(`${draft}${draft ? ' ' : ''}${content}`);
-      setContextMenu(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : (isRtl ? 'تعذر اللصق' : 'Could not paste'));
-      setContextMenu(null);
-    }
   };
   const clearLongPress = () => {
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -1994,9 +2012,6 @@ export const ConversationView = React.memo(({
       {/* Messages Feed */}
       <div
         className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4"
-        onClick={() => {
-          if (activeMessageId) setActiveMessageId(null);
-        }}
       >
         <div className="min-h-full space-y-1.5">
         {messages.length === 0 ? (
@@ -2035,7 +2050,7 @@ export const ConversationView = React.memo(({
             const readByOther = msg.readBy.some((id) => id !== currentUser.id);
 
             const isSelected = selectionMode && selectedIdSet.has(msg.id);
-            const isContextHighlighted = !selectionMode && (contextMenu?.message.id === msg.id || activeMessageId === msg.id);
+            const isContextHighlighted = !selectionMode && contextMenu?.message.id === msg.id;
             const isNewMessage = newMessageIdSet.has(msg.id);
             const isCompactTextOnly = Boolean(msg.text) && !isCallLog && !msg.attachment && !quoted;
 
@@ -2066,17 +2081,31 @@ export const ConversationView = React.memo(({
                     toggleSelectMessage(msg.id);
                     return;
                   }
-                  enterSelectionWithMessage(msg);
+                  const bubbleEl = event.currentTarget.querySelector<HTMLElement>('[data-msg-bubble]');
+                  const rect = bubbleEl ? bubbleEl.getBoundingClientRect() : {
+                    left: event.clientX,
+                    right: event.clientX,
+                    top: event.clientY,
+                    bottom: event.clientY,
+                  };
+                  openMessageMenu(msg, rect);
                 }}
                 onTouchStart={(event) => {
                   if (isCallLog || selectionMode) return;
                   const touch = event.touches[0];
                   touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
+                  const bubbleEl = event.currentTarget.querySelector<HTMLElement>('[data-msg-bubble]');
+                  const rect = bubbleEl ? bubbleEl.getBoundingClientRect() : {
+                    left: touch.clientX,
+                    right: touch.clientX,
+                    top: touch.clientY,
+                    bottom: touch.clientY,
+                  };
                   clearLongPress();
                   longPressTimerRef.current = setTimeout(
                     () => {
                       suppressNextClickRef.current = true;
-                      setActiveMessageId(msg.id);
+                      openMessageMenu(msg, rect);
                       setTimeout(() => {
                         suppressNextClickRef.current = false;
                       }, 450);
@@ -2114,8 +2143,9 @@ export const ConversationView = React.memo(({
                 )}
                 <div className={`flex min-w-0 flex-1 flex-col ${mine ? 'items-end' : 'items-start'}`}>
                 <div
+                  data-msg-bubble
                   className={`w-fit max-w-[76%] shadow-[0_2px_8px_rgba(16,24,52,0.07)] transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    !isCallLog && !selectionMode ? 'cursor-pointer active:scale-[0.97]' : ''
+                    !isCallLog && !selectionMode ? 'select-none sm:select-text active:scale-[0.98]' : ''
                   } ${
                     msg.type === 'audio' && msg.attachment?.kind === 'audio' && !msg.text && !quoted
                       ? 'rounded-[20px] p-2 pe-3'
@@ -2126,7 +2156,7 @@ export const ConversationView = React.memo(({
                       : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[6px]' : 'rounded-bl-[6px]'}`
                   } ${
                     isContextHighlighted
-                      ? 'relative z-20 ring-2 ring-[#1f2c56]/25 dark:ring-[#f5ebca]/40 shadow-md'
+                      ? 'relative z-40 ring-2 ring-[#1f2c56]/25 dark:ring-[#f5ebca]/45 shadow-lg scale-[1.01]'
                       : ''
                   } ${
                     isSelected
@@ -2135,12 +2165,6 @@ export const ConversationView = React.memo(({
                   } ${
                     selectionMode ? 'pointer-events-none' : ''
                   }`}
-                  onClick={(event) => {
-                    if (isCallLog || selectionMode) return;
-                    if ((event.target as HTMLElement).closest('button, a')) return;
-                    event.stopPropagation();
-                    setActiveMessageId((prev) => (prev === msg.id ? null : msg.id));
-                  }}
                 >
                   {isCallLog ? (
                     <div className="flex min-w-48 items-center gap-3 py-1">
@@ -2271,75 +2295,6 @@ export const ConversationView = React.memo(({
                     </div>
                   )}
                 </div>
-
-                {/* Message quick actions: hidden by default, shown only when tapping a message */}
-                {!isCallLog && !selectionMode && activeMessageId === msg.id && (
-                  <div
-                    onClick={(event) => event.stopPropagation()}
-                    className="corben-action-pill-in inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full bg-white/92 dark:bg-[#141d3c]/90 backdrop-blur-md border border-black/[0.06] dark:border-white/[0.1] shadow-md"
-                  >
-                    <button
-                      onClick={() => {
-                        setEditTarget(null);
-                        setReplyTo(msg);
-                        setActiveMessageId(null);
-                      }}
-                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
-                      title={t.reply}
-                      aria-label={t.reply}
-                    >
-                      <FluidReplyIcon rtl={isRtl} className="w-[15px] h-[15px]" />
-                    </button>
-                    {mine && msg.text && (
-                      <button
-                        onClick={() => {
-                          setReplyTo(null);
-                          setEditTarget(msg);
-                          composerRef.current?.setDraft(msg.text);
-                          setActiveMessageId(null);
-                        }}
-                        className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
-                        title={isRtl ? 'تعديل' : 'Edit'}
-                        aria-label={isRtl ? 'تعديل' : 'Edit'}
-                      >
-                        <FluidEditIcon className="w-[15px] h-[15px]" />
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        setActiveMessageId(null);
-                        onShare({
-                          title: `CORBEN — ${sender?.displayName || conversation.name}`,
-                          text: msg.text || msg.attachment?.name || '',
-                          file: msg.attachment
-                            ? {
-                                url: safeUrl(msg.attachment.url),
-                                name: msg.attachment.name,
-                                mimeType: msg.attachment.mimeType,
-                              }
-                            : undefined,
-                        });
-                      }}
-                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
-                      title={t.shareExternal}
-                      aria-label={t.shareExternal}
-                    >
-                      <FluidShareIcon className="w-[15px] h-[15px]" />
-                    </button>
-                    <button
-                      onClick={(event) => {
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setActiveMessageId(null);
-                        openMessageMenu(msg, rect.left, rect.bottom + 4);
-                      }}
-                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
-                      title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
-                      aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
-                    >
-                      <MoreHorizontal size={15} />
-                    </button>
-                  </div>
-                )}
                 </div>
               </div>
             );
@@ -2351,100 +2306,182 @@ export const ConversationView = React.memo(({
 
       {contextMenu && (
         <>
-        <button type="button" aria-label="Close message menu" className="fixed inset-0 z-30 cursor-default bg-black/20 backdrop-blur-[2px]" onClick={() => setContextMenu(null)} />
-        <div
-          role="menu"
-          className="corben-menu-panel fixed z-40 min-w-[232px] max-w-[min(20rem,calc(100vw-1rem))] rounded-[24px] border border-[#9aa5b8]/45 bg-white/92 p-1.5 text-[#141d3c] shadow-2xl backdrop-blur-md dark:border-[#9aa5b8]/30 dark:bg-[#1b2342]/92 dark:text-white"
-          style={{left: contextMenu.x, top: contextMenu.y}}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); composerRef.current?.setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] text-sm font-semibold">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141d3c]/[0.05] dark:bg-white/[0.08]">
-              <FluidReplyIcon rtl={isRtl} className="w-[18px] h-[18px]" />
-            </span>
-            <span>{t.reply}</span>
-          </button>
-          {contextMenu.message.text && <button
-            role="menuitem"
+          <button
             type="button"
-            onClick={async () => {
-              const content = contextMenu.message.text;
-              try {
-                if (navigator.clipboard?.writeText) {
-                  await navigator.clipboard.writeText(content);
-                } else {
-                  const field = document.createElement('textarea');
-                  field.value = content;
-                  field.style.position = 'fixed';
-                  field.style.opacity = '0';
-                  document.body.appendChild(field);
-                  field.select();
-                  const copied = document.execCommand('copy');
-                  field.remove();
-                  if (!copied) throw new Error('Clipboard is unavailable');
-                }
-                setContextMenu(null);
-                showCopiedToast();
-              } catch (err) {
-                setError(err instanceof Error ? err.message : (isRtl ? 'تعذر النسخ' : 'Could not copy message'));
-                setContextMenu(null);
-              }
-            }}
-            className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] text-sm font-semibold"
+            aria-label="Close message menu"
+            className="fixed inset-0 z-30 cursor-default touch-none bg-black/18 backdrop-blur-[2px] transition-opacity duration-150"
+            onClick={closeMessageMenu}
+          />
+          <div
+            role="menu"
+            className="corben-tg-menu fixed z-50 w-[224px] max-w-[calc(100vw-24px)] rounded-[20px] border border-black/[0.08] bg-white/95 p-1.5 text-[#141d3c] shadow-[0_14px_40px_rgba(16,24,52,0.2)] backdrop-blur-xl dark:border-white/[0.12] dark:bg-[#1b2342]/95 dark:text-white"
+            style={{left: contextMenu.x, top: contextMenu.y, transformOrigin: contextMenu.origin}}
+            onClick={(event) => event.stopPropagation()}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141d3c]/[0.05] dark:bg-white/[0.08]">
-              <FluidCopyIcon className="w-[18px] h-[18px]" />
-            </span>
-            <span>{isRtl ? 'نسخ' : t.copyText}</span>
-          </button>}
-          <button role="menuitem" type="button" onClick={() => void pasteFromClipboard()} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] text-sm font-semibold">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141d3c]/[0.05] dark:bg-white/[0.08]">
-              <FluidPasteIcon className="w-[18px] h-[18px]" />
-            </span>
-            <span>{isRtl ? 'لصق' : 'Paste'}</span>
-          </button>
-          {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
-            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); composerRef.current?.setDraft(contextMenu.message.text); setContextMenu(null); }} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] text-sm font-semibold">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141d3c]/[0.05] dark:bg-white/[0.08]">
-                <FluidEditIcon className="w-[18px] h-[18px]" />
-              </span>
-              <span>{isRtl ? 'تعديل' : 'Edit'}</span>
-            </button>
-          )}
-          <div className="my-1 h-px bg-black/[0.06] dark:bg-white/[0.08]" />
-          <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'me')} className="corben-action-tap w-full min-h-[50px] px-2.5 py-2 rounded-[18px] border border-black/[0.06] bg-black/[0.025] hover:bg-black/[0.05] dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] flex items-center gap-3 text-sm font-semibold transition">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-black/[0.05] dark:bg-white/[0.08]">
-              <FluidTrashIcon className="w-[18px] h-[18px]" />
-            </span>
-            <span className="min-w-0 flex-1 text-start">
-              <span className="block truncate">{deleteMeLabel}</span>
-              <span className="block truncate text-[10px] font-medium opacity-65">{deleteMeHint}</span>
-            </span>
-          </button>
-          {(contextMenu.message.senderId === currentUser.id ||
-            (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id))) && (
-            <div className="mt-1.5 space-y-1.5">
-              <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="corben-action-tap w-full min-h-[50px] px-2.5 py-2 rounded-[18px] border border-rose-500/15 bg-rose-500/10 hover:bg-rose-500/16 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-sm font-semibold transition">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/12">
-                  <FluidTrashAllIcon className="w-[18px] h-[18px]" />
-                </span>
-                <span className="min-w-0 flex-1 text-start">
-                  <span className="block truncate">{deleteEveryoneLabel}</span>
-                  <span className="block truncate text-[10px] font-medium opacity-75">{deleteEveryoneHint}</span>
-                </span>
-              </button>
-              <button role="menuitem" type="button" aria-label={deleteOtherAriaLabel} onClick={() => void deleteFromMenu(contextMenu.message, 'other')} className="corben-action-tap w-full min-h-[50px] px-2.5 py-2 rounded-[18px] border border-amber-500/15 bg-amber-500/10 hover:bg-amber-500/16 text-amber-700 dark:text-amber-300 flex items-center gap-3 text-sm font-semibold transition">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/12">
-                  <FluidTrashOtherIcon className="w-[18px] h-[18px]" />
-                </span>
-                <span className="min-w-0 flex-1 text-start">
-                  <span className="block truncate">{deleteOtherLabel}</span>
-                  <span className="block truncate text-[10px] font-medium opacity-75">{deleteOtherHint}</span>
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
+            {!contextDeleteExpanded ? (
+              <div className="flex flex-col gap-0.5">
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setEditTarget(null);
+                    setReplyTo(contextMenu.message);
+                    closeMessageMenu();
+                  }}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                >
+                  <FluidReplyIcon rtl={isRtl} className="h-5 w-5 shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'رد' : 'Reply'}</span>
+                </button>
+
+                {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={() => {
+                      setReplyTo(null);
+                      setEditTarget(contextMenu.message);
+                      composerRef.current?.setDraft(contextMenu.message.text);
+                      closeMessageMenu();
+                    }}
+                    className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                  >
+                    <FluidEditIcon className="h-5 w-5 shrink-0 opacity-85" />
+                    <span className="flex-1 text-start truncate">{isRtl ? 'تعديل' : 'Edit'}</span>
+                  </button>
+                )}
+
+                {contextMenu.message.text && (
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={async () => {
+                      const content = contextMenu.message.text;
+                      try {
+                        if (navigator.clipboard?.writeText) {
+                          await navigator.clipboard.writeText(content);
+                        } else {
+                          const field = document.createElement('textarea');
+                          field.value = content;
+                          field.style.position = 'fixed';
+                          field.style.opacity = '0';
+                          document.body.appendChild(field);
+                          field.select();
+                          const copied = document.execCommand('copy');
+                          field.remove();
+                          if (!copied) throw new Error('Clipboard is unavailable');
+                        }
+                        closeMessageMenu();
+                        showCopiedToast();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : (isRtl ? 'تعذر النسخ' : 'Could not copy message'));
+                        closeMessageMenu();
+                      }
+                    }}
+                    className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                  >
+                    <FluidCopyIcon className="h-5 w-5 shrink-0 opacity-85" />
+                    <span className="flex-1 text-start truncate">{isRtl ? 'نسخ' : 'Copy'}</span>
+                  </button>
+                )}
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    const msg = contextMenu.message;
+                    const sender = memberById.get(msg.senderId);
+                    closeMessageMenu();
+                    onShare({
+                      title: `CORBEN — ${sender?.displayName || conversation.name}`,
+                      text: msg.text || msg.attachment?.name || '',
+                      file: msg.attachment
+                        ? {
+                            url: safeUrl(msg.attachment.url),
+                            name: msg.attachment.name,
+                            mimeType: msg.attachment.mimeType,
+                          }
+                        : undefined,
+                    });
+                  }}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                >
+                  <FluidShareIcon className="h-5 w-5 shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'مشاركة' : 'Share'}</span>
+                </button>
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => enterSelectionWithMessage(contextMenu.message)}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                >
+                  <FluidSelectAllIcon className="h-5 w-5 shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'تحديد' : 'Select'}</span>
+                </button>
+
+                <div className="my-1 mx-2 h-px bg-black/[0.07] dark:bg-white/[0.1]" />
+
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    const canManageAll =
+                      contextMenu.message.senderId === currentUser.id || isGroupAdmin;
+                    if (canManageAll) {
+                      setContextDeleteExpanded(true);
+                    } else {
+                      void deleteFromMenu(contextMenu.message, 'me');
+                    }
+                  }}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/[0.09] active:bg-rose-500/[0.15] dark:text-rose-400 dark:hover:bg-rose-500/[0.14]"
+                >
+                  <FluidTrashIcon className="h-5 w-5 shrink-0" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'حذف' : 'Delete'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => setContextDeleteExpanded(false)}
+                  className="corben-action-tap flex h-10 w-full items-center gap-2.5 rounded-[14px] px-3 text-[13px] font-semibold opacity-75 transition-colors hover:bg-[#141d3c]/[0.06] dark:hover:bg-white/[0.09]"
+                >
+                  {isRtl ? <ArrowRight className="h-4 w-4 shrink-0" /> : <ArrowLeft className="h-4 w-4 shrink-0" />}
+                  <span className="flex-1 text-start truncate">{isRtl ? 'رجوع' : 'Back'}</span>
+                </button>
+                <div className="mx-2 h-px bg-black/[0.07] dark:bg-white/[0.1]" />
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => void deleteFromMenu(contextMenu.message, 'me')}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] dark:hover:bg-white/[0.09]"
+                >
+                  <FluidTrashIcon className="h-5 w-5 shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{deleteMeLabel}</span>
+                </button>
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/[0.09] dark:text-rose-400 dark:hover:bg-rose-500/[0.14]"
+                >
+                  <FluidTrashAllIcon className="h-5 w-5 shrink-0" />
+                  <span className="flex-1 text-start truncate">{deleteEveryoneLabel}</span>
+                </button>
+                <button
+                  role="menuitem"
+                  type="button"
+                  aria-label={deleteOtherAriaLabel}
+                  onClick={() => void deleteFromMenu(contextMenu.message, 'other')}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/[0.1] dark:text-amber-300 dark:hover:bg-amber-500/[0.14]"
+                >
+                  <FluidTrashOtherIcon className="h-5 w-5 shrink-0" />
+                  <span className="flex-1 text-start truncate">{deleteOtherLabel}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </>
       )}
       {toast && (

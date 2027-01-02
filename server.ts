@@ -56,6 +56,21 @@ type CallType = 'audio' | 'video';
 type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
 type CallLogStatus = 'completed' | 'missed' | 'declined';
 
+interface SyncedPhoneContact {
+  name: string;
+  phone: string;
+  addedAt: number;
+}
+
+interface StoredFriendRequest {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+  respondedAt?: number;
+}
+
 interface StoredUser {
   id: string;
   identifier: string; // normalized email or E.164-like phone (+2010...)
@@ -72,6 +87,7 @@ interface StoredUser {
   createdAt: number;
   lastSeen: number;
   contactIds: string[];
+  syncedContacts?: SyncedPhoneContact[];
   blockedIds?: string[];
   showLastSeen?: boolean;
   showOnline?: boolean;
@@ -105,6 +121,7 @@ interface StoredMessage {
   callType?: CallType;
   callStatus?: CallLogStatus;
   durationSeconds?: number;
+  system?: boolean;
 }
 
 interface StoredStory {
@@ -170,6 +187,7 @@ interface StoreData {
   calls: StoredCall[];
   stories?: StoredStory[];
   deletedStoryIds?: string[];
+  friendRequests?: StoredFriendRequest[];
   uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string; url?: string; storagePath?: string}>;
   callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
 }
@@ -187,6 +205,7 @@ const DEFAULT_STORE: StoreData = {
   calls: [],
   stories: [],
   deletedStoryIds: [],
+  friendRequests: [],
   uploads: {},
 };
 
@@ -309,6 +328,7 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
         deletedStoryIds: Array.isArray(parsed.deletedStoryIds)
           ? parsed.deletedStoryIds.filter((id): id is string => typeof id === 'string')
           : [],
+        friendRequests: Array.isArray(parsed.friendRequests) ? parsed.friendRequests : [],
         uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
         callSignals: Array.isArray(parsed.callSignals) ? parsed.callSignals : [],
       };
@@ -373,6 +393,7 @@ async function flushSaveToSupabase(): Promise<void> {
           deletedStoryIds,
         ),
         deletedStoryIds,
+        friendRequests: mergeById(latestCloud.friendRequests || [], store.friendRequests || []),
         uploads: {...latestCloud.uploads, ...store.uploads},
         callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
           (signal) => signal.createdAt > Date.now() - 60_000,
@@ -544,6 +565,149 @@ function usersBlockEachOther(firstId: string, secondId: string): boolean {
   return Boolean(first?.blockedIds?.includes(secondId) || second?.blockedIds?.includes(firstId));
 }
 
+function normalizePhoneForSync(raw: string, fallbackCode = '+20'): string | null {
+  const trimmed = raw.trim().replace(/[\s\-().]/g, '');
+  if (!trimmed) return null;
+  if (trimmed.startsWith('+')) {
+    const digits = trimmed.slice(1).replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 16 ? `+${digits}` : null;
+  }
+  if (trimmed.startsWith('00')) {
+    const digits = trimmed.slice(2).replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 16 ? `+${digits}` : null;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 16) return null;
+  const code = (fallbackCode || '+20').replace(/[^\d+]/g, '');
+  const normCode = code.startsWith('+') ? code : `+${code}`;
+  return `${normCode}${digits.replace(/^0+/, '')}`;
+}
+
+function phoneNumbersMatch(contactPhone: string, userIdentifier: string): boolean {
+  const a = contactPhone.replace(/\D/g, '');
+  const b = userIdentifier.replace(/\D/g, '');
+  if (a.length < 7 || b.length < 7) return false;
+  if (a === b) return true;
+  if (a.length >= 9 && b.length >= 9) {
+    return a.slice(-10) === b.slice(-10);
+  }
+  return false;
+}
+
+function getSyncedContactForUser(owner: StoredUser, target: StoredUser): SyncedPhoneContact | undefined {
+  if (target.authMethod !== 'phone' || !owner.syncedContacts?.length) return undefined;
+  return owner.syncedContacts.find((entry) => phoneNumbersMatch(entry.phone, target.identifier));
+}
+
+function getVisibleKnownIds(owner: StoredUser): Set<string> {
+  const ids = new Set<string>(owner.contactIds || []);
+  if (owner.syncedContacts?.length) {
+    for (const candidate of store.users) {
+      if (candidate.id === owner.id) continue;
+      if (usersBlockEachOther(owner.id, candidate.id)) continue;
+      if (getSyncedContactForUser(owner, candidate)) {
+        ids.add(candidate.id);
+      }
+    }
+  }
+  return ids;
+}
+
+function getFriendRelation(me: StoredUser, other: StoredUser): {
+  friendStatus: 'none' | 'friends' | 'incoming' | 'outgoing';
+  pendingRequestId?: string;
+} {
+  if (me.contactIds.includes(other.id) || Boolean(getSyncedContactForUser(me, other))) {
+    return {friendStatus: 'friends'};
+  }
+  const requests = store.friendRequests || [];
+  const incoming = requests.find(
+    (req) => req.status === 'pending' && req.fromUserId === other.id && req.toUserId === me.id,
+  );
+  if (incoming) {
+    return {friendStatus: 'incoming', pendingRequestId: incoming.id};
+  }
+  const outgoing = requests.find(
+    (req) => req.status === 'pending' && req.fromUserId === me.id && req.toUserId === other.id,
+  );
+  if (outgoing) {
+    return {friendStatus: 'outgoing', pendingRequestId: outgoing.id};
+  }
+  return {friendStatus: 'none'};
+}
+
+function ensureDirectConversation(userAId: string, userB: StoredUser): {conversation: StoredConversation; created: boolean} {
+  let existing = store.conversations.find(
+    (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(userAId) && c.memberIds.includes(userB.id),
+  );
+  if (existing) return {conversation: existing, created: false};
+  existing = {
+    id: crypto.randomUUID(),
+    type: 'direct',
+    name: '',
+    description: '',
+    avatarColor: userB.avatarColor,
+    memberIds: [userAId, userB.id],
+    adminIds: [userAId, userB.id],
+    createdBy: userAId,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  store.conversations.push(existing);
+  return {conversation: existing, created: true};
+}
+
+function createJoinedSystemNotification(owner: StoredUser, joinedUser: StoredUser, contactName: string): void {
+  const {conversation} = ensureDirectConversation(owner.id, joinedUser);
+  const label = (contactName || joinedUser.displayName).trim().slice(0, 60);
+  const isArabic = (owner.language || 'ar').startsWith('ar');
+  const text = isArabic ? `${label} انضم إلى CORBEN` : `${label} joined CORBEN`;
+  const alreadyNotified = store.messages.some(
+    (m) => m.conversationId === conversation.id && m.system && m.text === text,
+  );
+  if (alreadyNotified) return;
+  const now = Date.now();
+  const sysMessage: StoredMessage = {
+    id: crypto.randomUUID(),
+    conversationId: conversation.id,
+    senderId: joinedUser.id,
+    text,
+    readBy: [joinedUser.id],
+    createdAt: now,
+    system: true,
+  };
+  store.messages.push(sysMessage);
+  conversation.updatedAt = now;
+  sendToUser(owner.id, {type: 'conversation:updated', conversation: buildConversationDto(conversation, owner.id)});
+  sendToUser(owner.id, {type: 'message:created', message: sysMessage});
+}
+
+function notifyContactsAboutNewPhoneUser(newUser: StoredUser): void {
+  if (newUser.authMethod !== 'phone') return;
+  for (const owner of store.users) {
+    if (owner.id === newUser.id) continue;
+    if (usersBlockEachOther(owner.id, newUser.id)) continue;
+    const matched = getSyncedContactForUser(owner, newUser);
+    if (!matched) continue;
+    createJoinedSystemNotification(owner, newUser, matched.name);
+  }
+}
+
+function toFriendRequestDto(req: StoredFriendRequest, viewerId: string) {
+  const otherId = req.fromUserId === viewerId ? req.toUserId : req.fromUserId;
+  const other = store.users.find((u) => u.id === otherId);
+  if (!other || usersBlockEachOther(viewerId, otherId)) return null;
+  return {
+    id: req.id,
+    fromUserId: req.fromUserId,
+    toUserId: req.toUserId,
+    status: req.status,
+    createdAt: req.createdAt,
+    respondedAt: req.respondedAt,
+    user: toPublicUser(other),
+  };
+}
+
 function buildConversationDto(c: StoredConversation, viewerId: string) {
   const convMsgs = store.messages.filter(
     (m) => m.conversationId === c.id && !m.deleted && !m.deletedForUserIds?.includes(viewerId),
@@ -557,14 +721,18 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
     .map(toPublicUser);
-  const peer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
   const viewer = store.users.find((item) => item.id === viewerId);
-  const peerRecord = peer ? store.users.find((item) => item.id === peer.id) : null;
+  const rawPeer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
+  const peerRecord = rawPeer ? store.users.find((item) => item.id === rawPeer.id) : null;
+  const syncedMatch = viewer && peerRecord ? getSyncedContactForUser(viewer, peerRecord) : undefined;
+  const peer = rawPeer && syncedMatch
+    ? {...rawPeer, contactName: syncedMatch.name, isSyncedContact: true}
+    : rawPeer;
 
   return {
     id: c.id,
     type: c.type,
-    name: c.type === 'direct' && peer ? peer.displayName : c.name,
+    name: c.type === 'direct' && peer ? (syncedMatch?.name || peer.displayName) : c.name,
     description: c.description,
     avatarColor: c.type === 'direct' && peer ? peer.avatarColor : c.avatarColor,
     memberIds: c.memberIds,
@@ -860,6 +1028,7 @@ app.post('/api/auth/register', (req, res) => {
     contactIds: [],
   };
   store.users.push(user);
+  notifyContactsAboutNewPhoneUser(user);
   scheduleSave();
 
   const token = signToken(user.id);
@@ -1048,40 +1217,281 @@ app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, re
 });
 
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const q = rawQ.toLowerCase();
+  const qUsername = q.replace(/^@/, '');
+  const qDigits = q.replace(/\D/g, '');
+  const scope = req.query.scope === 'discover' ? 'discover' : 'known';
   const me = store.users.find((u) => u.id === req.userId)!;
-  const blockedIds = new Set([...(me.blockedIds || [])]);
+  const knownIds = getVisibleKnownIds(me);
+
+  if (scope === 'discover' && !qUsername) {
+    res.json({users: []});
+    return;
+  }
+
   const matches = store.users
     .filter((u) => u.id !== me.id)
-    .filter((u) => !blockedIds.has(u.id) && !(u.blockedIds || []).includes(me.id))
+    .filter((u) => !usersBlockEachOther(me.id, u.id))
+    .filter((u) => (scope === 'discover' ? true : knownIds.has(u.id)))
     .filter((u) => {
       if (!q) return true;
-      return (
-        u.displayName.toLowerCase().includes(q) ||
-        (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase().includes(q.replace(/^@/, '')) ||
-        u.identifier.toLowerCase().includes(q) ||
-        u.identifier.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '__never__')
-      );
+      const username = (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase();
+      const synced = getSyncedContactForUser(me, u);
+      if (u.displayName.toLowerCase().includes(q)) return true;
+      if (username.includes(qUsername)) return true;
+      if (synced && synced.name.toLowerCase().includes(q)) return true;
+      if (scope === 'known' && u.identifier.toLowerCase().includes(q)) return true;
+      if (qDigits.length >= 7 && u.identifier.replace(/\D/g, '').includes(qDigits)) return true;
+      return false;
     })
     .slice(0, 30)
-    .map((u) => ({
-      ...toPublicUser(u),
-      isContact: me.contactIds.includes(u.id),
-    }));
+    .map((u) => {
+      const synced = getSyncedContactForUser(me, u);
+      const relation = getFriendRelation(me, u);
+      return {
+        ...toPublicUser(u),
+        isContact: knownIds.has(u.id),
+        contactName: synced?.name,
+        isSyncedContact: Boolean(synced),
+        friendStatus: relation.friendStatus,
+        pendingRequestId: relation.pendingRequestId,
+      };
+    });
   res.json({users: matches});
 });
 
 app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {
   const me = store.users.find((u) => u.id === req.userId)!;
-  const contacts = me.contactIds
+  const knownIds = getVisibleKnownIds(me);
+  const contacts = Array.from(knownIds)
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
-    .filter((u) => !(me.blockedIds || []).includes(u.id) && !(u.blockedIds || []).includes(me.id))
-    .map((u) => ({...toPublicUser(u), isContact: true}));
+    .filter((u) => !usersBlockEachOther(me.id, u.id))
+    .map((u) => {
+      const synced = getSyncedContactForUser(me, u);
+      return {
+        ...toPublicUser(u),
+        isContact: true,
+        contactName: synced?.name,
+        isSyncedContact: Boolean(synced),
+        friendStatus: 'friends' as const,
+      };
+    });
   res.json({contacts});
 });
 
-app.post('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/contacts/sync', authMiddleware, async (req: AuthedRequest, res) => {
+  const me = store.users.find((u) => u.id === req.userId)!;
+  const incoming = Array.isArray(req.body?.contacts) ? req.body.contacts : null;
+  if (!incoming) {
+    res.status(400).json({error: 'Contacts array is required'});
+    return;
+  }
+  const previousMatchedIds = new Set<string>(
+    store.users
+      .filter((u) => u.id !== me.id && Boolean(getSyncedContactForUser(me, u)))
+      .map((u) => u.id),
+  );
+  const byPhone = new Map<string, SyncedPhoneContact>();
+  for (const existing of me.syncedContacts || []) {
+    byPhone.set(existing.phone, existing);
+  }
+  const now = Date.now();
+  const capped = incoming.slice(0, 500);
+  let validAdded = 0;
+  for (const entry of capped) {
+    const rawPhone = typeof entry?.phone === 'string' ? entry.phone : '';
+    const rawName = typeof entry?.name === 'string' ? entry.name.trim().slice(0, 80) : '';
+    const normalized = normalizePhoneForSync(rawPhone, me.phoneCode || '+20');
+    if (!normalized) continue;
+    validAdded += 1;
+    const prev = byPhone.get(normalized);
+    byPhone.set(normalized, {
+      phone: normalized,
+      name: rawName || prev?.name || normalized,
+      addedAt: prev?.addedAt || now,
+    });
+  }
+  if (validAdded === 0 && incoming.length > 0) {
+    res.status(400).json({error: 'No valid phone numbers found'});
+    return;
+  }
+  me.syncedContacts = Array.from(byPhone.values()).slice(-500);
+
+  const matchedUsers = store.users
+    .filter((u) => u.id !== me.id && u.authMethod === 'phone' && !usersBlockEachOther(me.id, u.id))
+    .map((u) => ({user: u, synced: getSyncedContactForUser(me, u)}))
+    .filter((entry): entry is {user: StoredUser; synced: SyncedPhoneContact} => Boolean(entry.synced));
+
+  for (const {user: matchedUser, synced} of matchedUsers) {
+    if (!previousMatchedIds.has(matchedUser.id)) {
+      createJoinedSystemNotification(me, matchedUser, synced.name);
+    }
+  }
+
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+
+  res.json({
+    syncedCount: me.syncedContacts.length,
+    matched: matchedUsers.map(({user: u, synced}) => ({
+      ...toPublicUser(u),
+      isContact: true,
+      contactName: synced.name,
+      isSyncedContact: true,
+      friendStatus: 'friends' as const,
+    })),
+  });
+});
+
+app.get('/api/friends/requests', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const requests = store.friendRequests || [];
+  const incoming = requests
+    .filter((r) => r.status === 'pending' && r.toUserId === uid)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((r) => toFriendRequestDto(r, uid))
+    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+  const outgoing = requests
+    .filter((r) => r.status === 'pending' && r.fromUserId === uid)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((r) => toFriendRequestDto(r, uid))
+    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+  res.json({incoming, outgoing, pendingCount: incoming.length});
+});
+
+app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const me = store.users.find((u) => u.id === uid)!;
+  const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : '';
+  if (!targetUserId || targetUserId === uid) {
+    res.status(400).json({error: 'Invalid target user'});
+    return;
+  }
+  const target = store.users.find((u) => u.id === targetUserId);
+  if (!target) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  if (usersBlockEachOther(uid, targetUserId)) {
+    res.status(403).json({error: 'This user is blocked'});
+    return;
+  }
+  if (me.contactIds.includes(targetUserId) || Boolean(getSyncedContactForUser(me, target))) {
+    res.json({status: 'friends'});
+    return;
+  }
+  if (!store.friendRequests) store.friendRequests = [];
+
+  const reversePending = store.friendRequests.find(
+    (r) => r.status === 'pending' && r.fromUserId === targetUserId && r.toUserId === uid,
+  );
+  if (reversePending) {
+    reversePending.status = 'accepted';
+    reversePending.respondedAt = Date.now();
+    if (!me.contactIds.includes(targetUserId)) me.contactIds.push(targetUserId);
+    if (!target.contactIds.includes(uid)) target.contactIds.push(uid);
+    const {conversation} = ensureDirectConversation(uid, target);
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    sendToUser(uid, {type: 'friends:updated'});
+    sendToUser(targetUserId, {type: 'friends:updated'});
+    sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
+    sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, targetUserId)});
+    res.json({status: 'accepted', request: toFriendRequestDto(reversePending, uid), conversation: buildConversationDto(conversation, uid)});
+    return;
+  }
+
+  const existingOutgoing = store.friendRequests.find(
+    (r) => r.status === 'pending' && r.fromUserId === uid && r.toUserId === targetUserId,
+  );
+  if (existingOutgoing) {
+    res.json({status: 'pending', request: toFriendRequestDto(existingOutgoing, uid)});
+    return;
+  }
+
+  const request: StoredFriendRequest = {
+    id: crypto.randomUUID(),
+    fromUserId: uid,
+    toUserId: targetUserId,
+    status: 'pending',
+    createdAt: Date.now(),
+  };
+  store.friendRequests.push(request);
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  const dtoForTarget = toFriendRequestDto(request, targetUserId);
+  sendToUser(targetUserId, {type: 'friend:request', request: dtoForTarget});
+  sendToUser(targetUserId, {type: 'friends:updated'});
+  sendToUser(uid, {type: 'friends:updated'});
+  res.status(201).json({status: 'pending', request: toFriendRequestDto(request, uid)});
+});
+
+app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
+  const action = req.body?.action;
+  if (!requestId || (action !== 'accept' && action !== 'decline' && action !== 'cancel')) {
+    res.status(400).json({error: 'Invalid request response payload'});
+    return;
+  }
+  const request = (store.friendRequests || []).find((r) => r.id === requestId);
+  if (!request || request.status !== 'pending') {
+    res.status(404).json({error: 'Pending friend request not found'});
+    return;
+  }
+  if (action === 'cancel') {
+    if (request.fromUserId !== uid) {
+      res.status(403).json({error: 'Only the sender can cancel this request'});
+      return;
+    }
+    request.status = 'declined';
+    request.respondedAt = Date.now();
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    sendToUser(uid, {type: 'friends:updated'});
+    sendToUser(request.toUserId, {type: 'friends:updated'});
+    res.json({ok: true, status: 'cancelled'});
+    return;
+  }
+  if (request.toUserId !== uid) {
+    res.status(403).json({error: 'Only the recipient can respond to this request'});
+    return;
+  }
+  const fromUser = store.users.find((u) => u.id === request.fromUserId);
+  const toUser = store.users.find((u) => u.id === request.toUserId);
+  if (!fromUser || !toUser) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  if (action === 'decline') {
+    request.status = 'declined';
+    request.respondedAt = Date.now();
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    sendToUser(uid, {type: 'friends:updated'});
+    sendToUser(fromUser.id, {type: 'friends:updated'});
+    res.json({ok: true, status: 'declined'});
+    return;
+  }
+
+  request.status = 'accepted';
+  request.respondedAt = Date.now();
+  if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
+  if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
+  const {conversation} = ensureDirectConversation(uid, fromUser);
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  sendToUser(uid, {type: 'friends:updated'});
+  sendToUser(fromUser.id, {type: 'friends:updated'});
+  sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
+  sendToUser(fromUser.id, {type: 'conversation:updated', conversation: buildConversationDto(conversation, fromUser.id)});
+  res.json({ok: true, status: 'accepted', conversation: buildConversationDto(conversation, uid)});
+});
+
+// Legacy endpoint: never auto-add friends — route safely into a pending friend request
+app.post('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest, res) => {
   const me = store.users.find((u) => u.id === req.userId)!;
   const targetId = String(req.params.contactId);
   if (targetId === me.id) {
@@ -1093,22 +1503,60 @@ app.post('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) =
     res.status(404).json({error: 'User not found'});
     return;
   }
-  if ((me.blockedIds || []).includes(target.id) || (target.blockedIds || []).includes(me.id)) {
+  if (usersBlockEachOther(me.id, target.id)) {
     res.status(403).json({error: 'This user is blocked'});
     return;
   }
-  if (!me.contactIds.includes(targetId)) {
-    me.contactIds.push(targetId);
-    scheduleSave();
+  if (me.contactIds.includes(targetId) || Boolean(getSyncedContactForUser(me, target))) {
+    res.json({contact: {...toPublicUser(target), isContact: true, friendStatus: 'friends'}});
+    return;
   }
-  res.json({contact: {...toPublicUser(target), isContact: true}});
+  if (!store.friendRequests) store.friendRequests = [];
+  let request = store.friendRequests.find(
+    (r) => r.status === 'pending' && r.fromUserId === me.id && r.toUserId === targetId,
+  );
+  if (!request) {
+    request = {
+      id: crypto.randomUUID(),
+      fromUserId: me.id,
+      toUserId: targetId,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    store.friendRequests.push(request);
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    sendToUser(targetId, {type: 'friend:request', request: toFriendRequestDto(request, targetId)});
+    sendToUser(targetId, {type: 'friends:updated'});
+    sendToUser(me.id, {type: 'friends:updated'});
+  }
+  res.status(202).json({
+    pending: true,
+    status: 'pending',
+    request: toFriendRequestDto(request, me.id),
+  });
 });
 
-app.delete('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) => {
+app.delete('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest, res) => {
   const me = store.users.find((u) => u.id === req.userId)!;
   const targetId = String(req.params.contactId);
   me.contactIds = me.contactIds.filter((id) => id !== targetId);
+  const target = store.users.find((u) => u.id === targetId);
+  if (target) {
+    target.contactIds = target.contactIds.filter((id) => id !== me.id);
+  }
+  if (store.friendRequests) {
+    store.friendRequests = store.friendRequests.filter(
+      (r) => !(
+        (r.fromUserId === me.id && r.toUserId === targetId) ||
+        (r.fromUserId === targetId && r.toUserId === me.id)
+      ),
+    );
+  }
   scheduleSave();
+  if (!(await persistChanges(res))) return;
+  sendToUser(me.id, {type: 'friends:updated'});
+  sendToUser(targetId, {type: 'friends:updated'});
   res.json({ok: true});
 });
 
@@ -2693,8 +3141,14 @@ async function start() {
         next();
       }
     });
+    app.use('/api', (_req, res) => {
+      res.status(404).json({error: 'API endpoint not found'});
+    });
     app.use(vite.middlewares);
   } else {
+    app.use('/api', (_req, res) => {
+      res.status(404).json({error: 'API endpoint not found'});
+    });
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get(/^(?!\/api\/|\/ws).*/, (_req, res) => {

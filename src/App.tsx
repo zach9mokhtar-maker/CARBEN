@@ -2001,13 +2001,13 @@ export default function App() {
 
   return (
     <div
-      className={`h-screen w-full flex overflow-hidden ${
+      className={`h-[100dvh] min-h-[100dvh] w-full flex flex-col lg:flex-row overflow-hidden ${
         isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
       }`}
     >
       {/* Left/Start Sidebar — Chats List (exact CORBEN screenshot 9 & 10 styling!) */}
       <section
-        className={`relative flex flex-col h-full w-full lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
+        className={`relative flex flex-col flex-1 lg:flex-none min-h-0 h-full w-full lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
           activeConv ? 'hidden lg:flex' : 'flex'
         } ${isDark ? 'corben-dark-canvas' : 'corben-light-canvas'}`}
       >
@@ -2047,14 +2047,14 @@ export default function App() {
               </div>
             </header>
           ) : (
-            <header className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <header className="flex items-center justify-between gap-2 px-3 sm:px-4 pt-3 pb-2.5 pt-safe">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   onClick={() => setDrawerOpen(true)}
-                  className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+                  className="corben-metal-icon w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0"
                   aria-label="Menu"
                 >
-                  <Menu className="w-5 h-5" />
+                  <Menu className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
                 </button>
                 <button
                   type="button"
@@ -2074,41 +2074,41 @@ export default function App() {
                     setDrawerOpen(false);
                     void loadConversations();
                   }}
-                  className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-2xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                  className="relative z-20 flex items-center gap-2 min-w-0 rounded-2xl py-1 px-1.5 -ms-1 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
                   aria-label="CORBEN Home"
                   title="تحديث والعودة إلى الرئيسية"
                 >
-                  <CorbenLogo size={36} className="shrink-0 pointer-events-none" />
-                  <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
+                  <CorbenLogo size={34} className="shrink-0 pointer-events-none" />
+                  <span className="font-brand text-[16px] sm:text-lg font-extrabold tracking-[0.08em] whitespace-nowrap truncate">
                     CORBEN
                   </span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => {
                     setSearchOpen((v) => !v);
                     setSearchQuery('');
                   }}
-                  className="corben-metal-icon w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shrink-0"
+                  className="corben-metal-icon w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0"
                   aria-label="Search"
                 >
-                  {searchOpen ? <X className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
+                  {searchOpen ? <X className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" /> : <Search className="w-[17px] h-[17px] sm:w-[18px] sm:h-[18px]" />}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowPeople(true)}
-                  className="corben-metal-icon corben-action-tap relative h-10 sm:h-11 px-2.5 sm:px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                  className="corben-metal-icon corben-action-tap relative h-9 sm:h-10 px-2.5 py-1 rounded-full flex items-center justify-center gap-1.5 text-[11px] shrink-0 whitespace-nowrap"
                   aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
                   title={t.additions}
                 >
-                  <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-bold leading-none">{t.additions}</span>
+                  <FluidAdditionsIcon className="w-[16px] h-[16px] shrink-0" />
+                  <span className="text-[11px] font-bold leading-none">{t.additions}</span>
                   {incomingRequests.length > 0 && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-0 right-0 flex h-2.5 w-2.5"
+                      className="pointer-events-none absolute -top-0.5 -end-0.5 flex h-2.5 w-2.5"
                     >
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
                       <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
@@ -2276,7 +2276,7 @@ export default function App() {
           <div
             role="toolbar"
             aria-label={isRtl ? 'إجراءات المحادثات المحددة' : 'Selected chat actions'}
-            className="absolute bottom-3 inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92 pb-safe"
+            className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92"
           >
             <button
               type="button"
@@ -2326,7 +2326,7 @@ export default function App() {
         ) : (
           <nav
             aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-            className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 pb-safe"
+            className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
           >
             {([
               {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
@@ -2363,7 +2363,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main className={`corben-screen-pane flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
