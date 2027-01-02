@@ -951,8 +951,11 @@ export const ConversationView = React.memo(({
                 {!someoneTyping && conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
                   <>
                     <span aria-hidden="true" className="opacity-45">·</span>
-                    <span className="inline-flex shrink-0 items-center gap-1 font-medium">
-                      <PresenceStatusIcon status={conversation.peer.presenceStatus} size={11} />
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 font-medium"
+                      style={{color: getPresenceStatusMeta(conversation.peer.presenceStatus).color}}
+                    >
+                      <PresenceStatusIcon status={conversation.peer.presenceStatus} size={15} />
                       <span>
                         {isRtl
                           ? getPresenceStatusMeta(conversation.peer.presenceStatus).labelAr

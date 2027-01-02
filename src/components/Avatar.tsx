@@ -1,7 +1,7 @@
 import React from 'react';
 import {Users} from 'lucide-react';
 import type {PresenceStatus} from '../types';
-import {OfflinePresenceIcon, PresenceStatusIcon} from './PresenceStatus';
+import {OfflinePresenceIcon, PresenceStatusIcon, getPresenceStatusMeta} from './PresenceStatus';
 
 interface AvatarProps {
   name: string;
@@ -27,8 +27,9 @@ export const Avatar: React.FC<AvatarProps> = ({
   showOfflineDot = false,
 }) => {
   const initial = (name || '?').trim().charAt(0).toUpperCase();
-  const badgeSize = size >= 90 ? 22 : size >= 58 ? 16 : size >= 44 ? 14 : 12;
-  const iconSize = badgeSize - 4;
+  const badgeSize = size >= 90 ? 22 : size >= 58 ? 18 : 16;
+  const iconSize = size >= 90 ? 12 : size >= 58 ? 11 : 10;
+  const meta = getPresenceStatusMeta(presenceStatus);
   return (
     <div
       className={`relative shrink-0 rounded-full flex items-center justify-center font-bold text-white shadow-inner select-none ${className}`}
@@ -38,8 +39,15 @@ export const Avatar: React.FC<AvatarProps> = ({
       {!isGroup && (online || showOfflineDot) && (
         <span
           aria-label={online ? 'Online' : 'Offline'}
-          className="absolute bottom-0 end-0 flex items-center justify-center rounded-full bg-[#edf0f6] shadow-xs dark:bg-[#151c38]"
-          style={{width: badgeSize, height: badgeSize}}
+          className={`absolute bottom-0 end-0 flex items-center justify-center rounded-full border-[1.5px] border-[#edf0f6] shadow-xs dark:border-[#151c38] ${
+            online ? '' : 'bg-[#edf0f6] dark:bg-[#151c38]'
+          }`}
+          style={{
+            width: badgeSize,
+            height: badgeSize,
+            backgroundColor: online ? meta.color : undefined,
+            color: online ? '#ffffff' : undefined,
+          }}
         >
           {online ? (
             <PresenceStatusIcon status={presenceStatus} size={iconSize} />
