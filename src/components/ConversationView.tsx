@@ -51,7 +51,65 @@ function resolveCachedMediaUrl(attachment: {id?: string; url: string}): string {
     if (byId) return byId;
   }
   if (attachment.url.startsWith('blob:')) return attachment.url;
+  if (attachment.url.startsWith('data:audio/')) {
+    const decoded = dataUrlToBlobUrl(attachment.url);
+    if (decoded) {
+      cacheLocalMediaUrl([attachment.url, attachment.id], decoded);
+      return decoded;
+    }
+  }
   return safeUrl(attachment.url);
+}
+
+// Track the currently playing voice note so two bubbles never silence or overlap each other
+let activeVoiceAudioEl: HTMLAudioElement | null = null;
+
+function setAudioSessionType(type: 'playback' | 'play-and-record' | 'auto') {
+  try {
+    const session = (navigator as Navigator & {audioSession?: {type: string}}).audioSession;
+    if (session && session.type !== type) {
+      session.type = type;
+    }
+  } catch {
+    // navigator.audioSession is optional (Safari 17+)
+  }
+}
+
+function dataUrlToBlobUrl(dataUrl: string, fallbackMime?: string): string | null {
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    const header = dataUrl.slice(5, comma); // strip "data:"
+    const mime = (header.split(';', 1)[0] || fallbackMime || 'audio/webm').trim().toLowerCase();
+    const base64 = dataUrl.slice(comma + 1);
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return URL.createObjectURL(new Blob([bytes], {type: mime}));
+  } catch {
+    return null;
+  }
+}
+
+function pickSupportedAudioMime(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const candidates = [
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
+    'audio/webm;codecs=opus',
+    'audio/webm',
+  ];
+  return candidates.find((type) => {
+    try {
+      return MediaRecorder.isTypeSupported(type);
+    } catch {
+      return false;
+    }
+  });
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -169,41 +227,55 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
   }, []);
 
   useEffect(() => {
-    let active = true;
     setPlaybackError('');
     const cached = localMediaUrlCache.get(sourceUrl) || (attachmentId ? localMediaUrlCache.get(attachmentId) : undefined);
     if (cached) {
       setPlaybackUrl(cached);
-      return () => { active = false; };
+      return;
     }
     if (sourceUrl.startsWith('blob:')) {
       cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], sourceUrl);
       setPlaybackUrl(sourceUrl);
-      return () => { active = false; };
+      return;
     }
-    if (!sourceUrl.startsWith('data:audio/')) {
-      setPlaybackUrl(safeUrl(sourceUrl));
-      return () => { active = false; };
-    }
-
-    void fetch(sourceUrl)
-      .then((response) => {
-        if (!response.ok) throw new Error('Could not decode voice message');
-        return response.blob();
-      })
-      .then((blob) => {
-        if (!active) return;
-        const objectUrl = URL.createObjectURL(blob);
+    if (sourceUrl.startsWith('data:audio/')) {
+      const objectUrl = dataUrlToBlobUrl(sourceUrl, attachment.mimeType);
+      if (objectUrl) {
         cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], objectUrl);
         setPlaybackUrl(objectUrl);
-      })
-      .catch((error: unknown) => {
-        if (active) setPlaybackError(error instanceof Error ? error.message : 'Could not decode voice message');
-      });
-    return () => {
-      active = false;
-    };
-  }, [sourceUrl, attachmentId, message.id]);
+      } else {
+        setPlaybackError('Could not decode voice message');
+      }
+      return;
+    }
+    setPlaybackUrl(safeUrl(sourceUrl));
+  }, [sourceUrl, attachmentId, attachment.mimeType, message.id]);
+
+  // Reload media element whenever the resolved URL changes so mobile Safari never holds a stale/silent buffer
+  const lastLoadedUrlRef = useRef<string>('');
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !playbackUrl) return;
+    if (lastLoadedUrlRef.current === playbackUrl) return;
+    const wasPlaying = !audio.paused && activeVoiceAudioEl === audio;
+    const prevTime = wasPlaying ? audio.currentTime : 0;
+    lastLoadedUrlRef.current = playbackUrl;
+    audio.src = playbackUrl;
+    audio.muted = false;
+    audio.volume = 1;
+    audio.preload = 'auto';
+    audio.load();
+    if (wasPlaying) {
+      audio.currentTime = prevTime;
+      void audio.play().catch(() => undefined);
+    }
+  }, [playbackUrl]);
+
+  useEffect(() => () => {
+    if (audioRef.current && activeVoiceAudioEl === audioRef.current) {
+      activeVoiceAudioEl = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = rate;
@@ -238,6 +310,22 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     setPlaybackError('');
     if (audio.paused) {
       try {
+        if (activeVoiceAudioEl && activeVoiceAudioEl !== audio) {
+          activeVoiceAudioEl.pause();
+        }
+        activeVoiceAudioEl = audio;
+        // Ensure iOS/Safari switches hardware routing back to loudspeaker after any mic recording
+        setAudioSessionType('playback');
+        if (playbackUrl && audio.currentSrc !== playbackUrl && audio.src !== playbackUrl) {
+          audio.src = playbackUrl;
+          lastLoadedUrlRef.current = playbackUrl;
+          audio.load();
+        }
+        if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05)) {
+          audio.currentTime = 0;
+        }
+        audio.muted = false;
+        audio.volume = 1;
         audio.playbackRate = rate;
         await audio.play();
       } catch (error) {
@@ -269,13 +357,29 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
         <audio
           ref={audioRef}
           src={playbackUrl || undefined}
-          className="hidden"
-          preload="metadata"
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          className="sr-only"
+          playsInline
+          preload="auto"
+          onPlay={() => {
+            if (audioRef.current) {
+              if (activeVoiceAudioEl && activeVoiceAudioEl !== audioRef.current) {
+                activeVoiceAudioEl.pause();
+              }
+              activeVoiceAudioEl = audioRef.current;
+              audioRef.current.muted = false;
+              audioRef.current.volume = 1;
+            }
+            setPlaying(true);
+          }}
+          onPause={() => {
+            setPlaying(false);
+            if (activeVoiceAudioEl === audioRef.current) activeVoiceAudioEl = null;
+          }}
           onEnded={() => {
             setPlaying(false);
             playingRef.current = false;
+            if (activeVoiceAudioEl === audioRef.current) activeVoiceAudioEl = null;
+            if (audioRef.current) audioRef.current.currentTime = 0;
             syncVisualProgress(0);
           }}
           onTimeUpdate={(event) => {
@@ -464,18 +568,44 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
           throw new Error('Voice recording is not supported in this browser');
         }
-        const mimeType = ['audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type));
-        if (!mimeType) throw new Error('This browser cannot record audio/webm or audio/mp4');
+        // Pause any playing voice note so it never leaks into or mutes the microphone capture
+        if (activeVoiceAudioEl && !activeVoiceAudioEl.paused) {
+          activeVoiceAudioEl.pause();
+        }
+        setAudioSessionType('play-and-record');
 
-        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        const chosenMime = pickSupportedAudioMime();
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        }
+
+        const audioTrack = stream.getAudioTracks()[0];
+        if (!audioTrack || audioTrack.readyState === 'ended') {
+          stream.getTracks().forEach((track) => track.stop());
+          throw new Error('Microphone track is unavailable');
+        }
+        audioTrack.enabled = true;
+
         recordingStreamRef.current = stream;
-        const recorder = new MediaRecorder(stream, {mimeType});
+        const recorder = chosenMime
+          ? new MediaRecorder(stream, {mimeType: chosenMime})
+          : new MediaRecorder(stream);
+        const actualMime = (recorder.mimeType || chosenMime || 'audio/webm').trim();
         recorderRef.current = recorder;
         recordingChunksRef.current = [];
         recordingStartedAtRef.current = Date.now();
         cancelRecordingRef.current = false;
         recorder.ondataavailable = (event) => {
-          if (event.data.size) recordingChunksRef.current.push(event.data);
+          if (event.data && event.data.size > 0) recordingChunksRef.current.push(event.data);
         };
         recorder.onerror = () => {
           cancelRecordingRef.current = true;
@@ -484,12 +614,15 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
         };
         recorder.onstop = () => {
           const elapsedSeconds = Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000));
-          const blob = new Blob(recordingChunksRef.current, {type: mimeType});
+          const resolvedMime = (recorder.mimeType || actualMime).split(';', 1)[0].toLowerCase() || 'audio/webm';
+          const blob = new Blob(recordingChunksRef.current, {type: recorder.mimeType || actualMime});
           recordingChunksRef.current = [];
           recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
           recordingStreamRef.current = null;
           recorderRef.current = null;
           setIsRecording(false);
+          // Restore playback audio routing immediately so iOS plays voice notes over the main speaker
+          setAudioSessionType('playback');
           if (cancelRecordingRef.current) {
             setIsSendingAudio(false);
             return;
@@ -499,7 +632,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
             onAudioError('The recording is empty');
             return;
           }
-          void onAudioSend(blob, mimeType, elapsedSeconds).then(
+          void onAudioSend(blob, resolvedMime, elapsedSeconds).then(
             () => setIsSendingAudio(false),
             (error: unknown) => {
               setIsSendingAudio(false);
@@ -507,12 +640,14 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
             },
           );
         };
-        recorder.start();
+        // Use a 100ms timeslice so chunks flush continuously and mobile browsers never drop audio on stop
+        recorder.start(100);
         setRecordingSeconds(0);
         setIsRecording(true);
       } catch (error) {
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
         recordingStreamRef.current = null;
+        setAudioSessionType('playback');
         onAudioError(error instanceof Error ? error.message : 'Could not start voice recording');
       } finally {
         startingRecordingRef.current = false;
@@ -522,11 +657,13 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
     const cancelVoiceRecording = () => {
       cancelRecordingRef.current = true;
       const recorder = recorderRef.current;
-      if (recorder && recorder.state !== 'inactive') recorder.stop();
-      else {
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      } else {
         setIsRecording(false);
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
         recordingStreamRef.current = null;
+        setAudioSessionType('playback');
       }
     };
 
@@ -534,6 +671,11 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
       const recorder = recorderRef.current;
       if (!recorder || recorder.state !== 'recording') return;
       setIsSendingAudio(true);
+      try {
+        recorder.requestData();
+      } catch {
+        // ignore if unsupported before stop
+      }
       recorder.stop();
     };
 

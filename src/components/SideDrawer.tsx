@@ -85,9 +85,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 <span className="text-xs opacity-65 truncate max-w-full mt-0.5 tabular-nums" dir="ltr">
                   {user.identifier}
                 </span>
-                {normalizePresenceStatus(user.presenceStatus) !== 'available' && (
-                  <PresenceStatusBadge status={user.presenceStatus} isRtl={isRtl} className="mt-2" />
-                )}
+                <PresenceStatusBadge status={normalizePresenceStatus(user.presenceStatus)} isRtl={isRtl} className="mt-2" />
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
