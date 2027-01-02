@@ -13,7 +13,6 @@ interface StoriesBarProps {
   currentUser: PublicUser;
   lang: string;
   isRtl: boolean;
-  isDark?: boolean;
   t: TranslationKeys;
   onStoriesChanged: () => void;
   onStoryDeleted: (storyId: string) => void;
@@ -108,20 +107,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile, onOverlayChange}: StoriesBarProps) => {
-  const [docIsDark, setDocIsDark] = useState(() =>
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  );
-  useEffect(() => {
-    if (typeof isDark === 'boolean' || typeof document === 'undefined') return;
-    const root = document.documentElement;
-    const sync = () => setDocIsDark(root.classList.contains('dark'));
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(root, {attributes: true, attributeFilter: ['class']});
-    return () => observer.disconnect();
-  }, [isDark]);
-  const isDarkMode = typeof isDark === 'boolean' ? isDark : docIsDark;
+export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile, onOverlayChange}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [storyMenuOpen, setStoryMenuOpen] = useState(false);
@@ -765,18 +751,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, isDark
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }}
-            style={{
-              backgroundColor: isDarkMode ? '#cbd5e1' : '#0f1b4c',
-              color: isDarkMode ? '#0f1b4c' : '#ffffff',
-              borderColor: isDarkMode ? 'rgba(15, 27, 76, 0.2)' : 'rgba(255, 255, 255, 0.35)',
-            }}
-            className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border ring-2 ring-[#edf0f6] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 bg-[#0f1b4c] text-white dark:bg-[#cbd5e1] dark:text-[#0f1b4c] dark:ring-[#151c38]"
-            aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}
-          >
-            <Plus className="w-4 h-4" strokeWidth={2.5} color={isDarkMode ? '#0f1b4c' : '#ffffff'} />
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0f1b4c] text-white border border-white/30 ring-2 ring-[#edf0f6] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:bg-[#cbd5e1] dark:text-[#0f1b4c] dark:border-[#0f1b4c]/20 dark:ring-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
+            <Plus className="w-4 h-4" strokeWidth={2.5} />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">Moment</span>
         </div>
