@@ -575,20 +575,42 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
         className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
-          <div><h2 className="text-lg font-bold">{t.contacts}</h2><p className="text-xs opacity-60">{contacts.length} {t.friends}</p></div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={() => { onClose(); onOpenPeople(); }} className="min-h-10 px-3 rounded-2xl bg-[#7261e6] text-white flex items-center gap-2 text-sm font-bold">
-              <UserPlus className="w-4 h-4" /><span>{t.addFriend}</span>
+        <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-white/10">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold leading-tight truncate">{t.contacts}</h2>
+            <p className="text-xs opacity-60 mt-0.5 tabular-nums">{contacts.length} {t.friends}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => { onClose(); onOpenPeople(); }}
+              className="corben-nav-active corben-action-tap h-10 px-3.5 rounded-2xl inline-flex items-center justify-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-4 h-4 shrink-0" />
+              <span>{t.addFriend}</span>
             </button>
-            <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10" aria-label={t.close}>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl border border-slate-200/80 bg-white/70 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10 transition"
+              aria-label={t.close}
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <div className="border-b border-slate-200/70 p-3 dark:border-white/10">
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="@username" className="w-full rounded-2xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none dark:border-white/10 dark:bg-[#141b35]" />
+        <div className="p-3 border-b border-slate-200/70 dark:border-white/10">
+          <div className="flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
+            <Search className="w-4 h-4 opacity-50 shrink-0" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="@username"
+              className="flex-1 min-w-0 bg-transparent text-sm outline-none"
+            />
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
           {loading ? (
