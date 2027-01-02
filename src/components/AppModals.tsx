@@ -13,6 +13,7 @@ import {
   Languages,
   Loader2,
   MessageCircle,
+  MessageSquare,
   Moon,
   Palette,
   ShieldCheck,
@@ -28,12 +29,13 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Video,
   Volume2,
   X,
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
-import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIcon, FluidVideoIcon} from './FluidIcons';
+import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIcon, FluidTrashIcon, FluidVideoIcon} from './FluidIcons';
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
@@ -1603,26 +1605,16 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastInitializedRef = useRef<{open: boolean; userId: string}>({open: false, userId: ''});
 
   useEffect(() => {
-    if (!open) {
-      lastInitializedRef.current = {open: false, userId: ''};
-      return;
-    }
-    const shouldResetForm =
-      !lastInitializedRef.current.open || lastInitializedRef.current.userId !== user.id;
-    lastInitializedRef.current = {open: true, userId: user.id};
-    if (shouldResetForm) {
-      setDisplayName(user.displayName);
-      setUsername(user.username);
-      setBio(user.bio);
-      setAvatarColor(user.avatarColor);
-      setAvatarUrl(user.avatarUrl || '');
-      setAvatarPreview('');
-      setSettingsError('');
-      setCleared(false);
-    }
+    if (!open) return;
+    setDisplayName(user.displayName);
+    setUsername(user.username);
+    setBio(user.bio);
+    setAvatarColor(user.avatarColor);
+    setAvatarUrl(user.avatarUrl || '');
+    setAvatarPreview('');
+    setSettingsError('');
     void api.getBlockedUsers().then(({users}) => setBlockedUsers(users)).catch((error: unknown) => {
       setSettingsError(error instanceof Error ? error.message : 'Could not load blocked users');
     });
@@ -1631,7 +1623,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
       return sum + new Blob([value]).size;
     }, 0);
     setCacheBytes(bytes);
-  }, [open, user.id, user.displayName, user.username, user.bio, user.avatarColor, user.avatarUrl]);
+  }, [open, user]);
 
   useEffect(() => {
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
@@ -1731,12 +1723,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     onUserUpdated({...user, ...patch});
     try {
       const {user: updated} = await api.updateProfile(patch);
-      if (updated && typeof updated === 'object' && updated.id) {
-        onUserUpdated(updated);
-      } else {
-        onUserUpdated(prevUser);
-        setSettingsError(isRtl ? 'تعذر تحديث الحالة' : 'Could not update status');
-      }
+      onUserUpdated(updated);
     } catch (error) {
       onUserUpdated(prevUser);
       setSettingsError(error instanceof Error ? error.message : 'Could not update privacy');

@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React from 'react';
 import {Globe, LogOut, Moon, Share2, Sun, Users, X} from 'lucide-react';
 import {FluidCallsIcon, FluidContactsIcon, FluidSettingsIcon} from './FluidIcons';
 import {Avatar} from './Avatar';
@@ -44,20 +44,15 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onSignOut,
   onUpdatePresenceStatus,
 }) => {
-  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const langOption = getLanguageOption(lang);
   const isRtl = langOption.dir === 'rtl';
   const drawerSwipe = useHorizontalDismiss<HTMLElement>({
     isRtl,
-    enabled: open && !confirmSignOut,
+    enabled: open,
     edgeOnly: false,
     direction: 'drawer-close',
     onComplete: onClose,
   });
-
-  useEffect(() => {
-    if (!open) setConfirmSignOut(false);
-  }, [open]);
 
   if (!open) return null;
 
@@ -79,7 +74,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
       <aside
         ref={drawerSwipe.panelRef}
         {...drawerSwipe.handlers}
-        className={`relative z-10 h-full w-[min(344px,88vw)] flex flex-col overflow-hidden shadow-2xl border-e border-white/10 will-change-transform ${
+        className={`relative z-10 h-full w-[min(344px,88vw)] flex flex-col justify-between shadow-2xl border-e border-white/10 will-change-transform ${
           theme === 'dark' ? 'bg-[#1c2444] text-white' : 'bg-[#eef1f7] text-[#141d3c]'
         }`}
         style={{
@@ -88,9 +83,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex-1 min-h-0 flex flex-col">
+        <div>
           {/* Top Header */}
-          <div className="shrink-0 px-4 pt-5 pb-4 pt-safe border-b border-black/10 dark:border-white/10">
+          <div className="px-4 pt-5 pb-4 pt-safe border-b border-black/10 dark:border-white/10">
             <div className="flex items-start justify-between gap-3">
               <div className="flex flex-col items-start min-w-0">
                 <Avatar name={user.displayName} color={user.avatarColor} size={52} online presenceStatus={user.presenceStatus} src={user.avatarUrl} />
@@ -109,7 +104,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
 
               <div className="flex items-center gap-2 shrink-0">
                 <button
-                  type="button"
                   onClick={onToggleTheme}
                   className="corben-metal-icon w-10 h-10 rounded-2xl flex items-center justify-center"
                   aria-label={t.theme}
@@ -117,7 +111,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                   {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 </button>
                 <button
-                  type="button"
                   onClick={onClose}
                   className="corben-metal-icon w-10 h-10 rounded-2xl flex items-center justify-center"
                   aria-label={t.close}
@@ -127,26 +120,22 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               </div>
             </div>
             {onUpdatePresenceStatus && (
-              <div className="mt-3.5 -mx-1" data-no-swipe>
+              <div className="mt-3.5 -mx-1">
                 <PresenceStatusPicker
                   compact
                   value={user.presenceStatus}
                   isRtl={isRtl}
-                  onChange={(nextStatus) => {
-                    onUpdatePresenceStatus(nextStatus);
-                    onClose();
-                  }}
+                  onChange={onUpdatePresenceStatus}
                 />
               </div>
             )}
           </div>
 
           {/* Primary metallic button stack */}
-          <div className="flex-1 min-h-0 p-3.5 space-y-2.5 overflow-y-auto corben-scroll">
+          <div className="p-3.5 space-y-2.5 overflow-y-auto corben-scroll max-h-[calc(100vh-260px)]">
             {items.map((item) => (
               <button
                 key={item.label}
-                type="button"
                 onClick={() => {
                   onClose();
                   item.onClick();
@@ -161,7 +150,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             <div className="h-1.5" />
 
             <button
-              type="button"
               onClick={() => {
                 onClose();
                 onOpenLanguage();
@@ -178,7 +166,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             </button>
 
             <button
-              type="button"
               onClick={() => {
                 onClose();
                 onOpenSettings();
@@ -190,7 +177,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             </button>
 
             <button
-              type="button"
               onClick={() => {
                 onClose();
                 onShareApp();
@@ -206,12 +192,11 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
         </div>
 
         {/* Bottom Sign Out + Brand Bar */}
-        <div className="shrink-0 p-3.5 pb-safe border-t border-black/10 dark:border-white/10 space-y-3">
+        <div className="p-3.5 pb-safe border-t border-black/10 dark:border-white/10 space-y-3">
           <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setConfirmSignOut(true);
+            onClick={() => {
+              onClose();
+              onSignOut();
             }}
             className="corben-logout-btn w-full min-h-[50px] rounded-2xl px-4 flex items-center justify-center gap-2.5 text-[15px] font-bold"
           >
@@ -231,55 +216,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           </div>
         </div>
       </aside>
-
-      {confirmSignOut && (
-        <div
-          data-no-swipe
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
-          onClick={(e) => {
-            e.stopPropagation();
-            setConfirmSignOut(false);
-          }}
-        >
-          <section
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="corben-signout-title"
-            data-no-swipe
-            className="corben-modal-panel w-full max-w-sm rounded-[22px] border border-white/70 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 id="corben-signout-title" className="text-base font-bold">
-              {isRtl ? 'تأكيد تسجيل الخروج' : 'Sign out?'}
-            </h3>
-            <p className="mt-2 text-sm opacity-75 leading-relaxed">
-              {isRtl
-                ? 'هل أنت متأكد أنك تريد تسجيل الخروج من حسابك؟'
-                : 'Are you sure you want to sign out of your account?'}
-            </p>
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setConfirmSignOut(false)}
-                className="min-h-[42px] rounded-2xl border border-black/10 dark:border-white/15 px-4 text-sm font-semibold hover:bg-black/5 dark:hover:bg-white/10 transition"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmSignOut(false);
-                  onClose();
-                  onSignOut();
-                }}
-                className="corben-logout-btn min-h-[42px] rounded-2xl px-4 text-sm font-bold"
-              >
-                {t.signOut}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
     </div>
   );
 };

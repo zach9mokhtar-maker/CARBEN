@@ -14,11 +14,12 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = process.env.SESSION_SECRET || 'corben-super-secret-session-key-2026-permanent';
 
 const DATA_DIR = path.resolve('/tmp', 'data');
 
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
+const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB exact limit
 const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct Supabase upload limit
 const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'stories';
@@ -399,22 +400,15 @@ function mergeStoredConversations(base: StoredConversation[], incoming: StoredCo
         mergedPrefs[key] = (a || b)!;
       }
     }
-    const winner = next.updatedAt >= prev.updatedAt ? next : prev;
     const mergedHidden: Record<string, number> = {};
     const hiddenKeys = new Set([
       ...Object.keys(prev.hiddenForUsers || {}),
       ...Object.keys(next.hiddenForUsers || {}),
     ]);
     for (const key of hiddenKeys) {
-      const winnerHidden = winner.hiddenForUsers?.[key];
-      const pref = mergedPrefs[key];
-      if (pref && !pref.hiddenAt && pref.updatedAt >= Math.max(prev.hiddenForUsers?.[key] || 0, next.hiddenForUsers?.[key] || 0)) {
-        continue;
-      }
-      if (typeof winnerHidden === 'number' && winnerHidden > 0) {
-        mergedHidden[key] = winnerHidden;
-      }
+      mergedHidden[key] = Math.max(prev.hiddenForUsers?.[key] || 0, next.hiddenForUsers?.[key] || 0);
     }
+    const winner = next.updatedAt >= prev.updatedAt ? next : prev;
     map.set(next.id, {
       ...winner,
       updatedAt: Math.max(prev.updatedAt, next.updatedAt),
@@ -616,6 +610,7 @@ let ensureLoadInProgress: Promise<void> | null = null;
 let needsImmediateFlush = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const READ_CLOUD_SYNC_TTL_MS = 5_000;
+const SEARCH_CLOUD_SYNC_TTL_MS = 15_000;
 const DEBOUNCED_SAVE_DELAY_MS = 3_000;
 
 async function syncFromSupabase(force = false, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
@@ -1378,18 +1373,14 @@ app.post('/api/auth/send-otp', async (req, res) => {
     return;
   }
 
-  const now = Date.now();
-  for (const [key, entry] of otpStore.entries()) {
-    if (entry.expiresAt < now) otpStore.delete(key);
-  }
-  const code = String(crypto.randomInt(100000, 1000000));
+  const code = String(crypto.randomInt(100000, 999999));
   otpStore.set(norm, {
     hash: hashOtp(norm, code),
-    expiresAt: now + 10 * 60 * 1000,
+    expiresAt: Date.now() + 10 * 60 * 1000,
     attempts: 0,
   });
 
-  const isAr = typeof language === 'string' && language.startsWith('ar');
+  const isAr = language === 'ar';
   const subject = isAr ? `كود التحقق الخاص بك في CORBEN: ${code}` : `Your CORBEN verification code: ${code}`;
   const html = isAr
     ? `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
@@ -1444,24 +1435,20 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   if (authMethod === 'email') {
-    const isAr = typeof language === 'string' && language.startsWith('ar');
     const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
     const record = otpStore.get(norm);
     if (!record || record.expiresAt < Date.now()) {
-      otpStore.delete(norm);
-      res.status(400).json({error: isAr ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
+      res.status(400).json({error: language === 'ar' ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
       return;
     }
     if (record.attempts >= 5) {
       otpStore.delete(norm);
-      res.status(429).json({error: isAr ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
+      res.status(429).json({error: language === 'ar' ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
       return;
     }
-    const providedBuf = Buffer.from(hashOtp(norm, cleanOtp), 'hex');
-    const expectedBuf = Buffer.from(record.hash, 'hex');
-    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    if (hashOtp(norm, cleanOtp) !== record.hash) {
       record.attempts += 1;
-      res.status(400).json({error: isAr ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
+      res.status(400).json({error: language === 'ar' ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
       return;
     }
     otpStore.delete(norm);
@@ -2333,11 +2320,8 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const items = store.conversations
     .filter((c) => {
       if (c.deleted || globalDeletedConvs.has(c.id) || !c.memberIds.includes(uid)) return false;
-      const rawHiddenForUser = c.hiddenForUsers?.[uid] || 0;
-      const pref = c.userPrefs?.[uid];
-      const explicitlyUnhidden = Boolean(pref && !pref.hiddenAt && pref.updatedAt >= rawHiddenForUser);
-      const hiddenTs = explicitlyUnhidden ? 0 : Math.max(rawHiddenForUser, pref?.hiddenAt || 0);
-      if (hiddenTs > 0 || (!explicitlyUnhidden && userDeletedConvs.has(c.id))) {
+      const hiddenTs = Math.max(c.hiddenForUsers?.[uid] || 0, c.userPrefs?.[uid]?.hiddenAt || 0);
+      if (hiddenTs > 0 || userDeletedConvs.has(c.id)) {
         const hasNewer = hiddenTs > 0
           ? store.messages.some(
               (m) =>
@@ -2375,14 +2359,6 @@ async function executeConversationBulkAction(
     targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
   }
   if (targets.length === 0) {
-    if (action === 'delete_me' || action === 'delete_both') {
-      const deletedSet = new Set(store.deletedConversationIds || []);
-      const allAlreadyDeleted = uniqueIds.every((id) => deletedSet.has(id));
-      if (allAlreadyDeleted) {
-        res.json({ok: true, action, updatedIds: uniqueIds, skippedIds: []});
-        return;
-      }
-    }
     res.status(403).json({error: 'No accessible conversations found'});
     return;
   }
@@ -2577,24 +2553,16 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
   let mutated = created;
-  const now = Date.now();
   if (conversation.hiddenForUsers?.[uid]) {
     delete conversation.hiddenForUsers[uid];
-    conversation.updatedAt = Math.max(conversation.updatedAt, now);
     mutated = true;
   }
   if (conversation.userPrefs?.[uid]?.hiddenAt) {
-    conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: now};
-    conversation.updatedAt = Math.max(conversation.updatedAt, now);
+    conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: Date.now()};
     mutated = true;
   }
   if (store.deletedConversationsByUser?.[uid]?.includes(conversation.id)) {
     removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
-    conversation.userPrefs = {
-      ...(conversation.userPrefs || {}),
-      [uid]: {...conversation.userPrefs?.[uid], hiddenAt: undefined, updatedAt: now},
-    };
-    conversation.updatedAt = Math.max(conversation.updatedAt, now);
     mutated = true;
   }
   if (mutated || isDirty) {
@@ -3491,7 +3459,7 @@ app.get('/api/uploads/:id', async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader(
     'Content-Disposition',
-    `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/["\r\n]/g, '')}"`,
+    `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
   );
   res.sendFile(fullPath);
 });
@@ -3800,12 +3768,6 @@ app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
   const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
   const allowedBackgrounds = new Set([
-    'linear-gradient(145deg,#25335e,#131b37)',
-    'linear-gradient(145deg,#4f46a5,#7b48b5)',
-    'linear-gradient(145deg,#1d4d5b,#1f6f78)',
-    'linear-gradient(145deg,#334155,#1e293b)',
-    'linear-gradient(145deg,#7c3a56,#4c2341)',
-    'linear-gradient(145deg,#8a5a2b,#5c3a21)',
     'linear-gradient(135deg,#673de6,#c026d3)',
     'linear-gradient(135deg,#ec4899,#f97316)',
     'linear-gradient(135deg,#0f766e,#22c55e)',
@@ -4479,15 +4441,9 @@ async function start() {
         next();
       }
     });
-    app.use('/api', (_req, res) => {
-      res.status(404).json({error: 'API endpoint not found'});
-    });
     app.use(vite.middlewares);
   } else {
-    app.use('/api', (_req, res) => {
-      res.status(404).json({error: 'API endpoint not found'});
-    });
-    const distPath = path.resolve(__dirname, '..', 'dist');
+    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get(/^(?!\/api\/|\/ws).*/, (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
