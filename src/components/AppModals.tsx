@@ -1020,15 +1020,15 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
                 profile.online
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+                  ? 'bg-orange-500/12 text-orange-700 dark:bg-orange-400/15 dark:text-orange-300'
                   : 'bg-black/[0.045] text-[#52607f] dark:bg-white/[0.06] dark:text-slate-300/75'
               }`}
             >
               <span
                 className={`h-2 w-2 rounded-full ${
                   profile.online
-                    ? 'bg-[#22c55e]'
-                    : 'border-[1.75px] border-slate-400 dark:border-slate-500 bg-transparent'
+                    ? 'bg-[#f97316]'
+                    : 'bg-[#e6cf7a] dark:bg-[#d8c16f] border border-[#bfa54a]/50 dark:border-transparent'
                 }`}
               />
               {status}
