@@ -955,7 +955,7 @@ export const ConversationView = React.memo(({
                       className="inline-flex shrink-0 items-center gap-1 font-medium"
                       style={{color: getPresenceStatusMeta(conversation.peer.presenceStatus).color}}
                     >
-                      <PresenceStatusIcon status={conversation.peer.presenceStatus} size={15} />
+                      <PresenceStatusIcon status={conversation.peer.presenceStatus} size={18} />
                       <span>
                         {isRtl
                           ? getPresenceStatusMeta(conversation.peer.presenceStatus).labelAr

@@ -22,7 +22,7 @@ import type {
 } from './types';
 import {tryNativeShare} from './utils/share';
 import {Avatar} from './components/Avatar';
-import {PresenceStatusIcon, getPresenceStatusMeta, normalizePresenceStatus} from './components/PresenceStatus';
+import {PresenceStatusIcon, normalizePresenceStatus} from './components/PresenceStatus';
 import {CorbenLogo} from './components/CorbenLogo';
 import {OnboardingScreen} from './components/OnboardingScreen';
 import {AuthScreen} from './components/AuthScreen';
@@ -229,12 +229,7 @@ const ConversationListItem = React.memo(({
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="font-bold text-[15px] truncate">{conversation.name}</span>
             {conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
-              <span
-                className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-black/[0.04] dark:bg-white/[0.06]"
-                style={{color: getPresenceStatusMeta(conversation.peer.presenceStatus).color}}
-              >
-                <PresenceStatusIcon status={conversation.peer.presenceStatus} size={14} />
-              </span>
+              <PresenceStatusIcon status={conversation.peer.presenceStatus} size={19} />
             )}
           </span>
           {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>}
