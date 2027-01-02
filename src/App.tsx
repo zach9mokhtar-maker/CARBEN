@@ -229,7 +229,7 @@ const ConversationListItem = React.memo(({
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="font-bold text-[15px] truncate">{conversation.name}</span>
             {conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
-              <PresenceStatusIcon status={conversation.peer.presenceStatus} size={13} />
+              <PresenceStatusIcon status={conversation.peer.presenceStatus} size={12} />
             )}
           </span>
           {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>}

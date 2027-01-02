@@ -20,8 +20,8 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'متاح',
     labelEn: 'Available',
     color: '#10b981',
-    iconUrl: '/assets/status/available.webp?v=6',
-    pickerSize: 17,
+    iconUrl: '/assets/status/available.webp?v=7',
+    pickerSize: 16,
     badgeClass: 'bg-emerald-500/10 ring-1 ring-emerald-500/20 dark:bg-emerald-400/12 dark:ring-emerald-400/25',
     pillClass: 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
     activeClass: 'border-emerald-500/40 bg-emerald-500/[0.08] text-emerald-800 shadow-[0_6px_16px_rgba(16,185,129,0.12)] dark:border-emerald-400/35 dark:bg-emerald-400/12 dark:text-emerald-200',
@@ -32,8 +32,8 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'بعيد',
     labelEn: 'Away',
     color: '#d99b38',
-    iconUrl: '/assets/status/away.webp?v=6',
-    pickerSize: 15,
+    iconUrl: '/assets/status/away.webp?v=7',
+    pickerSize: 14,
     badgeClass: 'bg-amber-500/10 ring-1 ring-amber-500/22 dark:bg-amber-300/12 dark:ring-amber-300/25',
     pillClass: 'bg-amber-500/10 text-amber-700 dark:bg-amber-300/14 dark:text-amber-200',
     activeClass: 'border-amber-500/40 bg-amber-500/[0.08] text-amber-800 shadow-[0_6px_16px_rgba(217,155,56,0.12)] dark:border-amber-300/35 dark:bg-amber-300/12 dark:text-amber-100',
@@ -44,8 +44,8 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'لا تزعج',
     labelEn: 'Do not disturb',
     color: '#d64561',
-    iconUrl: '/assets/status/dnd.webp?v=6',
-    pickerSize: 15,
+    iconUrl: '/assets/status/dnd.webp?v=7',
+    pickerSize: 14,
     badgeClass: 'bg-rose-500/10 ring-1 ring-rose-500/20 dark:bg-rose-400/12 dark:ring-rose-400/25',
     pillClass: 'bg-rose-600/10 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
     activeClass: 'border-rose-500/40 bg-rose-500/[0.08] text-rose-800 shadow-[0_6px_16px_rgba(214,69,97,0.12)] dark:border-rose-400/35 dark:bg-rose-400/12 dark:text-rose-200',
@@ -56,8 +56,8 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'مشغول',
     labelEn: 'Busy',
     color: '#3b4b9c',
-    iconUrl: '/assets/status/busy.webp?v=6',
-    pickerSize: 15,
+    iconUrl: '/assets/status/busy.webp?v=7',
+    pickerSize: 14,
     badgeClass: 'bg-[#1f2c56]/[0.08] ring-1 ring-[#1f2c56]/18 dark:bg-indigo-400/14 dark:ring-indigo-300/25',
     pillClass: 'bg-[#1f2c56]/10 text-[#1f2c56] dark:bg-indigo-400/16 dark:text-indigo-200',
     activeClass: 'border-[#1f2c56]/35 bg-[#1f2c56]/[0.08] text-[#141d3c] shadow-[0_6px_16px_rgba(31,44,86,0.14)] dark:border-indigo-300/35 dark:bg-indigo-400/14 dark:text-indigo-100',
@@ -138,7 +138,7 @@ export const PresenceStatusBadge: React.FC<PresenceStatusBadgeProps> = ({
           : meta.pillClass
       } ${className}`}
     >
-      <PresenceStatusIcon status={meta.id} size={meta.id === 'available' ? 15 : 13} />
+      <PresenceStatusIcon status={meta.id} size={meta.id === 'available' ? 14 : 12} />
       <span>{isRtl ? meta.labelAr : meta.labelEn}</span>
     </span>
   );
@@ -187,11 +187,7 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
                 : 'border-black/[0.06] bg-white/60 text-[#52607f] hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-300 dark:hover:bg-white/[0.09]'
             }`}
           >
-            <span
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${option.badgeClass}`}
-            >
-              <PresenceStatusIcon status={option.id} size={option.pickerSize} />
-            </span>
+            <PresenceStatusIcon status={option.id} size={option.pickerSize} />
             <span className="truncate leading-[1.35]">{isRtl ? option.labelAr : option.labelEn}</span>
           </button>
         );
