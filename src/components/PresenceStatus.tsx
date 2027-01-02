@@ -5,7 +5,6 @@ export interface PresenceStatusMeta {
   id: PresenceStatus;
   labelAr: string;
   labelEn: string;
-  shortLabelEn?: string;
   color: string;
   iconUrl: string;
   pickerSize: number;
@@ -44,7 +43,6 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     id: 'dnd',
     labelAr: 'لا تزعج',
     labelEn: 'Do not disturb',
-    shortLabelEn: 'DND',
     color: '#d64561',
     iconUrl: '/assets/status/dnd.webp?v=9',
     pickerSize: 14,
@@ -172,7 +170,6 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
       {PRESENCE_STATUS_OPTIONS.map((option) => {
         const selected = current === option.id;
         const fullLabel = isRtl ? option.labelAr : option.labelEn;
-        const displayLabel = compact && !isRtl ? (option.shortLabelEn || option.labelEn) : fullLabel;
         return (
           <button
             key={option.id}
@@ -185,7 +182,7 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
             onClick={() => onChange(option.id)}
             className={`corben-action-tap flex min-w-0 w-full overflow-hidden ${
               compact
-                ? 'flex-col items-center justify-center gap-1 rounded-[16px] px-1 py-2 text-[10px] leading-tight tracking-tight'
+                ? 'flex-col items-center justify-center gap-1 rounded-[16px] px-0.5 py-2 text-[9px] min-[390px]:text-[9.5px] leading-[1.15] tracking-[-0.02em]'
                 : 'flex-row items-center gap-2.5 rounded-[18px] px-3 py-2 text-[12.5px]'
             } border font-semibold transition-all duration-200 disabled:opacity-50 ${
               selected
@@ -194,7 +191,9 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
             }`}
           >
             <PresenceStatusIcon status={option.id} size={option.pickerSize} />
-            <span className="max-w-full truncate leading-tight px-0.5">{displayLabel}</span>
+            <span className={compact ? 'max-w-full text-center whitespace-nowrap leading-[1.15]' : 'max-w-full truncate leading-tight'}>
+              {fullLabel}
+            </span>
           </button>
         );
       })}

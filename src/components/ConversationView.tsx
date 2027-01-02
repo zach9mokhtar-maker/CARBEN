@@ -51,18 +51,23 @@ function resolveCachedMediaUrl(attachment: {id?: string; url: string}): string {
     if (byId) return byId;
   }
   if (attachment.url.startsWith('blob:')) return attachment.url;
-  if (attachment.url.startsWith('data:audio/')) {
-    const decoded = dataUrlToBlobUrl(attachment.url);
-    if (decoded) {
-      cacheLocalMediaUrl([attachment.url, attachment.id], decoded);
-      return decoded;
-    }
-  }
   return safeUrl(attachment.url);
 }
 
-// Track the currently playing voice note so two bubbles never silence or overlap each other
-let activeVoiceAudioEl: HTMLAudioElement | null = null;
+// Shared Web Audio API engine: unlocks iOS/mobile audio hardware synchronously on the FIRST tap,
+// decodes voice notes lazily (zero freeze when opening a chat with many voice notes),
+// and guarantees crisp loudspeaker playback even immediately after microphone recording.
+let sharedAudioCtx: AudioContext | null = null;
+let audioCtxUnlocked = false;
+let activeVoiceStopFn: (() => void) | null = null;
+const decodedAudioBufferCache = new Map<string, AudioBuffer>();
+const localAudioArrayBufferCache = new Map<string, ArrayBuffer>();
+
+function cacheLocalAudioBuffer(keys: Array<string | undefined>, buffer: ArrayBuffer) {
+  for (const key of keys) {
+    if (key) localAudioArrayBufferCache.set(key, buffer);
+  }
+}
 
 function setAudioSessionType(type: 'playback' | 'play-and-record' | 'auto') {
   try {
@@ -75,22 +80,124 @@ function setAudioSessionType(type: 'playback' | 'play-and-record' | 'auto') {
   }
 }
 
-function dataUrlToBlobUrl(dataUrl: string, fallbackMime?: string): string | null {
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx = window.AudioContext || (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new Ctx();
+    audioCtxUnlocked = false;
+  }
+  return sharedAudioCtx;
+}
+
+function unlockAudioContextSync(ctx: AudioContext) {
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    if (!audioCtxUnlocked) {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+      audioCtxUnlocked = true;
+    }
+  } catch {
+    // ignore hardware unlock quirks
+  }
+}
+
+function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer | null {
   try {
     const comma = dataUrl.indexOf(',');
     if (comma < 0) return null;
-    const header = dataUrl.slice(5, comma); // strip "data:"
-    const mime = (header.split(';', 1)[0] || fallbackMime || 'audio/webm').trim().toLowerCase();
     const base64 = dataUrl.slice(comma + 1);
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return URL.createObjectURL(new Blob([bytes], {type: mime}));
+    return bytes.buffer;
   } catch {
     return null;
   }
+}
+
+function dataUrlToBlobUrl(dataUrl: string, fallbackMime?: string): string | null {
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    const header = dataUrl.slice(5, comma);
+    const mime = (header.split(';', 1)[0] || fallbackMime || 'audio/webm').trim().toLowerCase();
+    const buf = dataUrlToArrayBuffer(dataUrl);
+    if (!buf) return null;
+    return URL.createObjectURL(new Blob([buf], {type: mime}));
+  } catch {
+    return null;
+  }
+}
+
+function decodeAudioDataCompat(ctx: AudioContext, arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
+  const copy = arrayBuffer.slice(0);
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    try {
+      const maybePromise = ctx.decodeAudioData(copy, resolve, reject);
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function loadVoiceAudioBuffer(
+  ctx: AudioContext,
+  keys: Array<string | undefined>,
+  sourceUrl: string,
+): Promise<AudioBuffer> {
+  for (const key of keys) {
+    if (key) {
+      const cached = decodedAudioBufferCache.get(key);
+      if (cached) return cached;
+    }
+  }
+
+  let rawBuffer: ArrayBuffer | null = null;
+  for (const key of keys) {
+    if (key) {
+      const stored = localAudioArrayBufferCache.get(key);
+      if (stored) {
+        rawBuffer = stored;
+        break;
+      }
+    }
+  }
+
+  if (!rawBuffer) {
+    const cachedBlobUrl = keys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
+    if (cachedBlobUrl) {
+      const res = await fetch(cachedBlobUrl);
+      rawBuffer = await res.arrayBuffer();
+    } else if (sourceUrl.startsWith('data:audio/')) {
+      rawBuffer = dataUrlToArrayBuffer(sourceUrl);
+    } else {
+      const res = await fetch(safeUrl(sourceUrl));
+      if (!res.ok) throw new Error('Could not load voice message');
+      rawBuffer = await res.arrayBuffer();
+    }
+  }
+
+  if (!rawBuffer || rawBuffer.byteLength === 0) {
+    throw new Error('Could not decode voice message');
+  }
+  const decoded = await decodeAudioDataCompat(ctx, rawBuffer);
+  for (const key of keys) {
+    if (key) decodedAudioBufferCache.set(key, decoded);
+  }
+  return decoded;
 }
 
 function pickSupportedAudioMime(): string | undefined {
@@ -170,22 +277,31 @@ function formatAudioDuration(seconds: number) {
 }
 
 function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: boolean; meta?: React.ReactNode}) {
-  const audioRef = useRef<HTMLAudioElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const activeWaveRef = useRef<HTMLDivElement>(null);
   const progressTrackRef = useRef<HTMLSpanElement>(null);
   const scrubberRef = useRef<HTMLSpanElement>(null);
   const timerRef = useRef<HTMLSpanElement>(null);
+
+  const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
+  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const startedAtCtxRef = useRef(0);
+  const offsetRef = useRef(0);
   const durationRef = useRef(message.durationSeconds || 0);
+  const rateRef = useRef<1 | 1.5 | 2>(1);
   const playingRef = useRef(false);
+  const usingFallbackRef = useRef(false);
+  const unmountedRef = useRef(false);
   const lastLabelRef = useRef(formatAudioDuration(message.durationSeconds || 0));
   const lastAriaRef = useRef(0);
 
   const [playing, setPlaying] = useState(false);
+  const [loadingAudio, setLoadingAudio] = useState(false);
   const [actualDuration, setActualDuration] = useState(message.durationSeconds || 0);
-  const [playbackUrl, setPlaybackUrl] = useState(() => resolveCachedMediaUrl(message.attachment!));
   const [playbackError, setPlaybackError] = useState('');
   const [rate, setRate] = useState<1 | 1.5 | 2>(1);
+
   const attachment = message.attachment!;
   const sourceUrl = attachment.url;
   const attachmentId = attachment.id;
@@ -194,6 +310,10 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
   useEffect(() => {
     durationRef.current = duration;
   }, [duration]);
+
+  useEffect(() => {
+    rateRef.current = rate;
+  }, [rate]);
 
   const syncVisualProgress = useCallback((time: number) => {
     const dur = durationRef.current;
@@ -226,179 +346,301 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     }
   }, []);
 
-  useEffect(() => {
-    setPlaybackError('');
-    const cached = localMediaUrlCache.get(sourceUrl) || (attachmentId ? localMediaUrlCache.get(attachmentId) : undefined);
-    if (cached) {
-      setPlaybackUrl(cached);
-      return;
+  const getCurrentPlaybackTime = useCallback((): number => {
+    if (usingFallbackRef.current && fallbackAudioRef.current) {
+      return fallbackAudioRef.current.currentTime;
     }
-    if (sourceUrl.startsWith('blob:')) {
-      cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], sourceUrl);
-      setPlaybackUrl(sourceUrl);
-      return;
-    }
-    if (sourceUrl.startsWith('data:audio/')) {
-      const objectUrl = dataUrlToBlobUrl(sourceUrl, attachment.mimeType);
-      if (objectUrl) {
-        cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], objectUrl);
-        setPlaybackUrl(objectUrl);
-      } else {
-        setPlaybackError('Could not decode voice message');
+    if (!playingRef.current) return offsetRef.current;
+    const ctx = getSharedAudioContext();
+    if (!ctx) return offsetRef.current;
+    const elapsed = Math.max(0, ctx.currentTime - startedAtCtxRef.current) * rateRef.current;
+    const dur = durationRef.current;
+    return dur > 0 ? Math.min(dur, offsetRef.current + elapsed) : offsetRef.current + elapsed;
+  }, []);
+
+  const stopInternal = useCallback((resetToStart = false) => {
+    if (sourceNodeRef.current) {
+      const src = sourceNodeRef.current;
+      sourceNodeRef.current = null;
+      src.onended = null;
+      try {
+        if (playingRef.current && !resetToStart) {
+          const ctx = getSharedAudioContext();
+          if (ctx) {
+            offsetRef.current = Math.max(0, Math.min(durationRef.current, offsetRef.current + (ctx.currentTime - startedAtCtxRef.current) * rateRef.current));
+          }
+        }
+        src.stop();
+      } catch {
+        // ignore if already stopped
       }
-      return;
+      try { src.disconnect(); } catch {}
     }
-    setPlaybackUrl(safeUrl(sourceUrl));
-  }, [sourceUrl, attachmentId, attachment.mimeType, message.id]);
+    if (fallbackAudioRef.current) {
+      const el = fallbackAudioRef.current;
+      el.pause();
+      if (resetToStart) {
+        el.currentTime = 0;
+      } else if (usingFallbackRef.current) {
+        offsetRef.current = el.currentTime;
+      }
+    }
+    if (resetToStart) {
+      offsetRef.current = 0;
+    }
+    playingRef.current = false;
+    setPlaying(false);
+    syncVisualProgress(offsetRef.current);
+  }, [syncVisualProgress]);
 
-  // Reload media element whenever the resolved URL changes so mobile Safari never holds a stale/silent buffer
-  const lastLoadedUrlRef = useRef<string>('');
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !playbackUrl) return;
-    if (lastLoadedUrlRef.current === playbackUrl) return;
-    const wasPlaying = !audio.paused && activeVoiceAudioEl === audio;
-    const prevTime = wasPlaying ? audio.currentTime : 0;
-    lastLoadedUrlRef.current = playbackUrl;
-    audio.src = playbackUrl;
-    audio.muted = false;
-    audio.volume = 1;
-    audio.preload = 'auto';
-    audio.load();
-    if (wasPlaying) {
-      audio.currentTime = prevTime;
-      void audio.play().catch(() => undefined);
-    }
-  }, [playbackUrl]);
+  const stopInternalRef = useRef(stopInternal);
+  stopInternalRef.current = stopInternal;
 
-  useEffect(() => () => {
-    if (audioRef.current && activeVoiceAudioEl === audioRef.current) {
-      activeVoiceAudioEl = null;
-    }
+  const pauseThisBubble = useCallback(() => {
+    stopInternalRef.current(false);
   }, []);
 
   useEffect(() => {
-    if (audioRef.current) audioRef.current.playbackRate = rate;
-  }, [rate]);
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (activeVoiceStopFn === pauseThisBubble) {
+        activeVoiceStopFn = null;
+      }
+      stopInternalRef.current(false);
+    };
+  }, [pauseThisBubble]);
+
+  const startWebAudioAt = useCallback((ctx: AudioContext, buffer: AudioBuffer, offsetSec: number) => {
+    const safeOffset = Math.max(0, Math.min(buffer.duration - 0.01, offsetSec));
+    if (sourceNodeRef.current) {
+      const prev = sourceNodeRef.current;
+      sourceNodeRef.current = null;
+      prev.onended = null;
+      try { prev.stop(); } catch {}
+      try { prev.disconnect(); } catch {}
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = rateRef.current;
+    const gain = ctx.createGain();
+    gain.gain.value = 1;
+    source.connect(gain);
+    gain.connect(ctx.destination);
+
+    sourceNodeRef.current = source;
+    usingFallbackRef.current = false;
+    offsetRef.current = safeOffset;
+    startedAtCtxRef.current = ctx.currentTime;
+    playingRef.current = true;
+    setPlaying(true);
+
+    source.onended = () => {
+      if (sourceNodeRef.current !== source) return;
+      sourceNodeRef.current = null;
+      try { source.disconnect(); } catch {}
+      offsetRef.current = 0;
+      playingRef.current = false;
+      activeVoiceStopFn = null;
+      if (!unmountedRef.current) {
+        setPlaying(false);
+        syncVisualProgress(0);
+      }
+    };
+
+    source.start(0, safeOffset);
+  }, [syncVisualProgress]);
+
+  const startFallbackHtmlAudio = useCallback(async (offsetSec: number) => {
+    let url = localMediaUrlCache.get(sourceUrl) || (attachmentId ? localMediaUrlCache.get(attachmentId) : undefined);
+    if (!url) {
+      if (sourceUrl.startsWith('data:audio/')) {
+        url = dataUrlToBlobUrl(sourceUrl, attachment.mimeType) || undefined;
+        if (url) cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], url);
+      } else {
+        url = safeUrl(sourceUrl);
+      }
+    }
+    if (!url) throw new Error('Could not decode voice message');
+
+    let el = fallbackAudioRef.current;
+    if (!el) {
+      el = new Audio();
+      el.setAttribute('playsinline', '');
+      el.preload = 'auto';
+      el.onended = () => {
+        offsetRef.current = 0;
+        playingRef.current = false;
+        activeVoiceStopFn = null;
+        if (!unmountedRef.current) {
+          setPlaying(false);
+          syncVisualProgress(0);
+        }
+      };
+      el.onpause = () => {
+        if (playingRef.current && usingFallbackRef.current) {
+          offsetRef.current = el!.currentTime;
+          playingRef.current = false;
+          if (!unmountedRef.current) setPlaying(false);
+        }
+      };
+      el.onloadedmetadata = () => {
+        if (Number.isFinite(el!.duration) && el!.duration > 0) {
+          durationRef.current = el!.duration;
+          if (!unmountedRef.current) setActualDuration(el!.duration);
+        }
+      };
+      fallbackAudioRef.current = el;
+    }
+    if (el.src !== url) {
+      el.src = url;
+      el.load();
+    }
+    el.muted = false;
+    el.volume = 1;
+    el.playbackRate = rateRef.current;
+    if (offsetSec > 0 && Number.isFinite(offsetSec)) {
+      try { el.currentTime = offsetSec; } catch {}
+    }
+    usingFallbackRef.current = true;
+    await el.play();
+    playingRef.current = true;
+    if (!unmountedRef.current) setPlaying(true);
+  }, [attachment.mimeType, attachmentId, message.id, sourceUrl, syncVisualProgress]);
 
   useEffect(() => {
-    playingRef.current = playing;
     if (!playing) {
-      if (audioRef.current) syncVisualProgress(audioRef.current.currentTime);
+      syncVisualProgress(offsetRef.current);
       return;
     }
     let rafId = 0;
     const tick = () => {
-      const audio = audioRef.current;
-      if (audio) {
-        if (Number.isFinite(audio.duration) && audio.duration > 0 && Math.abs(durationRef.current - audio.duration) > 0.05) {
-          durationRef.current = audio.duration;
-          setActualDuration(audio.duration);
-        }
-        syncVisualProgress(audio.currentTime);
-      }
+      syncVisualProgress(getCurrentPlaybackTime());
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, syncVisualProgress]);
+  }, [getCurrentPlaybackTime, playing, syncVisualProgress]);
 
   const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    const audio = audioRef.current;
-    if (!audio) return;
     setPlaybackError('');
-    if (audio.paused) {
-      try {
-        if (activeVoiceAudioEl && activeVoiceAudioEl !== audio) {
-          activeVoiceAudioEl.pause();
-        }
-        activeVoiceAudioEl = audio;
-        // Ensure iOS/Safari switches hardware routing back to loudspeaker after any mic recording
-        setAudioSessionType('playback');
-        if (playbackUrl && audio.currentSrc !== playbackUrl && audio.src !== playbackUrl) {
-          audio.src = playbackUrl;
-          lastLoadedUrlRef.current = playbackUrl;
-          audio.load();
-        }
-        if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05)) {
-          audio.currentTime = 0;
-        }
-        audio.muted = false;
-        audio.volume = 1;
-        audio.playbackRate = rate;
-        await audio.play();
-      } catch (error) {
-        setPlaybackError(error instanceof Error ? error.message : 'Could not play voice message');
+
+    if (playingRef.current) {
+      if (activeVoiceStopFn === pauseThisBubble) activeVoiceStopFn = null;
+      stopInternal(false);
+      return;
+    }
+
+    // Stop any other active voice bubble
+    if (activeVoiceStopFn && activeVoiceStopFn !== pauseThisBubble) {
+      activeVoiceStopFn();
+    }
+    activeVoiceStopFn = pauseThisBubble;
+
+    // MUST run synchronously inside the click handler before any await so iOS unlocks the loudspeaker on the VERY FIRST TAP!
+    setAudioSessionType('playback');
+    const ctx = getSharedAudioContext();
+    if (ctx) unlockAudioContextSync(ctx);
+
+    const startOffset = offsetRef.current >= Math.max(0.1, durationRef.current - 0.1) ? 0 : offsetRef.current;
+
+    // Fast path: already decoded in memory -> play instantaneously on this exact tap tick!
+    const cacheKeys = [attachmentId, message.id, sourceUrl];
+    const cachedBuf = audioBufferRef.current || cacheKeys.map((k) => (k ? decodedAudioBufferCache.get(k) : undefined)).find(Boolean);
+    if (ctx && cachedBuf) {
+      audioBufferRef.current = cachedBuf;
+      if (durationRef.current !== cachedBuf.duration) {
+        durationRef.current = cachedBuf.duration;
+        setActualDuration(cachedBuf.duration);
       }
-    } else {
-      audio.pause();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+      startWebAudioAt(ctx, cachedBuf, startOffset);
+      return;
+    }
+
+    setLoadingAudio(true);
+    try {
+      if (ctx) {
+        const buffer = await loadVoiceAudioBuffer(ctx, cacheKeys, sourceUrl);
+        if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
+        audioBufferRef.current = buffer;
+        durationRef.current = buffer.duration;
+        setActualDuration(buffer.duration);
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => undefined);
+        }
+        startWebAudioAt(ctx, buffer, startOffset);
+        return;
+      }
+      await startFallbackHtmlAudio(startOffset);
+    } catch {
+      try {
+        if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
+        await startFallbackHtmlAudio(startOffset);
+      } catch (fallbackErr) {
+        activeVoiceStopFn = null;
+        if (!unmountedRef.current) {
+          setPlaybackError(fallbackErr instanceof Error ? fallbackErr.message : 'Could not play voice message');
+        }
+      }
+    } finally {
+      if (!unmountedRef.current) setLoadingAudio(false);
     }
   };
 
   const handleSeek = (event: React.MouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
-    const audio = audioRef.current;
-    if (!audio || !durationRef.current) return;
+    const dur = durationRef.current;
+    if (!dur) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    audio.currentTime = ratio * durationRef.current;
-    syncVisualProgress(audio.currentTime);
+    const targetSec = ratio * dur;
+    offsetRef.current = targetSec;
+    syncVisualProgress(targetSec);
+
+    if (playingRef.current) {
+      if (usingFallbackRef.current && fallbackAudioRef.current) {
+        fallbackAudioRef.current.currentTime = targetSec;
+      } else {
+        const ctx = getSharedAudioContext();
+        const buf = audioBufferRef.current;
+        if (ctx && buf) startWebAudioAt(ctx, buf, targetSec);
+      }
+    }
   };
 
   const cycleRate = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    setRate((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1));
+    const nextRate: 1 | 1.5 | 2 = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1;
+    if (playingRef.current) {
+      if (usingFallbackRef.current && fallbackAudioRef.current) {
+        fallbackAudioRef.current.playbackRate = nextRate;
+      } else {
+        const ctx = getSharedAudioContext();
+        if (ctx) {
+          offsetRef.current = getCurrentPlaybackTime();
+          startedAtCtxRef.current = ctx.currentTime;
+        }
+        if (sourceNodeRef.current) {
+          sourceNodeRef.current.playbackRate.value = nextRate;
+        }
+      }
+    }
+    rateRef.current = nextRate;
+    setRate(nextRate);
   };
 
   return (
     <div className="min-w-[228px] max-w-[292px]" dir="ltr">
       <div className="flex items-center gap-2.5">
-        <audio
-          ref={audioRef}
-          src={playbackUrl || undefined}
-          className="sr-only"
-          playsInline
-          preload="auto"
-          onPlay={() => {
-            if (audioRef.current) {
-              if (activeVoiceAudioEl && activeVoiceAudioEl !== audioRef.current) {
-                activeVoiceAudioEl.pause();
-              }
-              activeVoiceAudioEl = audioRef.current;
-              audioRef.current.muted = false;
-              audioRef.current.volume = 1;
-            }
-            setPlaying(true);
-          }}
-          onPause={() => {
-            setPlaying(false);
-            if (activeVoiceAudioEl === audioRef.current) activeVoiceAudioEl = null;
-          }}
-          onEnded={() => {
-            setPlaying(false);
-            playingRef.current = false;
-            if (activeVoiceAudioEl === audioRef.current) activeVoiceAudioEl = null;
-            if (audioRef.current) audioRef.current.currentTime = 0;
-            syncVisualProgress(0);
-          }}
-          onTimeUpdate={(event) => {
-            if (!playingRef.current) syncVisualProgress(event.currentTarget.currentTime);
-          }}
-          onError={() => setPlaybackError('Could not load voice message')}
-          onLoadedMetadata={(event) => {
-            if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
-              durationRef.current = event.currentTarget.duration;
-              setActualDuration(event.currentTarget.duration);
-              syncVisualProgress(event.currentTarget.currentTime);
-            }
-          }}
-        />
         <button
           type="button"
           onClick={(event) => void togglePlayback(event)}
-          disabled={!playbackUrl}
-          className={`corben-action-tap flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-sm disabled:opacity-45 ${
+          disabled={loadingAudio}
+          className={`corben-action-tap flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-sm disabled:opacity-65 ${
             mine
               ? 'bg-white text-[#182246] dark:bg-[#182246] dark:text-white'
               : 'bg-[#1f2c56] text-white dark:bg-white dark:text-[#141d3c]'
@@ -569,8 +811,9 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
           throw new Error('Voice recording is not supported in this browser');
         }
         // Pause any playing voice note so it never leaks into or mutes the microphone capture
-        if (activeVoiceAudioEl && !activeVoiceAudioEl.paused) {
-          activeVoiceAudioEl.pause();
+        if (activeVoiceStopFn) {
+          activeVoiceStopFn();
+          activeVoiceStopFn = null;
         }
         setAudioSessionType('play-and-record');
 
@@ -1187,7 +1430,13 @@ export const ConversationView = React.memo(({
 
     void (async () => {
       try {
-        const base64 = await blobToBase64(blob);
+        const [rawArrayBuffer, base64] = await Promise.all([
+          blob.arrayBuffer().catch(() => null),
+          blobToBase64(blob),
+        ]);
+        if (rawArrayBuffer) {
+          cacheLocalAudioBuffer([optimisticId, optimisticObjectUrl], rawArrayBuffer);
+        }
         const audioDataUrl = `data:${normalizedMimeType};base64,${base64}`;
         const {message} = await api.sendMessage(conversation.id, {
           audioDataUrl,
@@ -1198,6 +1447,9 @@ export const ConversationView = React.memo(({
         });
         if (message.attachment) {
           cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], optimisticObjectUrl);
+          if (rawArrayBuffer) {
+            cacheLocalAudioBuffer([message.id, message.attachment.id, message.attachment.url], rawArrayBuffer);
+          }
         }
         if (message.id !== optimisticId) {
           onOptimisticMessageDiscard(conversation.id, optimisticId);
@@ -1393,7 +1645,7 @@ export const ConversationView = React.memo(({
 
       {/* Messages Feed */}
       <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4">
-        <div className="corben-list-content min-h-full space-y-2.5">
+        <div className="min-h-full space-y-2.5">
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center opacity-60 px-6">
             <Avatar

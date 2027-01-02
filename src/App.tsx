@@ -63,7 +63,15 @@ const RTC_CONFIG: RTCConfiguration = {
   ],
 };
 
-function mergeMessages(serverMessages: Message[], localMessages: Message[], now = Date.now()): Message[] {
+function mergeMessages(
+  serverMessages: Message[],
+  localMessages: Message[],
+  now = Date.now(),
+  expectNonEmpty = false,
+): Message[] {
+  if (serverMessages.length === 0 && localMessages.length > 0 && expectNonEmpty) {
+    return localMessages;
+  }
   const merged = new Map(serverMessages.map((message) => [message.id, message]));
   for (const local of localMessages) {
     const isPendingMedia = Boolean(local.attachment?.url.startsWith('blob:')) && now - local.createdAt <= 60_000;
@@ -1035,8 +1043,9 @@ export default function App() {
             if (now - deletedAt > 20_000) deletedMessageIdsRef.current.delete(id);
           }
           const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
+          const activeSummary = list.find((item) => item.id === currentConvId);
           setMessagesByConv((prev) => {
-            const merged = mergeMessages(filtered, prev[currentConvId] || [], now);
+            const merged = mergeMessages(filtered, prev[currentConvId] || [], now, Boolean(activeSummary?.lastMessage));
             if (sameMessages(prev[currentConvId] || [], merged)) return prev;
             return {...prev, [currentConvId]: merged};
           });
@@ -1107,7 +1116,7 @@ export default function App() {
       }
       const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
       setMessagesByConv((prev) => {
-        const merged = mergeMessages(filtered, prev[conv.id] || [], now);
+        const merged = mergeMessages(filtered, prev[conv.id] || [], now, Boolean(conv.lastMessage));
         return sameMessages(prev[conv.id] || [], merged) ? prev : {...prev, [conv.id]: merged};
       });
     } catch {

@@ -61,7 +61,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
 
       {/* Drawer Panel matching screenshot 11 */}
       <aside
-        className={`relative z-10 h-full w-[min(320px,84vw)] flex flex-col justify-between shadow-2xl border-e border-white/10 ${
+        className={`relative z-10 h-full w-[min(344px,88vw)] flex flex-col justify-between shadow-2xl border-e border-white/10 ${
           theme === 'dark' ? 'bg-[#1c2444] text-white' : 'bg-[#eef1f7] text-[#141d3c]'
         }`}
         style={{
@@ -106,7 +106,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               </div>
             </div>
             {onUpdatePresenceStatus && (
-              <div className="mt-3.5">
+              <div className="mt-3.5 -mx-1">
                 <PresenceStatusPicker
                   compact
                   value={user.presenceStatus}
