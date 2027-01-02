@@ -1869,7 +1869,7 @@ export default function App() {
         // ignore
       }
       setView('app');
-      await Promise.all([loadConversations(), loadFriendRequests()]);
+      void Promise.all([loadConversations(), loadFriendRequests()]);
     },
     [loadConversations, loadFriendRequests],
   );
@@ -3249,10 +3249,23 @@ export default function App() {
   ];
 
   const isDark = theme === 'dark';
+  const anyOverlayOpen =
+    drawerOpen ||
+    showLanguage ||
+    showPeople ||
+    showNewGroup ||
+    showGroupInfo ||
+    showContacts ||
+    showCallsHistory ||
+    showSettings ||
+    Boolean(profileViewer) ||
+    Boolean(chatDeleteConfirmIds?.length) ||
+    Boolean(chatContextMenu) ||
+    storyOverlayOpen;
 
   return (
     <div
-      className={`h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col md:flex-row overflow-hidden overflow-x-hidden ${
+      className={`isolate h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col md:flex-row overflow-hidden overflow-x-hidden ${
         isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
       }`}
     >
@@ -3461,7 +3474,7 @@ export default function App() {
             if (!touch) return;
             updateChatDragSelect(touch.clientX, touch.clientY);
           }}
-          className={`corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 py-3 will-change-transform ${
+          className={`corben-list-scroll touch-pan-y flex-1 overflow-y-auto corben-scroll px-3 py-3 will-change-transform ${
             isSwipeSelectingChats ? 'corben-swipe-selecting' : ''
           }`}
         >
@@ -3604,9 +3617,13 @@ export default function App() {
 
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
         {!chatSelectionMode && !storyOverlayOpen && (
-          <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
+          <div
+            className={`absolute bottom-[calc(86px+env(safe-area-inset-bottom))] end-5 z-30 flex flex-col items-end gap-2.5 transition-opacity duration-150 ${
+              anyOverlayOpen ? 'pointer-events-none opacity-0' : 'pointer-events-none opacity-100'
+            }`}
+          >
             {fabOpen && (
-              <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
+              <div className="corben-menu-panel pointer-events-auto p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
                 <button
                   onClick={() => {
                     setFabOpen(false);
@@ -3632,7 +3649,7 @@ export default function App() {
 
             <button
               onClick={() => setFabOpen((v) => !v)}
-              className="corben-metal-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
+              className="corben-metal-icon pointer-events-auto w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
               aria-label={fabOpen ? t.close : t.newChat}
             >
               {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
@@ -3643,7 +3660,9 @@ export default function App() {
         {!chatSelectionMode && (
           <nav
             aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-            className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
+            className={`absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-20 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 transition-opacity duration-150 ${
+              anyOverlayOpen ? 'pointer-events-none opacity-60' : 'pointer-events-auto opacity-100'
+            }`}
           >
             {([
               {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
@@ -3848,6 +3867,7 @@ export default function App() {
 
       <NewGroupModal
         open={showNewGroup}
+        isRtl={isRtl}
         t={t}
         onClose={() => setShowNewGroup(false)}
         onCreated={(conv) => {

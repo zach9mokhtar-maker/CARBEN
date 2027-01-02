@@ -183,6 +183,9 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   const cameraCancelRecordingRef = useRef(false);
   const isPublishingRef = useRef(false);
   const optimisticObjectUrlsRef = useRef<Set<string>>(new Set());
+  const preloadedMediaRef = useRef<Set<string>>(new Set());
+  const preloadLinksRef = useRef<Map<string, HTMLLinkElement>>(new Map());
+  const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
 
   const isOverlayOpen = composerOpen || cameraOpen || Boolean(viewer);
   useEffect(() => {
@@ -194,6 +197,10 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       URL.revokeObjectURL(url);
     }
     optimisticObjectUrlsRef.current.clear();
+    for (const link of preloadLinksRef.current.values()) {
+      link.remove();
+    }
+    preloadLinksRef.current.clear();
   }, [onOverlayChange]);
 
   const owners = useMemo(() => {
@@ -206,6 +213,38 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   const selected = selectedRef ? stories.find((story) => story.id === selectedRef.id) || selectedRef : null;
   const durationMs = selected?.attachment?.kind === 'video' ? mediaDuration : selected?.attachment || selected?.audioAttachment ? 7000 : 5000;
   const durationLabel = `${Math.floor(mediaDuration / 60_000)}:${String(Math.floor(mediaDuration / 1000) % 60).padStart(2, '0')}`;
+
+  useEffect(() => {
+    const queueStoryPreload = (story?: Story) => {
+      const attachment = story?.attachment;
+      if (!attachment?.url || attachment.url.startsWith('blob:')) return;
+      const url = attachment.kind === 'image' ? storyImageUrl(attachment.url) : safeUrl(attachment.url);
+      if (!url || preloadedMediaRef.current.has(url)) return;
+      preloadedMediaRef.current.add(url);
+      if (attachment.kind === 'image') {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = url;
+      }
+      if (!url.startsWith('data:') && preloadLinksRef.current.size < 8) {
+        const link = document.createElement('link');
+        link.rel = 'preload';
+        link.as = attachment.kind === 'video' ? 'video' : 'image';
+        link.href = url;
+        document.head.appendChild(link);
+        preloadLinksRef.current.set(url, link);
+      }
+    };
+
+    if (viewer) {
+      queueStoryPreload(viewer.items[viewer.index]);
+      queueStoryPreload(viewer.items[viewer.index + 1]);
+      queueStoryPreload(viewer.items[viewer.index - 1]);
+    }
+    for (const items of owners.slice(0, 6)) {
+      queueStoryPreload(items[0]);
+    }
+  }, [owners, viewer]);
 
   const showStory = (items: Story[], index: number) => {
     const story = items[index];
@@ -712,8 +751,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
-          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0f1b4c] border border-[#cbd5e1]/40 ring-2 ring-[#edf0f6] text-[#d8dee9] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:ring-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
-            <Plus className="w-4 h-4" />
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0f1b4c] text-white border border-white/30 ring-2 ring-[#edf0f6] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:bg-[#cbd5e1] dark:text-[#0f1b4c] dark:border-[#0f1b4c]/20 dark:ring-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
+            <Plus className="w-4 h-4" strokeWidth={2.5} />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">Moment</span>
         </div>
@@ -1113,8 +1152,31 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
           }}
         >
           <div className="absolute inset-0" style={{background: selected.attachment ? '#141d3c' : selected.background || TEXT_BACKGROUNDS[0]}} />
-          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><img src={storyImageUrl(selected.attachment.url)} alt="" onError={() => setStoryImageErrorId(selected.id)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
-          {selected.attachment?.kind === 'video' && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><video ref={storyVideoRef} data-story-control autoPlay playsInline loop muted={videoMuted} onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))} src={safeUrl(selected.attachment.url)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
+          {selected.attachment?.kind === 'image' && storyImageErrorId !== selected.id && <div className="absolute inset-0 flex items-center justify-center overflow-hidden"><img src={storyImageUrl(selected.attachment.url)} alt="" decoding="async" fetchPriority="high" onError={() => setStoryImageErrorId(selected.id)} style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}} className="h-full w-full" /></div>}
+          {selected.attachment?.kind === 'video' && (
+            <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
+              {videoReadyId !== selected.id && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#141d3c]">
+                  <Avatar name={selected.user.displayName} color={selected.user.avatarColor} size={64} src={selected.user.avatarUrl} />
+                </div>
+              )}
+              <video
+                ref={storyVideoRef}
+                data-story-control
+                autoPlay
+                playsInline
+                preload="auto"
+                loop
+                muted={videoMuted}
+                onLoadedData={() => setVideoReadyId(selected.id)}
+                onCanPlay={() => setVideoReadyId(selected.id)}
+                onLoadedMetadata={(event) => setMediaDuration(Math.min(60_000, Math.max(5_000, event.currentTarget.duration * 1000)))}
+                src={safeUrl(selected.attachment.url)}
+                style={{objectFit: selected.fit || 'contain', transform: `scale(${selected.scale || 1})`}}
+                className={`relative z-[1] h-full w-full transition-opacity duration-200 ${videoReadyId === selected.id ? 'opacity-100' : 'opacity-0'}`}
+              />
+            </div>
+          )}
           <div className="relative z-10 flex flex-col h-full p-3 sm:p-5">
             <div className="flex gap-1 mb-4">
               {viewer.items.map((item, index) => (
