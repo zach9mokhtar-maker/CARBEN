@@ -321,6 +321,7 @@ export default function App() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<ActiveCallState | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
+  const deletedMessageIdsRef = useRef<Map<string, number>>(new Map());
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const pendingCandidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outgoingIceRef = useRef<{callId: string; candidates: RTCIceCandidateInit[]}>({callId: '', candidates: []});
@@ -972,12 +973,17 @@ export default function App() {
         const currentConvId = activeConvIdRef.current;
         if (currentConvId) {
           const {messages} = await api.getMessages(currentConvId);
+          const now = Date.now();
+          for (const [id, deletedAt] of deletedMessageIdsRef.current) {
+            if (now - deletedAt > 20_000) deletedMessageIdsRef.current.delete(id);
+          }
+          const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
           setMessagesByConv((prev) => {
-            const merged = mergeMessages(messages, prev[currentConvId] || []);
+            const merged = mergeMessages(filtered, prev[currentConvId] || [], now);
             if (sameMessages(prev[currentConvId] || [], merged)) return prev;
             return {...prev, [currentConvId]: merged};
           });
-          if (messages.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
+          if (filtered.some((m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id))) {
             void api.markRead(currentConvId);
           }
         }
@@ -1026,19 +1032,25 @@ export default function App() {
   }, [cleanupCallMedia]);
 
 
-  // Select conversation & fetch messages
+  // Select conversation immediately & sync messages in background
   const openConversation = useCallback(async (conv: Conversation) => {
     setActiveConvId(conv.id);
     setFabOpen(false);
+    if (conv.unreadCount > 0) {
+      setConversations((prev) => prev.map((c) => (c.id === conv.id ? {...c, unreadCount: 0} : c)));
+      void api.markRead(conv.id).catch(() => undefined);
+    }
     try {
       const {messages} = await api.getMessages(conv.id);
+      const now = Date.now();
+      for (const [id, deletedAt] of deletedMessageIdsRef.current) {
+        if (now - deletedAt > 20_000) deletedMessageIdsRef.current.delete(id);
+      }
+      const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
       setMessagesByConv((prev) => {
-        const merged = mergeMessages(messages, prev[conv.id] || []);
+        const merged = mergeMessages(filtered, prev[conv.id] || [], now);
         return sameMessages(prev[conv.id] || [], merged) ? prev : {...prev, [conv.id]: merged};
       });
-      if (conv.unreadCount > 0) {
-        await api.markRead(conv.id);
-      }
     } catch {
       // ignore
     }
@@ -1046,13 +1058,18 @@ export default function App() {
 
   const startDirectWithUser = useCallback(
     async (user: PublicUser) => {
+      const existing = conversations.find((c) => c.type === 'direct' && c.memberIds.includes(user.id));
+      if (existing) {
+        void openConversation(existing);
+        return;
+      }
       const {conversation} = await api.openDirect(user.id);
       setConversations((prev) =>
         prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
       );
-      await openConversation(conversation);
+      void openConversation(conversation);
     },
-    [openConversation],
+    [conversations, openConversation],
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
@@ -1300,6 +1317,7 @@ export default function App() {
     [conversations, activeConvId],
   );
   const handleMessageSent = useCallback((message: Message) => {
+    deletedMessageIdsRef.current.delete(message.id);
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
       if (current.some((item) => item.id === message.id)) {
@@ -1308,6 +1326,24 @@ export default function App() {
           .sort((a, b) => a.createdAt - b.createdAt)};
       }
       return {...prev, [message.conversationId]: [...current, message].sort((a, b) => a.createdAt - b.createdAt)};
+    });
+    setConversations((prev) => {
+      const target = prev.find((c) => c.id === message.conversationId);
+      if (!target) return prev;
+      const lastMessage: Conversation['lastMessage'] = {
+        id: message.id,
+        senderId: message.senderId,
+        text: message.text,
+        attachmentKind: message.attachment?.kind ?? (message.type === 'audio' ? 'audio' : null),
+        attachmentName: message.attachment?.name ?? null,
+        createdAt: message.createdAt,
+      };
+      const updated: Conversation = {
+        ...target,
+        lastMessage,
+        updatedAt: Math.max(target.updatedAt, message.createdAt),
+      };
+      return [updated, ...prev.filter((c) => c.id !== message.conversationId)];
     });
   }, []);
   const handleOptimisticMessageDiscard = useCallback((conversationId: string, messageId: string) => {
@@ -1325,6 +1361,7 @@ export default function App() {
     });
   }, []);
   const handleMessageDeleted = useCallback((messageId: string) => {
+    deletedMessageIdsRef.current.set(messageId, Date.now());
     if (!activeConvId) return;
     setMessagesByConv((prev) => {
       const current = prev[activeConvId] || [];

@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
+import {FluidCallsIcon, FluidChatsIcon, FluidVideoIcon} from './FluidIcons';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
 import type {Attachment, CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
@@ -722,6 +723,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
     }
   };
 
+  const isRtl = lang.startsWith('ar');
   const status = profile.online
     ? t.online
     : profile.lastSeen
@@ -729,47 +731,139 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
       : t.offline;
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-[#10182f]/45 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-[#0d1428]/50 p-0 backdrop-blur-md transition-opacity duration-200 sm:items-center sm:p-4" onClick={onClose}>
       <section
         role="dialog"
         aria-modal="true"
         aria-label={`${profile.displayName}'s profile`}
-        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[22px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[22px] animate-sheet-in"
+        className="corben-sheet-panel relative w-full max-h-[90vh] overflow-y-auto corben-scroll rounded-t-[28px] border border-white/65 bg-[#edf0f6]/96 p-5 pb-safe text-[#141d3c] shadow-[0_24px_80px_rgba(8,14,32,0.42)] dark:border-white/12 dark:bg-[#171f3e]/96 dark:text-white sm:max-w-[400px] sm:rounded-[28px]"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="mb-5 flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-[.15em] opacity-55">Profile</span>
-          <button type="button" onClick={onClose} aria-label="Close profile" className="flex h-10 w-10 items-center justify-center rounded-full bg-white/70 dark:bg-white/10"><X className="h-5 w-5" /></button>
+        {/* Subtle drag handle */}
+        <div className="mx-auto mb-3 h-1.5 w-11 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 sm:hidden" />
+
+        {/* Ambient halo behind avatar */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-[#1f2c56]/[0.08] via-[#1f2c56]/[0.02] to-transparent dark:from-white/[0.06] dark:via-white/[0.015] dark:to-transparent"
+        />
+
+        {/* Minimal header */}
+        <div className="relative mb-2 flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-[.18em] text-[#687693] dark:text-slate-400">
+            {isRtl ? 'الملف الشخصي' : 'Profile'}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.close}
+            className="corben-action-tap flex h-9 w-9 items-center justify-center rounded-full border border-white/75 bg-white/70 text-[#141d3c]/80 shadow-xs backdrop-blur-md hover:bg-white dark:border-white/10 dark:bg-white/[0.08] dark:text-white/85 dark:hover:bg-white/[0.14]"
+          >
+            <X className="h-[18px] w-[18px]" />
+          </button>
         </div>
-        <div className="flex flex-col items-center text-center">
-          <Avatar name={profile.displayName} color={profile.avatarColor} size={112} online={profile.online} src={profile.avatarUrl} className="shadow-xl ring-4 ring-white/70 dark:ring-white/10" />
-          <h2 className="mt-4 text-xl font-bold">{profile.displayName}</h2>
-          <p className="mt-1 text-sm font-medium text-[#52607f] dark:text-slate-300" dir="ltr">@{profile.username}</p>
-          <p className={`mt-2 text-xs ${profile.online ? 'text-emerald-600 dark:text-emerald-300' : 'opacity-60'}`}>{status}</p>
-          {profile.bio && <p className="mt-4 max-w-sm whitespace-pre-wrap text-sm leading-relaxed opacity-75">{profile.bio}</p>}
+
+        {/* Centered avatar & identity */}
+        <div className="relative flex flex-col items-center text-center pt-1">
+          <div className="relative">
+            <Avatar
+              name={profile.displayName}
+              color={profile.avatarColor}
+              size={104}
+              online={profile.online}
+              src={profile.avatarUrl}
+              className="shadow-[0_14px_34px_rgba(12,20,44,0.28)] ring-[3.5px] ring-white/85 dark:ring-white/15"
+            />
+          </div>
+          <h2 className="mt-4 text-[21px] font-bold tracking-tight">{profile.displayName}</h2>
+          <p className="mt-0.5 text-[13px] font-medium text-[#5f6e8d] dark:text-slate-300/80" dir="ltr">
+            @{profile.username}
+          </p>
+          <span
+            className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
+              profile.online
+                ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+                : 'bg-black/[0.04] text-[#52607f] dark:bg-white/[0.06] dark:text-slate-300/75'
+            }`}
+          >
+            {profile.online && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />}
+            {status}
+          </span>
+          {profile.bio && (
+            <p className="mt-3.5 max-w-[300px] whitespace-pre-wrap rounded-[18px] bg-white/55 px-4 py-2.5 text-[13px] leading-relaxed text-[#141d3c]/80 dark:bg-white/[0.04] dark:text-slate-200/85">
+              {profile.bio}
+            </p>
+          )}
         </div>
-        <div className="mt-5 grid grid-cols-3 gap-2">
-          <button type="button" onClick={onMessage} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><MessageSquare className="h-4 w-4" />Message</button>
-          <button type="button" onClick={() => onCall('audio')} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><Phone className="h-4 w-4" />Audio Call</button>
-          <button type="button" onClick={() => onCall('video')} disabled={blockedByMe || blockedByThem} className="corben-metal-btn flex min-h-11 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold disabled:opacity-40"><Video className="h-4 w-4" />Video Call</button>
+
+        {/* Fluid vertical action tiles */}
+        <div className="mt-6 grid grid-cols-3 gap-2.5">
+          {([
+            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
+            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
+            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
+          ] as const).map(({id, icon: Icon, label, onClick}) => (
+            <button
+              key={id}
+              type="button"
+              onClick={onClick}
+              disabled={blockedByMe || blockedByThem}
+              className="corben-action-tap flex flex-col items-center justify-center gap-1.5 rounded-[22px] border border-white/80 bg-white/75 py-3.5 text-[#141d3c] shadow-[0_6px_18px_rgba(16,24,52,0.06)] transition hover:bg-white disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.07] dark:text-white dark:hover:bg-white/[0.12]"
+            >
+              <Icon active className="h-[22px] w-[22px]" />
+              <span className="text-[12px] font-semibold">{label}</span>
+            </button>
+          ))}
         </div>
-        <button type="button" onClick={() => void toggleBlock()} disabled={busy} className="mt-3 w-full rounded-2xl border border-rose-500/25 bg-rose-500/10 py-3 text-sm font-bold text-rose-700 disabled:opacity-50 dark:text-rose-200">
-          {busy ? '…' : blockedByMe ? 'Unblock user' : 'Block user'}
-        </button>
-        {blockedByThem && <p className="mt-2 text-center text-xs opacity-60">This user has blocked you.</p>}
-        {error && <p role="alert" className="mt-2 text-center text-xs text-rose-600 dark:text-rose-300">{error}</p>}
-        <div className="mt-6">
-          <h3 className="mb-2 text-sm font-bold">Shared media</h3>
+
+        {/* Shared media section */}
+        <div className="mt-5 rounded-[22px] border border-white/65 bg-white/55 p-3.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
+          <div className="mb-2.5 flex items-center justify-between px-0.5">
+            <h3 className="text-[12.5px] font-bold text-[#141d3c]/80 dark:text-slate-200/90">
+              {isRtl ? 'الوسائط المشتركة' : 'Shared media'}
+            </h3>
+            {sharedMedia.length > 0 && (
+              <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10.5px] font-semibold tabular-nums opacity-70 dark:bg-white/[0.08]">
+                {sharedMedia.length}
+              </span>
+            )}
+          </div>
           {sharedMedia.length ? (
             <div className="grid grid-cols-4 gap-2">
               {sharedMedia.slice(0, 4).map((item) => item.kind === 'image' ? (
-                <img key={item.id} src={safeUrl(item.url)} alt={item.name} className="aspect-square w-full rounded-2xl object-cover" />
+                <img key={item.id} src={safeUrl(item.url)} alt={item.name} className="aspect-square w-full rounded-2xl object-cover shadow-xs" />
               ) : item.kind === 'video' ? (
-                <video key={item.id} src={safeUrl(item.url)} className="aspect-square w-full rounded-2xl object-cover" muted playsInline />
+                <video key={item.id} src={safeUrl(item.url)} className="aspect-square w-full rounded-2xl object-cover shadow-xs" muted playsInline />
               ) : null)}
             </div>
-          ) : <p className="rounded-2xl bg-white/45 p-3 text-xs opacity-55 dark:bg-white/[.04]">No shared media yet.</p>}
+          ) : (
+            <p className="py-3 text-center text-xs opacity-55">
+              {isRtl ? 'لا توجد وسائط مشتركة بعد' : 'No shared media yet'}
+            </p>
+          )}
         </div>
+
+        {/* Calm block/unblock action */}
+        <button
+          type="button"
+          onClick={() => void toggleBlock()}
+          disabled={busy}
+          className={`corben-action-tap mt-3 flex w-full items-center justify-center gap-2 rounded-[20px] px-4 py-3 text-[13px] font-semibold transition disabled:opacity-45 ${
+            blockedByMe
+              ? 'bg-[#1f2c56]/10 text-[#1f2c56] hover:bg-[#1f2c56]/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/15'
+              : 'bg-rose-500/[0.08] text-rose-600 hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]'
+          }`}
+        >
+          <Shield className="h-4 w-4" />
+          <span>{busy ? '…' : blockedByMe ? (isRtl ? 'إلغاء حظر المستخدم' : 'Unblock user') : (isRtl ? 'حظر المستخدم' : 'Block user')}</span>
+        </button>
+
+        {blockedByThem && (
+          <p className="mt-2 text-center text-xs opacity-60">
+            {isRtl ? 'قام هذا المستخدم بحظرك.' : 'This user has blocked you.'}
+          </p>
+        )}
+        {error && <p role="alert" className="mt-2 text-center text-xs text-rose-600 dark:text-rose-300">{error}</p>}
       </section>
     </div>
   );

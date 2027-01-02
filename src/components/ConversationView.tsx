@@ -250,6 +250,12 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
     const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const cancelRecordingRef = useRef(false);
     const startingRecordingRef = useRef(false);
+    const micHoldingRef = useRef(false);
+    const micDownAtRef = useRef(0);
+    const micDownXRef = useRef(0);
+    const micHoldCancelledRef = useRef(false);
+    const skipNextMicClickRef = useRef(false);
+    const [holdCancelling, setHoldCancelling] = useState(false);
 
     React.useImperativeHandle(ref, () => ({
       getDraft: () => draft,
@@ -458,6 +464,13 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
                   ))}
                 </div>
               )}
+              {isRecording && (
+                <span className={`shrink-0 text-[11px] font-semibold ${holdCancelling ? 'text-rose-500' : 'opacity-55'}`}>
+                  {holdCancelling
+                    ? (isRtl ? 'أفلت للإلغاء' : 'Release to cancel')
+                    : (isRtl ? 'اسحب للإلغاء' : 'Slide to cancel')}
+                </span>
+              )}
             </div>
           ) : (
             <>
@@ -501,16 +514,69 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
           )}
         </div>
 
-        {/* Floating signature CORBEN morphing orb: Mic <-> Send/Check */}
+        {/* Floating signature CORBEN morphing orb: Mic (hold to record, release to send) <-> Send/Check */}
         <button
           type={showSendOrb ? 'submit' : 'button'}
+          onContextMenu={(event) => {
+            if (!showSendOrb) event.preventDefault();
+          }}
+          onPointerDown={(event) => {
+            if (showSendOrb || isBlocked || isSendingAudio || sending || uploading) return;
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            skipNextMicClickRef.current = true;
+            micHoldingRef.current = true;
+            micDownAtRef.current = Date.now();
+            micDownXRef.current = event.clientX;
+            micHoldCancelledRef.current = false;
+            setHoldCancelling(false);
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId);
+            } catch {
+              // ignore pointer capture issues on older browsers
+            }
+            void startVoiceRecording();
+          }}
+          onPointerMove={(event) => {
+            if (!micHoldingRef.current) return;
+            const cancelled = Math.abs(event.clientX - micDownXRef.current) > 85;
+            if (cancelled !== micHoldCancelledRef.current) {
+              micHoldCancelledRef.current = cancelled;
+              setHoldCancelling(cancelled);
+            }
+          }}
+          onPointerUp={() => {
+            if (!micHoldingRef.current) return;
+            micHoldingRef.current = false;
+            const heldMs = Date.now() - micDownAtRef.current;
+            const shouldCancel = micHoldCancelledRef.current;
+            micHoldCancelledRef.current = false;
+            setHoldCancelling(false);
+            if (shouldCancel) {
+              cancelVoiceRecording();
+            } else if (heldMs >= 350 && recorderRef.current?.state === 'recording') {
+              sendVoiceRecording();
+            }
+          }}
+          onPointerCancel={() => {
+            if (!micHoldingRef.current) return;
+            micHoldingRef.current = false;
+            micHoldCancelledRef.current = false;
+            setHoldCancelling(false);
+            cancelVoiceRecording();
+          }}
           onClick={() => {
+            if (skipNextMicClickRef.current) {
+              skipNextMicClickRef.current = false;
+              return;
+            }
             if (!showSendOrb) void startVoiceRecording();
           }}
           disabled={isBlocked || sending || isSendingAudio || (isEditing && !hasText)}
-          className="corben-send-orb relative flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full disabled:opacity-45"
-          aria-label={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message')}
-          title={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message')}
+          className={`corben-send-orb touch-none select-none relative flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full disabled:opacity-45 ${
+            isRecording && !holdCancelling ? 'scale-110 ring-4 ring-rose-500/25' : ''
+          } ${holdCancelling ? '!bg-rose-500 !text-white scale-95' : ''}`}
+          aria-label={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'اضغط مطولاً للتسجيل' : 'Hold to record voice')}
+          title={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'اضغط مطولاً للتسجيل' : 'Hold to record voice')}
         >
           <span
             key={isEditing ? 'check' : showSendOrb ? 'send' : 'mic'}
@@ -597,8 +663,11 @@ export const ConversationView = React.memo(({
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const prevConvIdRef = useRef<string | null>(null);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({behavior: 'smooth'});
+    const isSwitch = prevConvIdRef.current !== conversation.id;
+    prevConvIdRef.current = conversation.id;
+    bottomRef.current?.scrollIntoView({behavior: isSwitch ? 'auto' : 'smooth'});
   }, [messages.length, conversation.id]);
 
   useEffect(() => {
@@ -621,31 +690,60 @@ export const ConversationView = React.memo(({
 
   const handleSend = useCallback(async (draft: string) => {
     const text = draft.trim();
-    if (!text || sending) return false;
-    setSending(true);
+    if (!text) return false;
     setError(null);
     onTyping(false);
-    try {
-      if (editTarget) {
-        const {message} = await api.editMessage(conversation.id, editTarget.id, text);
-        onMessageUpdated(message);
-        setEditTarget(null);
-      } else {
-        const {message} = await api.sendMessage(conversation.id, {
-          text,
-          replyToId: replyTo?.id,
-        });
-        onMessageSent(message);
-      }
+
+    if (editTarget) {
+      const target = editTarget;
+      const previousText = target.text;
+      const previousEditedAt = target.editedAt;
+      setEditTarget(null);
       setReplyTo(null);
+      onMessageUpdated({...target, text, editedAt: Date.now()});
+      void api.editMessage(conversation.id, target.id, text).then(
+        ({message}) => onMessageUpdated(message),
+        (err: unknown) => {
+          onMessageUpdated({...target, text: previousText, editedAt: previousEditedAt});
+          setError(err instanceof Error ? err.message : 'Failed to edit');
+        },
+      );
       return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send');
-      return false;
-    } finally {
-      setSending(false);
     }
-  }, [conversation.id, editTarget, onMessageSent, onMessageUpdated, onTyping, replyTo?.id, sending]);
+
+    const tempId = crypto.randomUUID();
+    const replyId = replyTo?.id;
+    const optimisticMessage: Message = {
+      id: tempId,
+      conversationId: conversation.id,
+      senderId: currentUser.id,
+      text,
+      replyToId: replyId,
+      readBy: [currentUser.id],
+      createdAt: Date.now(),
+    };
+    setReplyTo(null);
+    onMessageSent(optimisticMessage);
+    setSending(false);
+
+    void api.sendMessage(conversation.id, {
+      text,
+      replyToId: replyId,
+      clientId: tempId,
+    }).then(
+      ({message}) => {
+        if (message.id !== tempId) {
+          onOptimisticMessageDiscard(conversation.id, tempId);
+        }
+        onMessageSent(message);
+      },
+      (err: unknown) => {
+        onOptimisticMessageDiscard(conversation.id, tempId);
+        setError(err instanceof Error ? err.message : 'Failed to send');
+      },
+    );
+    return true;
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onMessageUpdated, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
 
   const handleFilePick = useCallback(async (file: File, draft: string) => {
     if (editTarget) return false;
@@ -768,15 +866,14 @@ export const ConversationView = React.memo(({
       y: Math.max(8, Math.min(y, window.innerHeight - 330)),
     });
   };
-  const deleteFromMenu = async (message: Message, scope: 'me' | 'everyone') => {
+  const deleteFromMenu = (message: Message, scope: 'me' | 'everyone') => {
     setContextMenu(null);
     setError(null);
-    try {
-      await api.deleteMessage(conversation.id, message.id, scope);
-      onDeleteMessage(message.id, scope);
-    } catch (err) {
+    onDeleteMessage(message.id, scope);
+    void api.deleteMessage(conversation.id, message.id, scope).catch((err: unknown) => {
+      onMessageSent(message);
       setError(err instanceof Error ? err.message : 'Failed to delete message');
-    }
+    });
   };
   const showCopiedToast = () => {
     setToast(t.copied);
@@ -919,8 +1016,11 @@ export const ConversationView = React.memo(({
             <Avatar
               name={conversation.name}
               color={conversation.avatarColor}
-              size={64}
+              size={72}
               isGroup={conversation.type === 'group'}
+              online={conversation.peer?.online}
+              src={conversation.peer?.avatarUrl}
+              className="shadow-lg ring-2 ring-white/50 dark:ring-white/10"
             />
             <p className="mt-4 text-sm font-semibold">{conversation.name}</p>
             <p className="mt-1 text-xs">{t.noChatsDesc}</p>

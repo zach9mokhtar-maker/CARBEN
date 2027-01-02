@@ -1023,7 +1023,10 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
             <div className="absolute inset-0 z-20 flex items-end bg-black/55 backdrop-blur-[2px] transition-opacity duration-200" onClick={() => { setViewersOpen(false); setPaused(false); }}>
               <section data-story-control className="corben-sheet-panel w-full max-h-[65vh] rounded-t-[22px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 pb-safe overflow-y-auto corben-scroll shadow-2xl" onClick={(event) => event.stopPropagation()}>
                 <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mb-4" />
-                <div className="flex items-center gap-2 mb-4"><Eye className="w-5 h-5 text-slate-400" /><h3 className="text-lg font-semibold tracking-tight text-slate-800 dark:text-white">{t.viewedBy} {selected.viewerCount}</h3></div>
+                <div className="flex items-center justify-center gap-2 mb-4" aria-label={`${t.viewedBy} ${selected.viewerCount}`}>
+                  <Eye className="w-5 h-5 text-slate-400" />
+                  <h3 className="text-lg font-semibold tabular-nums tracking-tight text-slate-800 dark:text-white">{selected.viewerCount}</h3>
+                </div>
                 {selected.viewers?.length ? selected.viewers.map((entry) => (
                   <div key={entry.userId} className="flex items-center gap-3 rounded-2xl px-2 py-2.5 transition-colors hover:bg-slate-100/80 dark:hover:bg-white/[0.05]">
                     <Avatar name={entry.user.displayName} color={entry.user.avatarColor} size={40} online={entry.user.online} src={entry.user.avatarUrl} />
