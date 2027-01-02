@@ -118,6 +118,7 @@ export interface Conversation {
     attachmentName: string | null;
     createdAt: number;
   } | null;
+  hiddenForUsers?: Record<string, number>;
   unreadCount: number;
   pinned?: boolean;
   muted?: boolean;

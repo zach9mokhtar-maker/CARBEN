@@ -168,6 +168,7 @@ interface StoredConversation {
   updatedAt: number;
   deleted?: boolean;
   deletedAt?: number;
+  hiddenForUsers?: Record<string, number>;
   userPrefs?: Record<string, ConversationUserPrefs>;
 }
 
@@ -342,12 +343,21 @@ function mergeStoredConversations(base: StoredConversation[], incoming: StoredCo
         mergedPrefs[key] = (a || b)!;
       }
     }
+    const mergedHidden: Record<string, number> = {};
+    const hiddenKeys = new Set([
+      ...Object.keys(prev.hiddenForUsers || {}),
+      ...Object.keys(next.hiddenForUsers || {}),
+    ]);
+    for (const key of hiddenKeys) {
+      mergedHidden[key] = Math.max(prev.hiddenForUsers?.[key] || 0, next.hiddenForUsers?.[key] || 0);
+    }
     const winner = next.updatedAt >= prev.updatedAt ? next : prev;
     map.set(next.id, {
       ...winner,
       updatedAt: Math.max(prev.updatedAt, next.updatedAt),
       deleted: isDeleted ? true : undefined,
       deletedAt: isDeleted ? Math.max(prev.deletedAt || 0, next.deletedAt || 0) || Date.now() : undefined,
+      hiddenForUsers: Object.keys(mergedHidden).length > 0 ? mergedHidden : undefined,
       userPrefs: Object.keys(mergedPrefs).length > 0 ? mergedPrefs : undefined,
     });
   }
@@ -532,15 +542,11 @@ async function ensureLoadedFromSupabase(force = false): Promise<void> {
     const deletedConversationsByUser = mergePerUserIdLists(cloud.deletedConversationsByUser, store.deletedConversationsByUser);
     const deletedConvSet = new Set(deletedConversationIds);
     const deletedMsgSet = new Set(deletedMessageIds);
-    const mergedConversations = mergeStoredConversations(cloud.conversations, store.conversations).map((conv) =>
-      deletedConvSet.has(conv.id) && !conv.deleted
-        ? {...conv, deleted: true, deletedAt: conv.deletedAt || Date.now()}
-        : conv,
+    const mergedConversations = mergeStoredConversations(cloud.conversations, store.conversations).filter(
+      (conv) => !deletedConvSet.has(conv.id) && !conv.deleted,
     );
-    const mergedMessages = mergeStoredMessages(cloud.messages, store.messages).map((msg) =>
-      (deletedMsgSet.has(msg.id) || deletedConvSet.has(msg.conversationId)) && !msg.deleted
-        ? {...msg, deleted: true, text: '', attachment: undefined}
-        : msg,
+    const mergedMessages = mergeStoredMessages(cloud.messages, store.messages).filter(
+      (msg) => !deletedConvSet.has(msg.conversationId) && !deletedMsgSet.has(msg.id),
     );
     store = {
       users: mergeStoredUsers(cloud.users, store.users),
@@ -2122,9 +2128,9 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const items = store.conversations
     .filter((c) => {
       if (c.deleted || globalDeletedConvs.has(c.id) || !c.memberIds.includes(uid)) return false;
-      const hiddenAt = c.userPrefs?.[uid]?.hiddenAt;
-      if (hiddenAt || userDeletedConvs.has(c.id)) {
-        const hasNewer = hiddenAt
+      const hiddenTs = Math.max(c.hiddenForUsers?.[uid] || 0, c.userPrefs?.[uid]?.hiddenAt || 0);
+      if (hiddenTs > 0 || userDeletedConvs.has(c.id)) {
+        const hasNewer = hiddenTs > 0
           ? store.messages.some(
               (m) =>
                 m.conversationId === c.id &&
@@ -2132,14 +2138,18 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
                 !globalDeletedMsgs.has(m.id) &&
                 !userDeletedMsgs.has(m.id) &&
                 !m.deletedForUserIds?.includes(uid) &&
-                m.createdAt > hiddenAt,
+                m.createdAt > hiddenTs,
             )
           : false;
         if (!hasNewer) return false;
       }
       return true;
     })
-    .map((c) => buildConversationDto(c, uid))
+    .map((c) => {
+      const dto = buildConversationDto(c, uid);
+      const myHiddenAt = c.hiddenForUsers?.[uid] || c.userPrefs?.[uid]?.hiddenAt;
+      return myHiddenAt ? {...dto, hiddenForUsers: {[uid]: myHiddenAt}} : dto;
+    })
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
   res.json({conversations: items});
 });
@@ -2174,23 +2184,16 @@ async function executeConversationBulkAction(
         skippedIds.push(conv.id);
         continue;
       }
-      conv.deleted = true;
-      conv.deletedAt = now;
-      conv.updatedAt = now;
       store.deletedConversationIds = mergeIdLists(store.deletedConversationIds, [conv.id]).slice(-5000);
-      const removedMsgIds: string[] = [];
-      for (const msg of store.messages) {
-        if (msg.conversationId === conv.id && !msg.deleted) {
-          msg.deleted = true;
-          msg.text = '';
-          msg.attachment = undefined;
-          removedMsgIds.push(msg.id);
-        }
-      }
+      const removedMsgIds = store.messages
+        .filter((msg) => msg.conversationId === conv.id)
+        .map((msg) => msg.id);
       if (removedMsgIds.length > 0) {
         store.deletedMessageIds = mergeIdLists(store.deletedMessageIds, removedMsgIds).slice(-5000);
       }
-      deletedConvs.push(conv);
+      store.messages = store.messages.filter((msg) => msg.conversationId !== conv.id);
+      store.conversations = store.conversations.filter((item) => item.id !== conv.id);
+      deletedConvs.push({...conv, deleted: true, deletedAt: now, updatedAt: now});
       updatedIds.push(conv.id);
       continue;
     }
@@ -2212,6 +2215,7 @@ async function executeConversationBulkAction(
     } else if (action === 'unmute') {
       conv.userPrefs[uid] = {...prev, muted: false, updatedAt: now};
     } else if (action === 'delete_me') {
+      conv.hiddenForUsers = {...(conv.hiddenForUsers || {}), [uid]: now};
       store.deletedConversationsByUser = addUserTombstone(store.deletedConversationsByUser, uid, conv.id);
       for (const m of store.messages) {
         if (m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid)) {
@@ -2356,6 +2360,12 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
     return;
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
+  if (conversation.hiddenForUsers?.[uid]) {
+    delete conversation.hiddenForUsers[uid];
+  }
+  if (conversation.userPrefs?.[uid]?.hiddenAt) {
+    conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: Date.now()};
+  }
   removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
   if (created || isDirty) {
     scheduleSave(true);
@@ -2805,6 +2815,12 @@ const sendMessageHandler = async (req: AuthedRequest, res: Response, requestedCo
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
   for (const mid of conv.memberIds) {
+    if (conv.hiddenForUsers?.[mid]) {
+      delete conv.hiddenForUsers[mid];
+    }
+    if (conv.userPrefs?.[mid]?.hiddenAt) {
+      conv.userPrefs[mid] = {...conv.userPrefs[mid], hiddenAt: undefined, updatedAt: msg.createdAt};
+    }
     removeUserTombstone(store.deletedConversationsByUser, mid, conv.id);
   }
   scheduleSave(true);

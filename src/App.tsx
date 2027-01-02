@@ -588,7 +588,9 @@ export default function App() {
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     try {
       const raw = localStorage.getItem('corben_cached_convs_v1');
-      return raw ? (JSON.parse(raw) as Conversation[]) : [];
+      if (!raw) return [];
+      const deletedSet = loadTombstoneSet(DELETED_CHATS_STORAGE_KEY);
+      return (JSON.parse(raw) as Conversation[]).filter((c) => !deletedSet.has(c.id));
     } catch {
       return [];
     }
@@ -1233,6 +1235,7 @@ export default function App() {
             return next;
           });
           setSelectedChatIds((prev) => prev.filter((id) => id !== convId));
+          saveLocalMessagesSync(convId, []);
           void removeConversationCache(convId);
           if (activeConvIdRef.current === convId) {
             lockedActiveConvRef.current = null;
@@ -1794,7 +1797,11 @@ export default function App() {
     async (user: PublicUser) => {
       if (startingDirectRef.current) return;
       setShowPeople(false);
-      const existing = conversationsRef.current.find((c) => c.type === 'direct' && c.memberIds.includes(user.id));
+      const existing =
+        conversationsRef.current.find((c) => c.type === 'direct' && c.memberIds.includes(user.id)) ||
+        Array.from(pinnedLocalConversationsRef.current.values()).find(
+          (c) => !deletedChatIdsRef.current.has(c.id) && c.type === 'direct' && c.memberIds.includes(user.id),
+        );
       if (existing) {
         void openConversation(existing);
         return;
@@ -2046,8 +2053,12 @@ export default function App() {
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const myId = currentUser?.id;
     return conversations
       .filter((c) => {
+        if (deletedChatIdsRef.current.has(c.id)) return false;
+        const hiddenAt = myId ? c.hiddenForUsers?.[myId] : undefined;
+        if (hiddenAt && (!c.lastMessage || c.lastMessage.createdAt <= hiddenAt)) return false;
         if (filter === 'unread' && c.unreadCount === 0) return false;
         if (filter === 'direct' && c.type !== 'direct') return false;
         if (filter === 'group' && c.type !== 'group') return false;
@@ -2057,7 +2068,7 @@ export default function App() {
         return true;
       })
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
-  }, [conversations, filter, searchQuery]);
+  }, [conversations, currentUser?.id, filter, searchQuery]);
 
   const filteredConversationsRef = useRef(filteredConversations);
   filteredConversationsRef.current = filteredConversations;
@@ -2459,7 +2470,10 @@ export default function App() {
         setActiveConvSnapshot(null);
         setActiveConvId(null);
       }
-      for (const id of ids) void removeConversationCache(id);
+      for (const id of ids) {
+        saveLocalMessagesSync(id, []);
+        void removeConversationCache(id);
+      }
     } else if (action === 'read') {
       setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: 0, markedUnread: false} : c)));
     } else if (action === 'pin' || action === 'unpin') {
