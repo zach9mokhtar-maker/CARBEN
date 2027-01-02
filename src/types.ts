@@ -6,6 +6,8 @@ export type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'reject
 export type CallLogStatus = 'completed' | 'missed' | 'declined';
 export type PresenceStatus = 'available' | 'away' | 'dnd' | 'busy';
 
+export type FriendStatus = 'none' | 'friends' | 'incoming' | 'outgoing';
+
 export interface PublicUser {
   id: string;
   identifier: string;
@@ -20,9 +22,23 @@ export interface PublicUser {
   lastSeen: number;
   createdAt: number;
   isContact?: boolean;
+  contactName?: string;
+  isSyncedContact?: boolean;
+  friendStatus?: FriendStatus;
+  pendingRequestId?: string;
   showLastSeen?: boolean;
   showOnline?: boolean;
   presenceStatus?: PresenceStatus;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+  respondedAt?: number;
+  user: PublicUser;
 }
 
 export interface Attachment {
@@ -50,6 +66,7 @@ export interface Message {
   callType?: CallType;
   callStatus?: CallLogStatus;
   durationSeconds?: number;
+  system?: boolean;
 }
 
 export interface Story {

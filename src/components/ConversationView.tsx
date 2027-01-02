@@ -1270,6 +1270,15 @@ export const ConversationView = React.memo(({
           </div>
         ) : (
           messages.map((msg) => {
+            if (msg.system) {
+              return (
+                <div key={msg.id} className="my-2 flex justify-center px-3">
+                  <span className="inline-flex items-center rounded-full border border-black/5 bg-white/80 px-3.5 py-1.5 text-center text-xs font-semibold text-[#141d3c]/80 shadow-xs backdrop-blur-sm dark:border-white/10 dark:bg-white/10 dark:text-slate-100">
+                    {msg.text}
+                  </span>
+                </div>
+              );
+            }
             const mine = msg.senderId === currentUser.id;
             const isCallLog = Boolean(msg.callType && msg.callStatus && typeof msg.durationSeconds === 'number');
             const sender = memberById.get(msg.senderId);

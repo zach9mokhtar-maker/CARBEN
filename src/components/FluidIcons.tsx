@@ -145,3 +145,39 @@ export const FluidMicIcon: React.FC<{className?: string}> = ({className = 'h-[20
     <path d="M12 17.8V20.8M9.2 20.8H14.8" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" />
   </svg>
 );
+
+export const FluidAdditionsIcon: React.FC<{className?: string}> = ({className = 'h-[20px] w-[20px]'}) => {
+  const maskId = React.useId().replace(/:/g, '');
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <mask id={maskId}>
+          <rect x="0" y="0" width="24" height="24" fill="white" />
+          <circle cx="18.6" cy="17.8" r="4.6" fill="black" />
+        </mask>
+      </defs>
+      <g mask={`url(#${maskId})`}>
+        {/* Secondary back user silhouette */}
+        <circle cx="15.4" cy="7.4" r="2.7" fill="currentColor" opacity="0.5" />
+        <path
+          d="M14.3 12.2C16.9 12.2 19.1 13.7 19.6 16.2C19.7 16.7 19.3 17.2 18.8 17.2H15.8"
+          fill="currentColor"
+          opacity="0.4"
+        />
+        {/* Primary front user silhouette */}
+        <circle cx="9.2" cy="7.8" r="3.4" fill="currentColor" />
+        <path
+          d="M2.8 18.5C3.4 14.9 6.1 13 9.2 13C12.3 13 15 14.9 15.6 18.5C15.7 19.2 15.2 19.8 14.5 19.8H3.9C3.2 19.8 2.7 19.2 2.8 18.5Z"
+          fill="currentColor"
+        />
+      </g>
+      {/* Crisp + badge */}
+      <path
+        d="M18.6 15.4V20.2M16.2 17.8H21"
+        stroke="currentColor"
+        strokeWidth="2.15"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+};

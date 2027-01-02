@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Camera,
   Check,
+  Clock,
   BellRing,
   Database,
   Eye,
@@ -12,6 +13,7 @@ import {
   MessageSquare,
   Moon,
   Palette,
+  RefreshCw,
   ShieldCheck,
   Phone,
   PhoneIncoming,
@@ -31,11 +33,11 @@ import {
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
-import {FluidCallsIcon, FluidChatsIcon, FluidVideoIcon} from './FluidIcons';
+import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidVideoIcon} from './FluidIcons';
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
-import type {Attachment, CallLogEntry, CallType, Conversation, PresenceStatus, PublicUser, SharePayload, Story, ThemeMode} from '../types';
+import type {Attachment, CallLogEntry, CallType, Conversation, FriendRequest, PresenceStatus, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 import {safeUrl} from '../utils/share';
 
 const AVATAR_COLORS = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#3b82f6', '#ec4899', '#64748b'];
@@ -73,39 +75,64 @@ async function compressAvatar(file: File): Promise<string> {
   }
 }
 
-/* -------------------- People Search / New Chat Modal -------------------- */
+/* -------------------- Additions / Friend Requests & Discovery Modal -------------------- */
 interface PeopleModalProps {
   open: boolean;
   t: TranslationKeys;
+  isRtl?: boolean;
+  incomingRequests: FriendRequest[];
+  outgoingRequests: FriendRequest[];
   onClose: () => void;
   onStartChat: (user: PublicUser) => void;
   onStartCall: (user: PublicUser, type: CallType) => void;
-  onToggleContact: (user: PublicUser) => Promise<void>;
+  onFriendsChanged: () => void;
+  onConversationCreated?: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
 
 export const PeopleModal: React.FC<PeopleModalProps> = ({
   open,
   t,
+  isRtl = true,
+  incomingRequests,
+  outgoingRequests,
   onClose,
   onStartChat,
-  onStartCall,
-  onToggleContact,
+  onFriendsChanged,
+  onConversationCreated,
   onOpenProfile,
 }) => {
+  const [tab, setTab] = useState<'search' | 'incoming' | 'outgoing'>('search');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PublicUser[]>([]);
   const [loading, setLoading] = useState(false);
-  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [busyIds, setBusyIds] = useState<string[]>([]);
   const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     if (!open) return;
+    setActionError('');
+    if (incomingRequests.length > 0 && !query.trim()) {
+      setTab('incoming');
+    } else {
+      setTab('search');
+    }
+    onFriendsChanged();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || tab !== 'search') return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const id = setTimeout(() => {
       api
-        .searchUsers(query)
+        .searchUsers(trimmed, 'discover')
         .then((res) => {
           if (!cancelled) setResults(res.users);
         })
@@ -115,14 +142,70 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
         .finally(() => {
           if (!cancelled) setLoading(false);
         });
-    }, 180);
+    }, 200);
     return () => {
       cancelled = true;
       clearTimeout(id);
     };
-  }, [open, query]);
+  }, [open, tab, query]);
 
   if (!open) return null;
+
+  const setBusy = (id: string, busy: boolean) => {
+    setBusyIds((prev) => (busy ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((item) => item !== id)));
+  };
+
+  const handleSendRequest = async (user: PublicUser) => {
+    if (busyIds.includes(user.id)) return;
+    setBusy(user.id, true);
+    setActionError('');
+    try {
+      const res = await api.sendFriendRequest(user.id);
+      setResults((prev) => prev.map((item) => (
+        item.id === user.id
+          ? {
+              ...item,
+              friendStatus: res.status === 'accepted' || res.status === 'friends' ? 'friends' : 'outgoing',
+              isContact: res.status === 'accepted' || res.status === 'friends',
+              pendingRequestId: res.request?.id,
+            }
+          : item
+      )));
+      if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
+      onFriendsChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not send friend request');
+    } finally {
+      setBusy(user.id, false);
+    }
+  };
+
+  const handleRespond = async (requestId: string, action: 'accept' | 'decline' | 'cancel', userId?: string) => {
+    if (busyIds.includes(requestId)) return;
+    setBusy(requestId, true);
+    setActionError('');
+    try {
+      const res = await api.respondToFriendRequest(requestId, action);
+      if (userId) {
+        setResults((prev) => prev.map((item) => (
+          item.id === userId
+            ? {
+                ...item,
+                friendStatus: action === 'accept' ? 'friends' : 'none',
+                isContact: action === 'accept',
+                pendingRequestId: undefined,
+              }
+            : item
+        )));
+      }
+      if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
+      onFriendsChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update friend request');
+    } finally {
+      setBusy(requestId, false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
@@ -131,104 +214,214 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
-          <h2 className="text-lg font-bold">{t.findPeople}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl corben-nav-active">
+              <FluidAdditionsIcon className="h-[19px] w-[19px]" />
+            </span>
+            <h2 className="text-lg font-bold truncate">{t.additions}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl border border-slate-200/80 bg-white/70 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10 transition"
+            aria-label={t.close}
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-3 border-b border-slate-200/70 dark:border-white/10">
-          <div className="flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
-            <Search className="w-4 h-4 opacity-50" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t.searchPlaceholder}
-              className="flex-1 bg-transparent text-sm outline-none"
-              autoFocus
-            />
+        <div className="px-3 pt-3 pb-2 border-b border-slate-200/70 dark:border-white/10">
+          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-black/[0.04] p-1 dark:bg-white/[0.06]">
+            {([
+              {id: 'search', label: isRtl ? 'بحث' : 'Search', count: 0},
+              {id: 'incoming', label: t.incomingRequests, count: incomingRequests.length},
+              {id: 'outgoing', label: t.outgoingRequests, count: outgoingRequests.length},
+            ] as const).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`corben-action-tap relative flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition ${
+                  tab === item.id ? 'corben-nav-active' : 'opacity-70 hover:opacity-100'
+                }`}
+              >
+                <span className="truncate">{item.label}</span>
+                {item.count > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            ))}
           </div>
+
+          {tab === 'search' && (
+            <div className="mt-2.5 flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
+              <Search className="w-4 h-4 opacity-50 shrink-0" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t.searchByUsernameOrName}
+                className="flex-1 min-w-0 bg-transparent text-sm outline-none"
+                autoFocus
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
-          {loading ? (
-            <div className="py-10 text-center text-sm opacity-60">...</div>
-          ) : results.length === 0 ? (
-            <div className="py-10 text-center text-sm opacity-65">{t.noContactsYet}</div>
-          ) : (
-            results.map((u) => (
-              <div
-                key={u.id}
-                className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8"
-              >
-                <button
-                  onClick={() => {
-                    onStartChat(u);
-                    onClose();
-                  }}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-start"
-                >
-                  <button type="button" onClick={(event) => { event.stopPropagation(); onOpenProfile(u); }} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
-                    <Avatar name={u.displayName} color={u.avatarColor} size={44} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
-                  </button>
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm truncate">{u.displayName}</div>
-                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username} · {u.identifier}</div>
+          {tab === 'search' && (
+            !query.trim() ? (
+              <div className="py-10 text-center text-sm opacity-65 px-4">{t.discoverHint}</div>
+            ) : loading ? (
+              <div className="py-10 text-center text-sm opacity-60">...</div>
+            ) : results.length === 0 ? (
+              <div className="py-10 text-center text-sm opacity-65">{isRtl ? 'لم يتم العثور على مستخدمين' : 'No matching users found'}</div>
+            ) : (
+              results.map((u) => {
+                const status = u.friendStatus || (u.isContact ? 'friends' : 'none');
+                const isBusy = busyIds.includes(u.id) || Boolean(u.pendingRequestId && busyIds.includes(u.pendingRequestId));
+                return (
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
+                        <Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm truncate">{u.contactName || u.displayName}</div>
+                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {status === 'friends' ? (
+                        <button
+                          type="button"
+                          onClick={() => { onStartChat(u); onClose(); }}
+                          className="corben-action-tap h-9 px-3 rounded-xl bg-black/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{t.startChat}</span>
+                        </button>
+                      ) : status === 'outgoing' ? (
+                        <span className="h-9 px-3 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 text-xs font-bold">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{t.pending}</span>
+                        </span>
+                      ) : status === 'incoming' && u.pendingRequestId ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRespond(u.pendingRequestId!, 'accept', u.id)}
+                            className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl text-xs font-bold disabled:opacity-50"
+                          >
+                            {t.acceptRequest}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleRespond(u.pendingRequestId!, 'decline', u.id)}
+                            className="corben-action-tap h-9 px-2.5 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+                          >
+                            {t.declineRequest}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSendRequest(u)}
+                          className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
+                        >
+                          <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.addFriend}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </button>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    disabled={pendingIds.includes(u.id)}
-                    onClick={async () => {
-                      if (pendingIds.includes(u.id)) return;
-                      setPendingIds((ids) => [...ids, u.id]);
-                      setActionError('');
-                      try {
-                        await onToggleContact(u);
-                        setResults((users) => users.map((item) =>
-                          item.id === u.id ? {...item, isContact: !item.isContact} : item,
-                        ));
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : 'Could not update friend');
-                      } finally {
-                        setPendingIds((ids) => ids.filter((id) => id !== u.id));
-                      }
-                    }}
-                    className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
-                      u.isContact ? 'bg-[#172041] text-white dark:bg-[#e8edf6] dark:text-[#141d3c]' : 'hover:bg-black/5 dark:hover:bg-white/10'
-                    }`}
-                    title={u.isContact ? t.removeContact : t.addFriend}
-                    aria-label={u.isContact ? t.removeContact : t.addFriend}
-                  >
-                    {pendingIds.includes(u.id) ? <span className="w-3 h-3 rounded-full border-2 border-current border-t-transparent animate-spin" /> : u.isContact ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-                  </button>
-                  <button
-                    onClick={() => {
-                      onStartCall(u, 'audio');
-                      onClose();
-                    }}
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-                    title={t.voiceCall}
-                  >
-                    <Phone className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      onStartCall(u, 'video');
-                      onClose();
-                    }}
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-                    title={t.videoCall}
-                  >
-                    <Video className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))
+                );
+              })
+            )
           )}
-          {actionError && <p role="alert" className="px-3 pb-3 text-sm text-rose-500">{actionError}</p>}
+
+          {tab === 'incoming' && (
+            incomingRequests.length === 0 ? (
+              <div className="py-10 text-center text-sm opacity-65">{t.noIncomingRequests}</div>
+            ) : (
+              incomingRequests.map((req) => {
+                const isBusy = busyIds.includes(req.id);
+                return (
+                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
+                        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
+                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRespond(req.id, 'accept', req.user.id)}
+                        className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl text-xs font-bold disabled:opacity-50"
+                      >
+                        {t.acceptRequest}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRespond(req.id, 'decline', req.user.id)}
+                        className="corben-action-tap h-9 px-2.5 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+                      >
+                        {t.declineRequest}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )
+          )}
+
+          {tab === 'outgoing' && (
+            outgoingRequests.length === 0 ? (
+              <div className="py-10 text-center text-sm opacity-65">{t.noOutgoingRequests}</div>
+            ) : (
+              outgoingRequests.map((req) => {
+                const isBusy = busyIds.includes(req.id);
+                return (
+                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
+                        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
+                      </button>
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
+                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username} · {t.pending}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRespond(req.id, 'cancel', req.user.id)}
+                      className="corben-action-tap h-9 px-3 rounded-xl bg-black/[0.06] dark:bg-white/10 text-xs font-bold disabled:opacity-50 shrink-0"
+                    >
+                      {t.cancelRequest}
+                    </button>
+                  </div>
+                );
+              })
+            )
+          )}
+
+          {actionError && <p role="alert" className="px-3 pb-2 text-xs text-rose-500">{actionError}</p>}
         </div>
       </div>
     </div>
@@ -538,7 +731,13 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const [contacts, setContacts] = useState<PublicUser[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState('');
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualPhone, setManualPhone] = useState('');
   const [actionError, setActionError] = useState('');
+  const isArabic = t.contacts === 'جهات الاتصال';
   const storyStateByUser = useMemo(() => {
     const state = new Map<string, {unseen: boolean}>();
     for (const story of stories) {
@@ -553,19 +752,71 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
     const needle = query.trim().toLowerCase().replace(/^@/, '');
     if (!needle) return contacts;
     return contacts.filter((user) =>
-      user.username.toLowerCase().includes(needle) || user.displayName.toLowerCase().includes(needle),
+      user.username.toLowerCase().includes(needle) ||
+      user.displayName.toLowerCase().includes(needle) ||
+      (user.contactName || '').toLowerCase().includes(needle),
     );
   }, [contacts, query]);
 
-  useEffect(() => {
-    if (!open) return;
+  const loadContacts = () => {
     setLoading(true);
     api
       .getContacts()
       .then((res) => setContacts(res.contacts))
       .catch(() => setContacts([]))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setSyncNotice('');
+    setActionError('');
+    loadContacts();
   }, [open]);
+
+  const runSyncPayload = async (items: Array<{name?: string; phone: string}>) => {
+    setSyncing(true);
+    setActionError('');
+    setSyncNotice('');
+    try {
+      const res = await api.syncPhoneContacts(items);
+      setSyncNotice(
+        isArabic
+          ? `تمت مزامنة ${res.syncedCount} رقم · مطابقات مسجلة: ${res.matched.length}`
+          : `Synced ${res.syncedCount} phone(s) · Matched: ${res.matched.length}`,
+      );
+      setManualName('');
+      setManualPhone('');
+      setManualOpen(false);
+      loadContacts();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not sync contacts');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleDeviceContactSync = async () => {
+    const nav = navigator as Navigator & {
+      contacts?: {
+        select: (props: string[], options?: {multiple?: boolean}) => Promise<Array<{name?: string[]; tel?: string[]}>>;
+      };
+    };
+    if (!nav.contacts?.select) {
+      setManualOpen(true);
+      return;
+    }
+    try {
+      const picked = await nav.contacts.select(['name', 'tel'], {multiple: true});
+      const list = picked.flatMap((entry) =>
+        (entry.tel || []).map((tel) => ({name: entry.name?.[0] || '', phone: tel})),
+      );
+      if (!list.length) return;
+      await runSyncPayload(list);
+    } catch {
+      setManualOpen(true);
+    }
+  };
 
   if (!open) return null;
 
@@ -601,7 +852,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           </div>
         </div>
 
-        <div className="p-3 border-b border-slate-200/70 dark:border-white/10">
+        <div className="p-3 space-y-2 border-b border-slate-200/70 dark:border-white/10">
           <div className="flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
             <Search className="w-4 h-4 opacity-50 shrink-0" />
             <input
@@ -611,6 +862,57 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               className="flex-1 min-w-0 bg-transparent text-sm outline-none"
             />
           </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleDeviceContactSync()}
+              className="corben-action-tap flex-1 h-9 px-3 rounded-xl bg-white/80 dark:bg-white/8 border border-slate-200/80 dark:border-white/10 inline-flex items-center justify-center gap-1.5 text-xs font-bold disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{t.syncContacts}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setManualOpen((v) => !v)}
+              className="corben-action-tap h-9 px-3 rounded-xl bg-white/80 dark:bg-white/8 border border-slate-200/80 dark:border-white/10 text-xs font-bold shrink-0"
+            >
+              {isArabic ? 'يدوي' : 'Manual'}
+            </button>
+          </div>
+          {manualOpen && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!manualPhone.trim()) return;
+                void runSyncPayload([{name: manualName.trim(), phone: manualPhone.trim()}]);
+              }}
+              className="flex flex-col sm:flex-row gap-2 pt-1"
+            >
+              <input
+                value={manualName}
+                onChange={(e) => setManualName(e.target.value)}
+                placeholder={t.contactNamePlaceholder}
+                className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-xs outline-none"
+              />
+              <input
+                value={manualPhone}
+                onChange={(e) => setManualPhone(e.target.value)}
+                placeholder={t.contactPhonePlaceholder}
+                dir="ltr"
+                className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                required
+              />
+              <button
+                type="submit"
+                disabled={syncing || !manualPhone.trim()}
+                className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-xl text-xs font-bold disabled:opacity-50 shrink-0"
+              >
+                {t.save}
+              </button>
+            </form>
+          )}
+          {syncNotice && <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 px-1">{syncNotice}</p>}
         </div>
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
           {loading ? (
@@ -620,15 +922,15 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               <p className="text-sm opacity-70">{t.noContactsYet}</p>
             </div>
           ) : (
-            [...visibleContacts].sort((a, b) => Number(b.online) - Number(a.online) || a.displayName.localeCompare(b.displayName)).map((u) => (
+            [...visibleContacts].sort((a, b) => Number(b.online) - Number(a.online) || (a.contactName || a.displayName).localeCompare(b.contactName || b.displayName)).map((u) => (
               <div key={u.id} className="flex items-center justify-between p-3 rounded-2xl bg-white/80 dark:bg-white/5">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className={`rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
-                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
+                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.contactName || u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
                   </span>
                   <div className="min-w-0">
-                    <div className="text-sm font-bold truncate">{u.displayName}</div>
-                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username} · {u.identifier}</div>
+                    <div className="text-sm font-bold truncate">{u.contactName || u.displayName}</div>
+                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{u.isSyncedContact ? '' : ` · ${u.identifier}`}</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1">

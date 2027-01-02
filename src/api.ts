@@ -1,4 +1,4 @@
-import type {AuthMethod, CallLogEntry, Conversation, Message, PublicUser, Story} from './types';
+import type {AuthMethod, CallLogEntry, Conversation, FriendRequest, Message, PublicUser, Story} from './types';
 
 const TOKEN_STORAGE_KEY = 'corben_auth_token_v1';
 
@@ -110,8 +110,8 @@ export const api = {
       body: JSON.stringify(patch),
     });
   },
-  searchUsers(q: string) {
-    return apiRequest<{users: PublicUser[]}>(`/api/users/search?q=${encodeURIComponent(q)}`);
+  searchUsers(q: string, scope: 'known' | 'discover' = 'known') {
+    return apiRequest<{users: PublicUser[]}>(`/api/users/search?q=${encodeURIComponent(q)}&scope=${scope}`);
   },
   getUserProfile(userId: string) {
     return apiRequest<{user: PublicUser; blockedByMe: boolean; blockedByThem: boolean}>(`/api/user/${encodeURIComponent(userId)}/profile`);
@@ -277,6 +277,27 @@ export const api = {
       throw new Error(`Video upload failed (HTTP ${putRes.status})`);
     }
     return {id, url: publicUrl};
+  },
+  getFriendRequests() {
+    return apiRequest<{incoming: FriendRequest[]; outgoing: FriendRequest[]; pendingCount: number}>('/api/friends/requests');
+  },
+  sendFriendRequest(targetUserId: string) {
+    return apiRequest<{status: 'pending' | 'friends' | 'accepted'; request?: FriendRequest; conversation?: Conversation}>('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({targetUserId}),
+    });
+  },
+  respondToFriendRequest(requestId: string, action: 'accept' | 'decline' | 'cancel') {
+    return apiRequest<{ok: boolean; status: 'accepted' | 'declined' | 'cancelled'; conversation?: Conversation}>('/api/friends/respond', {
+      method: 'POST',
+      body: JSON.stringify({requestId, action}),
+    });
+  },
+  syncPhoneContacts(contacts: Array<{name?: string; phone: string}>) {
+    return apiRequest<{syncedCount: number; matched: PublicUser[]}>('/api/contacts/sync', {
+      method: 'POST',
+      body: JSON.stringify({contacts}),
+    });
   },
 
 };

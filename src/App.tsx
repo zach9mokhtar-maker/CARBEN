@@ -5,7 +5,7 @@
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Menu, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
-import {FluidCallsIcon, FluidChatsIcon, FluidContactsIcon, FluidSettingsIcon} from './components/FluidIcons';
+import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidContactsIcon, FluidSettingsIcon} from './components/FluidIcons';
 import {api, getAuthToken, setAuthToken} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
@@ -13,6 +13,7 @@ import type {
   CallType,
   ChatFilter,
   Conversation,
+  FriendRequest,
   Message,
   PresenceStatus,
   PublicUser,
@@ -82,8 +83,9 @@ function samePublicUser(left: PublicUser, right: PublicUser): boolean {
     left.displayName === right.displayName && left.username === right.username && left.bio === right.bio &&
     left.avatarColor === right.avatarColor && left.avatarUrl === right.avatarUrl && left.language === right.language &&
     left.online === right.online && left.lastSeen === right.lastSeen && left.createdAt === right.createdAt &&
-    left.isContact === right.isContact && left.showLastSeen === right.showLastSeen && left.showOnline === right.showOnline &&
-    left.presenceStatus === right.presenceStatus;
+    left.isContact === right.isContact && left.contactName === right.contactName &&
+    left.isSyncedContact === right.isSyncedContact && left.showLastSeen === right.showLastSeen &&
+    left.showOnline === right.showOnline && left.presenceStatus === right.presenceStatus;
 }
 
 function sameMessages(left: Message[], right: Message[]): boolean {
@@ -300,7 +302,20 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [userSearchResults, setUserSearchResults] = useState<PublicUser[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [profileViewer, setProfileViewer] = useState<PublicUser | null>(null);
+
+  const loadFriendRequests = useCallback(async () => {
+    if (!getAuthToken()) return;
+    try {
+      const {incoming, outgoing} = await api.getFriendRequests();
+      setIncomingRequests(incoming);
+      setOutgoingRequests(outgoing);
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
 
   // UI Overlays
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -801,6 +816,21 @@ export default function App() {
             else curr.delete(uid);
             return {...prev, [convId]: Array.from(curr)};
           });
+        } else if (type === 'friend:request' || type === 'friends:updated') {
+          void loadFriendRequests();
+          if (type === 'friends:updated') {
+            void api.getConversations().then(({conversations: serverList}) => {
+              const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
+              if (sameConversationList(conversationsRef.current, list)) return;
+              conversationsRef.current = list;
+              setConversations(list);
+              try {
+                localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+              } catch {
+                // ignore storage quota errors
+              }
+            }).catch(() => undefined);
+          }
         } else if (type.startsWith('call:')) {
           void handleCallSignalEvent(data).catch((err: unknown) => {
             setActiveCall((prev) =>
@@ -824,7 +854,7 @@ export default function App() {
       if (wsRef.current) wsRef.current.close();
       wsRef.current = null;
     };
-  }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, t.callEnded, t.userOfflineForCall]);
+  }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, loadFriendRequests, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
   const applyPolledConversations = useCallback((list: Conversation[]) => {
@@ -879,7 +909,7 @@ export default function App() {
     }
     let active = true;
     const timer = setTimeout(() => {
-      void api.searchUsers(searchQuery.trim()).then(({users}) => {
+      void api.searchUsers(searchQuery.trim(), 'known').then(({users}) => {
         if (active) setUserSearchResults(users);
       }).catch(() => {
         if (active) setUserSearchResults([]);
@@ -917,7 +947,7 @@ export default function App() {
           // ignore
         }
         setView('app');
-        await loadConversations();
+        await Promise.all([loadConversations(), loadFriendRequests()]);
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : '';
@@ -934,7 +964,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadConversations]);
+  }, [loadConversations, loadFriendRequests]);
 
   // Keep signaling on a short HTTP poll so it does not wait for chat synchronization.
   useEffect(() => {
@@ -983,7 +1013,7 @@ export default function App() {
         const {conversations: serverList} = await api.getConversations();
         const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
         applyPolledConversations(list);
-        await loadStories();
+        await Promise.all([loadStories(), loadFriendRequests()]);
 
         const currentConvId = activeConvIdRef.current;
         if (currentConvId) {
@@ -1011,7 +1041,7 @@ export default function App() {
     void syncNow();
     const interval = setInterval(syncNow, 2000);
     return () => clearInterval(interval);
-}, [applyPolledConversations, currentUser, loadStories]);
+}, [applyPolledConversations, currentUser, loadFriendRequests, loadStories]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -1025,9 +1055,9 @@ export default function App() {
         // ignore
       }
       setView('app');
-      await loadConversations();
+      await Promise.all([loadConversations(), loadFriendRequests()]);
     },
-    [loadConversations],
+    [loadConversations, loadFriendRequests],
   );
 
   const handleSignOut = useCallback(() => {
@@ -1039,6 +1069,8 @@ export default function App() {
     setCurrentUser(null);
     setConversations([]);
     setMessagesByConv({});
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
     processedCallSignalsRef.current.clear();
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
@@ -1078,11 +1110,15 @@ export default function App() {
         void openConversation(existing);
         return;
       }
-      const {conversation} = await api.openDirect(user.id);
-      setConversations((prev) =>
-        prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
-      );
-      void openConversation(conversation);
+      try {
+        const {conversation} = await api.openDirect(user.id);
+        setConversations((prev) =>
+          prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
+        );
+        void openConversation(conversation);
+      } catch {
+        setShowPeople(true);
+      }
     },
     [conversations, openConversation],
   );
@@ -1589,16 +1625,33 @@ export default function App() {
 
             </div>
 
-            <button
-              onClick={() => {
-                setSearchOpen((v) => !v);
-                setSearchQuery('');
-              }}
-              className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
-              aria-label="Search"
-            >
-              {searchOpen ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                onClick={() => {
+                  setSearchOpen((v) => !v);
+                  setSearchQuery('');
+                }}
+                className="corben-metal-icon w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shrink-0"
+                aria-label="Search"
+              >
+                {searchOpen ? <X className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPeople(true)}
+                className="corben-metal-icon corben-action-tap relative h-10 sm:h-11 px-2.5 sm:px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                aria-label={t.additions}
+                title={t.additions}
+              >
+                <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
+                <span className="text-[11px] sm:text-xs font-bold leading-none">{t.additions}</span>
+                {incomingRequests.length > 0 && (
+                  <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 border-2 border-white dark:border-[#141d3c] text-[10px] font-bold leading-none text-white flex items-center justify-center shadow-sm tabular-nums">
+                    {incomingRequests.length > 99 ? '99+' : incomingRequests.length}
+                  </span>
+                )}
+              </button>
+            </div>
           </header>
 
           {searchOpen && (
@@ -1664,9 +1717,9 @@ export default function App() {
             <div className="mb-3 space-y-1.5">
               {userSearchResults.map((user) => (
                 <div key={user.id} className="flex items-center gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/[.05]">
-                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.displayName}'s profile`}><Avatar name={user.displayName} color={user.avatarColor} size={42} online={user.online} presenceStatus={user.presenceStatus} src={user.avatarUrl} /></button>
+                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.contactName || user.displayName}'s profile`}><Avatar name={user.contactName || user.displayName} color={user.avatarColor} size={42} online={user.online} presenceStatus={user.presenceStatus} src={user.avatarUrl} /></button>
                   <button type="button" onClick={() => void startDirectWithUser(user)} className="min-w-0 flex-1 text-start">
-                    <span className="block truncate text-sm font-bold">{user.displayName}</span>
+                    <span className="block truncate text-sm font-bold">{user.contactName || user.displayName}</span>
                     <span className="block truncate text-xs opacity-60" dir="ltr">@{user.username}</span>
                   </button>
                   <button type="button" onClick={() => setProfileViewer(user)} className="rounded-full bg-white/70 px-3 py-2 text-xs font-semibold dark:bg-white/10">{isRtl ? 'الملف' : 'Profile'}</button>
@@ -1687,8 +1740,8 @@ export default function App() {
                 onClick={() => setShowPeople(true)}
                 className="corben-metal-btn min-h-[48px] px-7 rounded-2xl text-sm font-bold inline-flex items-center gap-2.5"
               >
-                <UserPlus className="w-4 h-4" />
-                <span>{t.findPeople}</span>
+                <FluidAdditionsIcon className="w-[18px] h-[18px]" />
+                <span>{t.additions}</span>
               </button>
             </div>
           ) : (
@@ -1859,12 +1912,18 @@ export default function App() {
       <PeopleModal
         open={showPeople}
         t={t}
+        isRtl={isRtl}
+        incomingRequests={incomingRequests}
+        outgoingRequests={outgoingRequests}
         onClose={() => setShowPeople(false)}
         onStartChat={(u) => void startDirectWithUser(u)}
         onStartCall={(u, type) => void startCallWithUser(u, type)}
-        onToggleContact={async (u) => {
-          if (u.isContact) await api.removeContact(u.id);
-          else await api.addContact(u.id);
+        onFriendsChanged={() => {
+          void loadFriendRequests();
+          void loadConversations();
+        }}
+        onConversationCreated={(conv) => {
+          setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
         }}
         onOpenProfile={setProfileViewer}
       />
