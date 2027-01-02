@@ -19,7 +19,6 @@ const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toSt
 const DATA_DIR = path.resolve('/tmp', 'data');
 
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
-const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB exact limit
 const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct Supabase upload limit
 const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'stories';
@@ -42,6 +41,9 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {ext: '.xlsx', inlineSafe: false},
   'audio/mpeg': {ext: '.mp3', inlineSafe: false},
   'audio/mp4': {ext: '.m4a', inlineSafe: true},
+  'audio/x-m4a': {ext: '.m4a', inlineSafe: true},
+  'audio/aac': {ext: '.aac', inlineSafe: true},
+  'audio/3gpp': {ext: '.3gp', inlineSafe: true},
   'audio/webm': {ext: '.webm', inlineSafe: true},
   'audio/ogg': {ext: '.ogg', inlineSafe: false},
   'audio/wav': {ext: '.wav', inlineSafe: false},
@@ -92,6 +94,7 @@ interface StoredUser {
   showLastSeen?: boolean;
   showOnline?: boolean;
   showPhoneNumber?: boolean;
+  onlyFriendsCanMessage?: boolean;
   presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
@@ -182,6 +185,7 @@ interface StoredCall {
 
 
 interface StoreData {
+  stateVersion?: number;
   users: StoredUser[];
   conversations: StoredConversation[];
   messages: StoredMessage[];
@@ -199,7 +203,7 @@ interface AuthedRequest extends Request {
 }
 
 const DEFAULT_STORE: StoreData = {
-
+  stateVersion: 0,
   users: [],
   conversations: [],
   messages: [],
@@ -368,6 +372,9 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
     if (rows.length > 0 && rows[0].data) {
       const parsed = rows[0].data;
       return {
+        stateVersion: typeof parsed.stateVersion === 'number' && Number.isFinite(parsed.stateVersion)
+          ? Math.max(0, Math.floor(parsed.stateVersion))
+          : 0,
         users: Array.isArray(parsed.users) ? parsed.users : [],
         conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
@@ -391,7 +398,6 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
 let lastCloudSyncAt = 0;
 let syncInProgress: Promise<void> | null = null;
 const READ_CLOUD_SYNC_TTL_MS = 2_500;
-const SEARCH_CLOUD_SYNC_TTL_MS = 15_000;
 
 async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
   if (isDirty || saveInProgress) return;
@@ -540,7 +546,10 @@ async function flushSaveToSupabase(): Promise<void> {
         callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
           (signal) => signal.createdAt > Date.now() - 60_000,
         ),
+        stateVersion: Math.max(Number(latestCloud.stateVersion) || 0, Number(store.stateVersion) || 0) + 1,
       };
+    } else {
+      store.stateVersion = (Number(store.stateVersion) || 0) + 1;
     }
 
     let lastError: Error | null = null;
@@ -705,10 +714,12 @@ function normalizeSearchText(raw: string): string {
 
 function toPublicUser(u: StoredUser, viewerId?: string) {
   const showPhoneNumber = u.showPhoneNumber === true;
-  const canSeePhone = u.authMethod !== 'phone' || showPhoneNumber || u.id === viewerId;
+  const isPhoneAuth = u.authMethod === 'phone';
+  const canSeePhone = !isPhoneAuth || showPhoneNumber || u.id === viewerId;
   return {
     id: u.id,
     identifier: canSeePhone ? u.identifier : '',
+    phone: isPhoneAuth && canSeePhone ? u.identifier : '',
     authMethod: u.authMethod,
     displayName: u.displayName,
     username: u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`,
@@ -722,6 +733,7 @@ function toPublicUser(u: StoredUser, viewerId?: string) {
     showLastSeen: u.showLastSeen !== false,
     showOnline: u.showOnline !== false,
     showPhoneNumber,
+    onlyFriendsCanMessage: u.onlyFriendsCanMessage === true,
     presenceStatus: u.presenceStatus || 'available',
   };
 }
@@ -987,11 +999,21 @@ app.use('/api', async (req, res, next) => {
     }
   }
 
+  const attachStateVersion = (body?: unknown): unknown => {
+    if (body && typeof body === 'object' && !Array.isArray(body) && res.statusCode < 400) {
+      const rec = body as Record<string, unknown>;
+      if (rec.stateVersion === undefined) {
+        return {...rec, stateVersion: store.stateVersion || 0};
+      }
+    }
+    return body;
+  };
+
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
-    if (!isDirty || res.statusCode >= 400) return originalJson(body);
+    if (!isDirty || res.statusCode >= 400) return originalJson(attachStateVersion(body));
     flushSaveToSupabase()
-      .then(() => originalJson(body))
+      .then(() => originalJson(attachStateVersion(body)))
       .catch((err: unknown) => {
         console.error('Could not persist response changes:', err);
         res.status(503);
@@ -1090,14 +1112,18 @@ app.post('/api/auth/send-otp', async (req, res) => {
     return;
   }
 
-  const code = String(crypto.randomInt(100000, 999999));
+  const now = Date.now();
+  for (const [key, entry] of otpStore.entries()) {
+    if (entry.expiresAt < now) otpStore.delete(key);
+  }
+  const code = String(crypto.randomInt(100000, 1000000));
   otpStore.set(norm, {
     hash: hashOtp(norm, code),
-    expiresAt: Date.now() + 10 * 60 * 1000,
+    expiresAt: now + 10 * 60 * 1000,
     attempts: 0,
   });
 
-  const isAr = language === 'ar';
+  const isAr = typeof language === 'string' && language.startsWith('ar');
   const subject = isAr ? `كود التحقق الخاص بك في CORBEN: ${code}` : `Your CORBEN verification code: ${code}`;
   const html = isAr
     ? `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
@@ -1152,20 +1178,24 @@ app.post('/api/auth/register', (req, res) => {
   }
 
   if (authMethod === 'email') {
+    const isAr = typeof language === 'string' && language.startsWith('ar');
     const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
     const record = otpStore.get(norm);
     if (!record || record.expiresAt < Date.now()) {
-      res.status(400).json({error: language === 'ar' ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
+      otpStore.delete(norm);
+      res.status(400).json({error: isAr ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
       return;
     }
     if (record.attempts >= 5) {
       otpStore.delete(norm);
-      res.status(429).json({error: language === 'ar' ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
+      res.status(429).json({error: isAr ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
       return;
     }
-    if (hashOtp(norm, cleanOtp) !== record.hash) {
+    const providedBuf = Buffer.from(hashOtp(norm, cleanOtp), 'hex');
+    const expectedBuf = Buffer.from(record.hash, 'hex');
+    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
       record.attempts += 1;
-      res.status(400).json({error: language === 'ar' ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
+      res.status(400).json({error: isAr ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
       return;
     }
     otpStore.delete(norm);
@@ -1290,6 +1320,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
   if (typeof req.body?.showPhoneNumber === 'boolean') user.showPhoneNumber = req.body.showPhoneNumber;
+  if (typeof req.body?.onlyFriendsCanMessage === 'boolean') user.onlyFriendsCanMessage = req.body.onlyFriendsCanMessage;
   const rawPresenceStatus = req.body?.presenceStatus;
   if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
     user.presenceStatus = rawPresenceStatus;
@@ -2141,6 +2172,14 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
     (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
   );
   if (!existing) {
+    const isKnown = user.contactIds.includes(target.id) || Boolean(getSyncedContactForUser(user, target));
+    const sharesGroup = store.conversations.some(
+      (c) => !c.deleted && c.type === 'group' && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
+    );
+    if (!isKnown && !sharesGroup && target.onlyFriendsCanMessage === true) {
+      res.status(403).json({error: 'This user only accepts messages from friends'});
+      return;
+    }
     existing = {
       id: crypto.randomUUID(),
       type: 'direct',
@@ -2394,8 +2433,12 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     };
   }
 
-  if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
+  if (typeof attachmentId === 'string' && attachmentId.trim()) {
     const meta = store.uploads[attachmentId];
+    if (!meta) {
+      res.status(404).json({error: 'Attachment not found'});
+      return;
+    }
     if (meta.ownerId !== uid) {
       res.status(403).json({error: 'Attachment not owned by caller'});
       return;
@@ -2746,10 +2789,11 @@ app.get('/api/uploads/:id', (req, res) => {
   }
   const allowed = ALLOWED_UPLOAD_TYPES[meta.mimeType];
   res.setHeader('Content-Type', meta.mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader(
     'Content-Disposition',
-    `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
+    `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/["\r\n]/g, '')}"`,
   );
   res.sendFile(fullPath);
 });
@@ -2762,7 +2806,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
     id: story.id,
     clientId: story.clientId,
     userId: story.userId,
-    user: toPublicUser(user),
+    user: toPublicUser(user, viewerId),
     text: story.text,
     attachment: story.attachment,
     audioAttachment: story.audioAttachment,
@@ -2779,7 +2823,7 @@ function toStoryDto(story: StoredStory, viewerId: string) {
           .map((id) => {
             const viewer = store.users.find((item) => item.id === id);
             return viewer
-              ? {userId: id, user: toPublicUser(viewer), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
+              ? {userId: id, user: toPublicUser(viewer, viewerId), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
               : null;
           })
           .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
@@ -2891,6 +2935,95 @@ app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, r
   }
 });
 
+app.post(
+  '/api/stories/upload-video',
+  authMiddleware,
+  express.raw({type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '50mb'}),
+  async (req: AuthedRequest, res) => {
+    const uid = req.userId!;
+    const rawContentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const allowed = ALLOWED_UPLOAD_TYPES[rawContentType];
+    if (!allowed || !rawContentType.startsWith('video/')) {
+      res.status(400).json({error: 'Unsupported story video type'});
+      return;
+    }
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.length === 0) {
+      res.status(400).json({error: 'Video file is empty'});
+      return;
+    }
+    if (buf.length > MAX_STORY_VIDEO_BYTES) {
+      res.status(413).json({error: 'Story video must be 50 MB or smaller'});
+      return;
+    }
+    let decodedName = `video${allowed.ext}`;
+    const rawNameHeader = req.headers['x-file-name'];
+    if (typeof rawNameHeader === 'string' && rawNameHeader.trim()) {
+      try {
+        decodedName = decodeURIComponent(rawNameHeader.trim());
+      } catch {
+        decodedName = rawNameHeader.trim();
+      }
+    }
+    const id = crypto.randomUUID();
+    const safeName = sanitizeFileName(decodedName);
+    const fileName = `${id}${allowed.ext}`;
+    const objectPath = `videos/${uid}/${fileName}`;
+
+    if (SUPABASE_URL && SUPABASE_KEY) {
+      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+      const encodedBucket = encodeURIComponent(SUPABASE_STORAGE_BUCKET);
+      try {
+        const uploadRes = await fetch(`${baseUrl}/storage/v1/object/${encodedBucket}/${objectPath}`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': rawContentType,
+            'x-upsert': 'true',
+          },
+          body: new Uint8Array(buf),
+        });
+        if (uploadRes.ok) {
+          const publicUrl = `${baseUrl}/storage/v1/object/public/${encodedBucket}/${objectPath}`;
+          store.uploads[id] = {
+            name: safeName,
+            mimeType: rawContentType,
+            size: buf.length,
+            ownerId: uid,
+            fileName,
+            url: publicUrl,
+            storagePath: objectPath,
+          };
+          scheduleSave();
+          await flushSaveToSupabase().catch(() => undefined);
+          res.status(201).json({id, name: safeName, mimeType: rawContentType, size: buf.length, url: publicUrl});
+          return;
+        }
+      } catch (err) {
+        console.error('Supabase fallback video upload exception:', err);
+      }
+    }
+
+    const fullPath = path.resolve(UPLOADS_DIR, fileName);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({error: 'Invalid path'});
+      return;
+    }
+    fs.writeFileSync(fullPath, buf);
+    store.uploads[id] = {name: safeName, mimeType: rawContentType, size: buf.length, ownerId: uid, fileName};
+    scheduleSave();
+    await flushSaveToSupabase().catch(() => undefined);
+    res.status(201).json({
+      id,
+      name: safeName,
+      mimeType: rawContentType,
+      size: buf.length,
+      url: `/api/uploads/${id}`,
+    });
+  },
+);
+
 app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9-]{36}$/i.test(req.body.clientId)
@@ -2900,6 +3033,12 @@ app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
   const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
   const allowedBackgrounds = new Set([
+    'linear-gradient(145deg,#25335e,#131b37)',
+    'linear-gradient(145deg,#4f46a5,#7b48b5)',
+    'linear-gradient(145deg,#1d4d5b,#1f6f78)',
+    'linear-gradient(145deg,#334155,#1e293b)',
+    'linear-gradient(145deg,#7c3a56,#4c2341)',
+    'linear-gradient(145deg,#8a5a2b,#5c3a21)',
     'linear-gradient(135deg,#673de6,#c026d3)',
     'linear-gradient(135deg,#ec4899,#f97316)',
     'linear-gradient(135deg,#0f766e,#22c55e)',

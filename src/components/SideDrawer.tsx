@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React from 'react';
 import {Globe, LogOut, Moon, Share2, Sun, Users, X} from 'lucide-react';
 import {FluidCallsIcon, FluidContactsIcon, FluidSettingsIcon} from './FluidIcons';
 import {Avatar} from './Avatar';
@@ -44,8 +44,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onSignOut,
   onUpdatePresenceStatus,
 }) => {
-  const [optimisticStatus, setOptimisticStatus] = useState<PresenceStatus | undefined>(user.presenceStatus);
-  const lastLocalTapAtRef = useRef(0);
   const langOption = getLanguageOption(lang);
   const isRtl = langOption.dir === 'rtl';
   const drawerSwipe = useHorizontalDismiss<HTMLElement>({
@@ -56,20 +54,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
     onComplete: onClose,
   });
 
-  useEffect(() => {
-    if (!open) {
-      setOptimisticStatus(user.presenceStatus);
-      return;
-    }
-    if (lastLocalTapAtRef.current > 0 && Date.now() - lastLocalTapAtRef.current < 350) {
-      return;
-    }
-    setOptimisticStatus(user.presenceStatus);
-  }, [open, user.presenceStatus]);
-
   if (!open) return null;
-
-  const activeStatus = optimisticStatus ?? user.presenceStatus;
 
   const items = [
     {icon: <Users className="w-5 h-5" />, label: t.newGroup, onClick: onNewGroup},
@@ -103,7 +88,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           <div className="px-4 pt-5 pb-4 pt-safe border-b border-black/10 dark:border-white/10">
             <div className="flex items-start justify-between gap-3">
               <div className="flex flex-col items-start min-w-0">
-                <Avatar name={user.displayName} color={user.avatarColor} size={52} online presenceStatus={activeStatus} src={user.avatarUrl} />
+                <Avatar name={user.displayName} color={user.avatarColor} size={52} online presenceStatus={user.presenceStatus} src={user.avatarUrl} />
                 <div className="mt-3 flex items-center gap-2 min-w-0">
                   <span className="text-base font-bold truncate">{user.displayName}</span>
                   <span
@@ -114,7 +99,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 <span className="text-xs opacity-65 truncate max-w-full mt-0.5 tabular-nums" dir="ltr">
                   {user.identifier}
                 </span>
-                <PresenceStatusBadge status={normalizePresenceStatus(activeStatus)} isRtl={isRtl} className="mt-2" />
+                <PresenceStatusBadge status={normalizePresenceStatus(user.presenceStatus)} isRtl={isRtl} className="mt-2" />
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -138,13 +123,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               <div className="mt-3.5 -mx-1">
                 <PresenceStatusPicker
                   compact
-                  value={activeStatus}
+                  value={user.presenceStatus}
                   isRtl={isRtl}
-                  onChange={(nextStatus) => {
-                    lastLocalTapAtRef.current = Date.now();
-                    setOptimisticStatus(nextStatus);
-                    onUpdatePresenceStatus(nextStatus);
-                  }}
+                  onChange={onUpdatePresenceStatus}
                 />
               </div>
             )}

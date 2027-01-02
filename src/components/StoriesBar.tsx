@@ -22,7 +22,6 @@ interface StoriesBarProps {
   onStoryPublishFailed: (optimisticId: string) => void;
   onReplySent: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
-  onOverlayChange?: (open: boolean) => void;
 }
 
 const MAX_STORY_MEDIA_BYTES = 5 * 1024 * 1024;
@@ -107,7 +106,7 @@ async function createCollage(files: File[]): Promise<File> {
   return new File([blob], 'corben-story-collage.jpg', {type: 'image/jpeg'});
 }
 
-export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile, onOverlayChange}: StoriesBarProps) => {
+export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onStoriesChanged, onStoryDeleted, onStoryDeleteFailed, onStoryPublishing, onStoryPublished, onStoryPublishFailed, onReplySent, onOpenProfile}: StoriesBarProps) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewer, setViewer] = useState<{items: Story[]; index: number} | null>(null);
   const [storyMenuOpen, setStoryMenuOpen] = useState(false);
@@ -125,7 +124,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   const [videoMuted, setVideoMuted] = useState(true);
   const [background, setBackground] = useState(TEXT_BACKGROUNDS[0]);
   const [fontStyle, setFontStyle] = useState<TextStyle>('sans');
-  const [isPublishing, setIsPublishing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [mediaDuration, setMediaDuration] = useState(20_000);
@@ -181,20 +180,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   const cameraRecorderRef = useRef<MediaRecorder | null>(null);
   const cameraChunksRef = useRef<BlobPart[]>([]);
   const cameraCancelRecordingRef = useRef(false);
-  const isPublishingRef = useRef(false);
-  const optimisticObjectUrlsRef = useRef<Set<string>>(new Set());
-
-  const isOverlayOpen = composerOpen || cameraOpen || Boolean(viewer);
-  useEffect(() => {
-    onOverlayChange?.(isOverlayOpen);
-  }, [isOverlayOpen, onOverlayChange]);
-  useEffect(() => () => {
-    onOverlayChange?.(false);
-    for (const url of optimisticObjectUrlsRef.current) {
-      URL.revokeObjectURL(url);
-    }
-    optimisticObjectUrlsRef.current.clear();
-  }, [onOverlayChange]);
 
   const owners = useMemo(() => {
     const grouped = new Map<string, Story[]>();
@@ -494,57 +479,32 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
     if (cameraRef.current) cameraRef.current.value = '';
   };
 
-  const createStory = () => {
+  const createStory = async () => {
     const caption = text.trim();
-    if (
-      (!caption && (mode === 'text' || (!image && !voice))) ||
-      (mode === 'photo' && !image && !voice) ||
-      isPublishingRef.current ||
-      isPublishing
-    ) {
-      return;
-    }
-
-    // Immediate publish lock so double-taps cannot hang or duplicate uploads
-    isPublishingRef.current = true;
-    setIsPublishing(true);
-
-    const draftMode = mode;
-    const draftImage = image;
-    const draftVoice = voice;
-    const draftBackground = background;
-    const draftFontStyle = fontStyle;
-    const draftScale = mediaScale;
-    const draftFit = mediaFit;
-
-    const optimisticImageUrl = draftMode === 'photo' && draftImage ? URL.createObjectURL(draftImage) : undefined;
-    const optimisticAudioUrl = draftVoice ? URL.createObjectURL(draftVoice) : undefined;
-    if (optimisticImageUrl) optimisticObjectUrlsRef.current.add(optimisticImageUrl);
-    if (optimisticAudioUrl) optimisticObjectUrlsRef.current.add(optimisticAudioUrl);
-
+    if ((!caption && (mode === 'text' || (!image && !voice))) || (mode === 'photo' && !image && !voice) || busy) return;
     const clientId = crypto.randomUUID();
     const createdAt = Date.now();
-    const attachmentKind = draftImage?.type.startsWith('video/') ? 'video' : 'image';
+    const attachmentKind = image?.type.startsWith('video/') ? 'video' : 'image';
     const optimisticStory: Story = {
       id: `optimistic-${clientId}`,
       clientId,
       userId: currentUser.id,
       user: currentUser,
       text: caption,
-      attachment: draftImage && optimisticImageUrl ? {
+      attachment: image && imagePreview ? {
         id: `optimistic-${clientId}`,
-        name: draftImage.name,
-        mimeType: draftImage.type,
-        size: draftImage.size,
-        url: optimisticImageUrl,
+        name: image.name,
+        mimeType: image.type,
+        size: image.size,
+        url: imagePreview,
         kind: attachmentKind,
       } : undefined,
-      audioAttachment: draftVoice && optimisticAudioUrl ? {
+      audioAttachment: voice && voicePreview ? {
         id: `optimistic-audio-${clientId}`,
-        name: draftVoice.name,
-        mimeType: draftVoice.type || 'audio/webm',
-        size: draftVoice.size,
-        url: optimisticAudioUrl,
+        name: voice.name,
+        mimeType: voice.type || 'audio/webm',
+        size: voice.size,
+        url: voicePreview,
         kind: 'audio',
       } : undefined,
       createdAt,
@@ -552,98 +512,79 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       viewerCount: 0,
       viewedByMe: false,
       viewers: [],
-      background: draftMode === 'text' ? draftBackground : undefined,
-      fontStyle: draftMode === 'text' ? draftFontStyle : undefined,
-      scale: draftImage ? draftScale : undefined,
-      fit: draftImage ? draftFit : undefined,
+      background: mode === 'text' ? background : undefined,
+      fontStyle: mode === 'text' ? fontStyle : undefined,
+      scale: image ? mediaScale : undefined,
+      fit: image ? mediaFit : undefined,
     };
-
-    // Close creator modal immediately (0ms) and prepend optimistic story
     onStoryPublishing(optimisticStory);
+    setBusy(true);
     setError('');
-    setText('');
-    setImage(null);
-    setMediaScale(1);
-    setMediaFit('contain');
-    setVoice(null);
-    setLayoutCount(null);
-    setStudioOpen(false);
-    stopCamera();
-    setComposerOpen(false);
-
-    const releaseObjectUrls = () => {
-      const urls = [optimisticImageUrl, optimisticAudioUrl].filter((u): u is string => Boolean(u));
-      if (urls.length === 0) return;
-      window.setTimeout(() => {
-        for (const url of urls) {
-          if (optimisticObjectUrlsRef.current.delete(url)) {
-            URL.revokeObjectURL(url);
-          }
-        }
-      }, 1500);
-    };
-
-    void (async () => {
-      try {
-        let attachmentId: string | undefined;
-        let imageDataUrl: string | undefined;
-        if (draftMode === 'photo' && draftImage) {
-          if (draftImage.type.startsWith('image/')) {
-            imageDataUrl = await compressStoryImage(draftImage);
-          } else {
-            try {
-              const upload = await api.uploadStoryVideoDirect(draftImage);
-              attachmentId = upload.id;
-            } catch (directErr) {
-              const token = getAuthToken();
-              const mimeType = draftImage.type || 'video/mp4';
-              const fallbackRes = await fetch('/api/stories/upload-video', {
-                method: 'POST',
-                headers: {
-                  ...(token ? {Authorization: `Bearer ${token}`} : {}),
-                  'Content-Type': mimeType,
-                  'X-File-Name': encodeURIComponent(draftImage.name || 'video.mp4'),
-                },
-                body: draftImage,
-              });
-              const fallbackData = (await fallbackRes.json().catch(() => ({}))) as {id?: string; error?: string};
-              if (!fallbackRes.ok || !fallbackData.id) {
-                const directMsg = directErr instanceof Error ? directErr.message : '';
-                const fallbackMsg = fallbackData.error || `HTTP ${fallbackRes.status}`;
-                throw new Error(directMsg ? `${directMsg} (${fallbackMsg})` : fallbackMsg);
-              }
-              attachmentId = fallbackData.id;
+    try {
+      let attachmentId: string | undefined;
+      let imageDataUrl: string | undefined;
+      if (mode === 'photo' && image) {
+        if (image.type.startsWith('image/')) {
+          imageDataUrl = await compressStoryImage(image);
+        } else {
+          try {
+            const upload = await api.uploadStoryVideoDirect(image);
+            attachmentId = upload.id;
+          } catch (directErr) {
+            const token = getAuthToken();
+            const mimeType = image.type || 'video/mp4';
+            const fallbackRes = await fetch('/api/stories/upload-video', {
+              method: 'POST',
+              headers: {
+                ...(token ? {Authorization: `Bearer ${token}`} : {}),
+                'Content-Type': mimeType,
+                'X-File-Name': encodeURIComponent(image.name || 'video.mp4'),
+              },
+              body: image,
+            });
+            const fallbackData = (await fallbackRes.json().catch(() => ({}))) as {id?: string; error?: string};
+            if (!fallbackRes.ok || !fallbackData.id) {
+              const directMsg = directErr instanceof Error ? directErr.message : '';
+              const fallbackMsg = fallbackData.error || `HTTP ${fallbackRes.status}`;
+              throw new Error(directMsg ? `${directMsg} (${fallbackMsg})` : fallbackMsg);
             }
+            attachmentId = fallbackData.id;
           }
         }
-        let audioAttachmentId: string | undefined;
-        if (draftVoice) {
-          const base64 = (await readImage(draftVoice)).split(',')[1] || '';
-          const upload = await api.uploadFile(draftVoice.name, draftVoice.type || 'audio/webm', base64);
-          audioAttachmentId = upload.id;
-        }
-        const {story: createdStory} = await api.createStory({
-          clientId,
-          text: caption || undefined,
-          attachmentId,
-          imageDataUrl,
-          audioAttachmentId,
-          background: draftMode === 'text' ? draftBackground : undefined,
-          fontStyle: draftMode === 'text' ? draftFontStyle : undefined,
-          scale: draftImage ? draftScale : undefined,
-          fit: draftImage ? draftFit : undefined,
-        });
-        onStoryPublished(optimisticStory.id, createdStory);
-        onStoriesChanged();
-      } catch (err) {
-        onStoryPublishFailed(optimisticStory.id);
-        setError(err instanceof Error ? err.message : 'Could not create status');
-      } finally {
-        isPublishingRef.current = false;
-        setIsPublishing(false);
-        releaseObjectUrls();
       }
-    })();
+      let audioAttachmentId: string | undefined;
+      if (voice) {
+        const base64 = (await readImage(voice)).split(',')[1] || '';
+        const upload = await api.uploadFile(voice.name, voice.type || 'audio/webm', base64);
+        audioAttachmentId = upload.id;
+      }
+      const {story: createdStory} = await api.createStory({
+        clientId,
+        text: caption || undefined,
+        attachmentId,
+        imageDataUrl,
+        audioAttachmentId,
+        background: mode === 'text' ? background : undefined,
+        fontStyle: mode === 'text' ? fontStyle : undefined,
+        scale: image ? mediaScale : undefined,
+        fit: image ? mediaFit : undefined,
+      });
+      onStoryPublished(optimisticStory.id, createdStory);
+      setText('');
+      setImage(null);
+      setMediaScale(1);
+      setMediaFit('contain');
+      setVoice(null);
+      setLayoutCount(null);
+      stopCamera();
+      setComposerOpen(false);
+      onStoriesChanged();
+    } catch (err) {
+      onStoryPublishFailed(optimisticStory.id);
+      setError(err instanceof Error ? err.message : 'Could not create status');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const sendReply = async () => {
@@ -663,41 +604,28 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   };
   const storyImageUrl = (url: string) =>
     url.startsWith('data:image/jpeg;base64,') ? url : safeUrl(url);
-  const clearStoryAutoOpenParams = () => {
-    try {
-      const url = new URL(window.location.href);
-      let changed = false;
-      for (const param of ['story', 'storyId', 'moment', 'momentId']) {
-        if (url.searchParams.has(param)) {
-          url.searchParams.delete(param);
-          changed = true;
-        }
-      }
-      if (changed) {
-        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-      }
-    } catch {
-      // ignore URL errors
-    }
-  };
   const deleteSelectedStory = async () => {
     if (!selected || selected.userId !== currentUser.id || !viewer || deletingStory) return;
     const storyToDelete = selected;
-    // Immediately close viewer & clear any auto-open query triggers
+    const remainingItems = viewer.items.filter((story) => story.id !== storyToDelete.id);
+    const nextIndex = Math.min(viewer.index, remainingItems.length - 1);
     onStoryDeleted(storyToDelete.id);
     setStoryMenuOpen(false);
-    setViewersOpen(false);
-    setPaused(false);
-    setViewer(null);
-    setProgress(0);
     setDeletingStory(true);
     setError('');
-    clearStoryAutoOpenParams();
+    if (remainingItems.length) {
+      showStory(remainingItems, nextIndex);
+    } else {
+      setViewer(null);
+      setProgress(0);
+    }
     try {
       await api.deleteStory(storyToDelete.id);
     } catch (err) {
       onStoryDeleteFailed(storyToDelete);
       setError(err instanceof Error ? err.message : 'Could not delete story');
+      setViewer(viewer);
+      setPaused(true);
     } finally {
       setDeletingStory(false);
     }
@@ -953,8 +881,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                         />
                         <button
                           type="button"
-                          disabled={isPublishing || recording}
-                          onClick={() => createStory()}
+                          disabled={busy || recording}
+                          onClick={() => void createStory()}
                           aria-label={isRtl ? 'نشر Moment' : 'Share Moment'}
                           className="corben-send-orb flex h-10 w-10 shrink-0 items-center justify-center rounded-full disabled:opacity-45"
                         >
@@ -1046,8 +974,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                       />
                       <button
                         type="button"
-                        disabled={isPublishing || recording || (!text.trim() && !voice)}
-                        onClick={() => createStory()}
+                        disabled={busy || recording || (!text.trim() && !voice)}
+                        onClick={() => void createStory()}
                         aria-label={isRtl ? 'مشاركة Moment' : 'Share Moment'}
                         className="corben-send-orb flex h-10 w-10 shrink-0 items-center justify-center rounded-full disabled:opacity-40"
                       >
@@ -1061,12 +989,12 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
               {studioOpen && (
                 <button
                   type="button"
-                  disabled={isPublishing || recording || !text.trim()}
-                  onClick={() => createStory()}
+                  disabled={busy || recording || !text.trim()}
+                  onClick={() => void createStory()}
                   className="corben-nav-active corben-action-tap flex min-h-12 w-full items-center justify-center gap-2 rounded-full font-bold text-sm disabled:opacity-45"
                 >
                   <FluidSendIcon className="h-4 w-4" rtl={isRtl} />
-                  <span>{isPublishing ? (isRtl ? 'جارٍ النشر...' : 'Sharing…') : (isRtl ? 'مشاركة Moment' : 'Share Moment')}</span>
+                  <span>{busy ? (isRtl ? 'جارٍ النشر...' : 'Sharing…') : (isRtl ? 'مشاركة Moment' : 'Share Moment')}</span>
                 </button>
               )}
             </div>
