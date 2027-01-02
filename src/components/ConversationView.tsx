@@ -29,8 +29,82 @@ import type {CallType, Conversation, Message, PublicUser, SharePayload} from '..
 import {safeUrl} from '../utils/share';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_CHAT_IMAGE_DIMENSION = 1280;
+const CHAT_IMAGE_QUALITY = 0.82;
 const QUICK_EMOJIS = ['😊', '👍', '❤️', '🔥', '🎉', '🙏', '😂', '👏', '✅', '💬'];
 const VOICE_WAVEFORM = [6, 12, 9, 17, 13, 21, 15, 10, 18, 12, 22, 16, 8, 14, 19, 12, 23, 17, 10, 15, 20, 13, 9, 16, 11, 18, 12, 8];
+
+// Keep local blob object URLs alive for sent media so images/audio never reload line-by-line from scratch
+const localMediaUrlCache = new Map<string, string>();
+
+function cacheLocalMediaUrl(keys: Array<string | undefined>, blobUrl: string) {
+  for (const key of keys) {
+    if (key) localMediaUrlCache.set(key, blobUrl);
+  }
+}
+
+function resolveCachedMediaUrl(attachment: {id?: string; url: string}): string {
+  const byUrl = localMediaUrlCache.get(attachment.url);
+  if (byUrl) return byUrl;
+  if (attachment.id) {
+    const byId = localMediaUrlCache.get(attachment.id);
+    if (byId) return byId;
+  }
+  if (attachment.url.startsWith('blob:')) return attachment.url;
+  return safeUrl(attachment.url);
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function compressChatImage(file: File): Promise<{blob: Blob; mimeType: string; name: string}> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') {
+    return {blob: file, mimeType: file.type || 'application/octet-stream', name: file.name};
+  }
+  if (typeof createImageBitmap !== 'function') {
+    return {blob: file, mimeType: file.type, name: file.name};
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const maxDim = Math.max(bitmap.width, bitmap.height);
+    const scale = maxDim > MAX_CHAT_IMAGE_DIMENSION ? MAX_CHAT_IMAGE_DIMENSION / maxDim : 1;
+    if (scale === 1 && file.size <= 350 * 1024 && (file.type === 'image/jpeg' || file.type === 'image/webp')) {
+      return {blob: file, mimeType: file.type, name: file.name};
+    }
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return {blob: file, mimeType: file.type, name: file.name};
+    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    const outputMime = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+    const ext = outputMime === 'image/webp' ? '.webp' : '.jpg';
+    const compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outputMime, CHAT_IMAGE_QUALITY));
+    if (!compressed || (scale === 1 && compressed.size >= file.size && file.size <= MAX_FILE_BYTES)) {
+      return {blob: file, mimeType: file.type, name: file.name};
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+    return {blob: compressed, mimeType: outputMime, name: `${baseName}${ext}`};
+  } catch {
+    return {blob: file, mimeType: file.type, name: file.name};
+  } finally {
+    bitmap?.close();
+  }
+}
 
 function formatAudioDuration(seconds: number) {
   const total = Math.max(0, Math.floor(seconds));
@@ -39,33 +113,79 @@ function formatAudioDuration(seconds: number) {
 
 function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: boolean; meta?: React.ReactNode}) {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const activeWaveRef = useRef<HTMLDivElement>(null);
+  const progressTrackRef = useRef<HTMLSpanElement>(null);
+  const scrubberRef = useRef<HTMLSpanElement>(null);
+  const timerRef = useRef<HTMLSpanElement>(null);
+  const durationRef = useRef(message.durationSeconds || 0);
+  const playingRef = useRef(false);
+  const lastLabelRef = useRef(formatAudioDuration(message.durationSeconds || 0));
+  const lastAriaRef = useRef(0);
+
   const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [actualDuration, setActualDuration] = useState(message.durationSeconds || 0);
-  const [playbackUrl, setPlaybackUrl] = useState('');
+  const [playbackUrl, setPlaybackUrl] = useState(() => resolveCachedMediaUrl(message.attachment!));
   const [playbackError, setPlaybackError] = useState('');
   const [rate, setRate] = useState<1 | 1.5 | 2>(1);
-  const sourceUrl = message.attachment!.url;
+  const attachment = message.attachment!;
+  const sourceUrl = attachment.url;
+  const attachmentId = attachment.id;
   const duration = actualDuration || message.durationSeconds || 0;
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+
+  useEffect(() => {
+    durationRef.current = duration;
+  }, [duration]);
+
+  const syncVisualProgress = useCallback((time: number) => {
+    const dur = durationRef.current;
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, time / dur)) : 0;
+    if (activeWaveRef.current) {
+      activeWaveRef.current.style.clipPath = `inset(0 ${((1 - ratio) * 100).toFixed(3)}% 0 0)`;
+    }
+    if (progressTrackRef.current) {
+      progressTrackRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    }
+    if (scrubberRef.current && trackRef.current) {
+      const width = trackRef.current.clientWidth;
+      scrubberRef.current.style.opacity = ratio > 0 ? '1' : '0';
+      scrubberRef.current.style.transform = `translate3d(${(ratio * width).toFixed(2)}px, -50%, 0)`;
+    }
+    if (timerRef.current) {
+      const displaySec = playingRef.current || time > 0 ? time : dur;
+      const label = formatAudioDuration(displaySec);
+      if (label !== lastLabelRef.current) {
+        lastLabelRef.current = label;
+        timerRef.current.textContent = label;
+      }
+    }
+    if (trackRef.current) {
+      const rounded = Math.round(time);
+      if (rounded !== lastAriaRef.current) {
+        lastAriaRef.current = rounded;
+        trackRef.current.setAttribute('aria-valuenow', String(rounded));
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
-    let objectUrl: string | null = null;
     setPlaybackError('');
+    const cached = localMediaUrlCache.get(sourceUrl) || (attachmentId ? localMediaUrlCache.get(attachmentId) : undefined);
+    if (cached) {
+      setPlaybackUrl(cached);
+      return () => { active = false; };
+    }
     if (sourceUrl.startsWith('blob:')) {
+      cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], sourceUrl);
       setPlaybackUrl(sourceUrl);
-      return () => {
-        active = false;
-        URL.revokeObjectURL(sourceUrl);
-      };
+      return () => { active = false; };
     }
     if (!sourceUrl.startsWith('data:audio/')) {
       setPlaybackUrl(safeUrl(sourceUrl));
       return () => { active = false; };
     }
 
-    setPlaybackUrl('');
     void fetch(sourceUrl)
       .then((response) => {
         if (!response.ok) throw new Error('Could not decode voice message');
@@ -73,7 +193,8 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
       })
       .then((blob) => {
         if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
+        const objectUrl = URL.createObjectURL(blob);
+        cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], objectUrl);
         setPlaybackUrl(objectUrl);
       })
       .catch((error: unknown) => {
@@ -81,13 +202,34 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
       });
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [sourceUrl]);
+  }, [sourceUrl, attachmentId, message.id]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = rate;
   }, [rate]);
+
+  useEffect(() => {
+    playingRef.current = playing;
+    if (!playing) {
+      if (audioRef.current) syncVisualProgress(audioRef.current.currentTime);
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio) {
+        if (Number.isFinite(audio.duration) && audio.duration > 0 && Math.abs(durationRef.current - audio.duration) > 0.05) {
+          durationRef.current = audio.duration;
+          setActualDuration(audio.duration);
+        }
+        syncVisualProgress(audio.currentTime);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [playing, syncVisualProgress]);
 
   const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -109,11 +251,11 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
   const handleSeek = (event: React.MouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
     const audio = audioRef.current;
-    if (!audio || !duration) return;
+    if (!audio || !durationRef.current) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    audio.currentTime = ratio * duration;
-    setCurrentTime(audio.currentTime);
+    audio.currentTime = ratio * durationRef.current;
+    syncVisualProgress(audio.currentTime);
   };
 
   const cycleRate = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -128,14 +270,24 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
           ref={audioRef}
           src={playbackUrl || undefined}
           className="hidden"
-          preload="none"
+          preload="metadata"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onEnded={() => { setPlaying(false); setCurrentTime(0); }}
-          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onEnded={() => {
+            setPlaying(false);
+            playingRef.current = false;
+            syncVisualProgress(0);
+          }}
+          onTimeUpdate={(event) => {
+            if (!playingRef.current) syncVisualProgress(event.currentTarget.currentTime);
+          }}
           onError={() => setPlaybackError('Could not load voice message')}
           onLoadedMetadata={(event) => {
-            if (Number.isFinite(event.currentTarget.duration)) setActualDuration(event.currentTarget.duration);
+            if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+              durationRef.current = event.currentTarget.duration;
+              setActualDuration(event.currentTarget.duration);
+              syncVisualProgress(event.currentTarget.currentTime);
+            }
           }}
         />
         <button
@@ -156,44 +308,63 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
 
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div
+            ref={trackRef}
             role="slider"
             tabIndex={0}
             aria-label="Voice message progress"
             aria-valuemin={0}
             aria-valuemax={Math.max(1, Math.round(duration))}
-            aria-valuenow={Math.round(currentTime)}
+            aria-valuenow={0}
             onClick={handleSeek}
             className="relative flex h-7 w-full cursor-pointer items-center justify-between gap-[2.5px] select-none"
           >
-            {VOICE_WAVEFORM.map((height, index) => {
-              const barRatio = index / VOICE_WAVEFORM.length;
-              const active = barRatio <= progress && progress > 0;
-              return (
+            {/* Base muted waveform layer */}
+            <div className="pointer-events-none flex h-full w-full items-center justify-between gap-[2.5px] opacity-30">
+              {VOICE_WAVEFORM.map((height, index) => (
                 <span
                   key={index}
-                  className="w-[2.6px] shrink-0 rounded-full bg-current transition-all duration-150"
-                  style={{
-                    height: Math.max(5, height),
-                    opacity: active ? 1 : playing ? 0.34 : 0.28,
-                  }}
+                  className="w-[2.6px] shrink-0 rounded-full bg-current"
+                  style={{height: Math.max(5, height)}}
                 />
-              );
-            })}
-            {progress > 0 && (
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-sm transition-[left] duration-75 ${
-                  mine ? 'bg-[#f5ebca] ring-2 ring-[#1f2c56]/40 dark:bg-[#1f2c56] dark:ring-white/40' : 'bg-[#1f2c56] ring-2 ring-white dark:bg-[#f5ebca] dark:ring-[#232d52]'
-                }`}
-                style={{left: `${progress * 100}%`}}
-              />
-            )}
+              ))}
+            </div>
+            {/* 60fps clipped active waveform layer driven by requestAnimationFrame */}
+            <div
+              ref={activeWaveRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 flex h-full w-full items-center justify-between gap-[2.5px]"
+              style={{clipPath: 'inset(0 100% 0 0)', willChange: 'clip-path'}}
+            >
+              {VOICE_WAVEFORM.map((height, index) => (
+                <span
+                  key={index}
+                  className="w-[2.6px] shrink-0 rounded-full bg-current"
+                  style={{height: Math.max(5, height)}}
+                />
+              ))}
+            </div>
+            {/* Smooth GPU scaleX progress track */}
+            <span
+              ref={progressTrackRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] origin-left rounded-full bg-current opacity-35"
+              style={{transform: 'scaleX(0)', willChange: 'transform'}}
+            />
+            {/* Smooth GPU-composited scrubber dot */}
+            <span
+              ref={scrubberRef}
+              aria-hidden="true"
+              className={`pointer-events-none absolute left-0 top-1/2 -ml-[5px] h-2.5 w-2.5 rounded-full shadow-sm ${
+                mine ? 'bg-[#f5ebca] ring-2 ring-[#1f2c56]/40 dark:bg-[#1f2c56] dark:ring-white/40' : 'bg-[#1f2c56] ring-2 ring-white dark:bg-[#f5ebca] dark:ring-[#232d52]'
+              }`}
+              style={{opacity: 0, transform: 'translate3d(0px, -50%, 0)', willChange: 'transform'}}
+            />
           </div>
 
           <div className="flex items-center justify-between gap-2 text-[10.5px] leading-none">
             <div className="flex items-center gap-1.5">
-              <span className="font-semibold tabular-nums opacity-80">
-                {formatAudioDuration(playing || currentTime > 0 ? currentTime : duration)}
+              <span ref={timerRef} className="font-semibold tabular-nums opacity-80">
+                {formatAudioDuration(duration)}
               </span>
               {(playing || rate !== 1) && (
                 <button
@@ -748,39 +919,86 @@ export const ConversationView = React.memo(({
 
   const handleFilePick = useCallback(async (file: File, draft: string) => {
     if (editTarget) return false;
-    if (file.size > MAX_FILE_BYTES) {
+    const isImage = file.type.startsWith('image/');
+    const isCompressibleImage = isImage && file.type !== 'image/gif';
+    if (!isCompressibleImage && file.size > MAX_FILE_BYTES) {
       setError(t.fileTooLarge);
       return false;
     }
-    setUploading(true);
+
     setError(null);
-    try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const comma = result.indexOf(',');
-          resolve(comma >= 0 ? result.slice(comma + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('Failed to read file'));
-        reader.readAsDataURL(file);
-      });
-      const uploaded = await api.uploadFile(file.name, file.type || 'application/octet-stream', base64);
-      const {message} = await api.sendMessage(conversation.id, {
-        text: draft.trim() || undefined,
-        attachmentId: uploaded.id,
-        replyToId: replyTo?.id,
-      });
-      setReplyTo(null);
-      onMessageSent(message);
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
-      return false;
-    } finally {
-      setUploading(false);
-    }
-  }, [conversation.id, editTarget, onMessageSent, replyTo?.id, t.fileTooLarge]);
+    const optimisticId = crypto.randomUUID();
+    const replyId = replyTo?.id;
+    const caption = draft.trim();
+    const previewUrl = URL.createObjectURL(file);
+    cacheLocalMediaUrl([optimisticId, previewUrl], previewUrl);
+
+    const kind: NonNullable<Message['attachment']>['kind'] = isImage
+      ? 'image'
+      : file.type.startsWith('video/')
+        ? 'video'
+        : file.type.startsWith('audio/')
+          ? 'audio'
+          : 'file';
+
+    const optimisticMessage: Message = {
+      id: optimisticId,
+      conversationId: conversation.id,
+      senderId: currentUser.id,
+      text: caption,
+      attachment: {
+        id: optimisticId,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        url: previewUrl,
+        kind,
+      },
+      replyToId: replyId,
+      readBy: [currentUser.id],
+      createdAt: Date.now(),
+    };
+
+    setReplyTo(null);
+    onTyping(false);
+    onMessageSent(optimisticMessage);
+    setUploading(false);
+
+    void (async () => {
+      try {
+        const prepared = isCompressibleImage
+          ? await compressChatImage(file)
+          : {blob: file, mimeType: file.type || 'application/octet-stream', name: file.name};
+
+        if (prepared.blob.size > MAX_FILE_BYTES) {
+          throw new Error(t.fileTooLarge);
+        }
+
+        const base64 = await blobToBase64(prepared.blob);
+        const uploaded = await api.uploadFile(prepared.name, prepared.mimeType, base64);
+        cacheLocalMediaUrl([uploaded.id, uploaded.url], previewUrl);
+
+        const {message} = await api.sendMessage(conversation.id, {
+          text: caption || undefined,
+          attachmentId: uploaded.id,
+          replyToId: replyId,
+          clientId: optimisticId,
+        });
+        if (message.attachment) {
+          cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], previewUrl);
+        }
+        if (message.id !== optimisticId) {
+          onOptimisticMessageDiscard(conversation.id, optimisticId);
+        }
+        onMessageSent(message);
+      } catch (err) {
+        onOptimisticMessageDiscard(conversation.id, optimisticId);
+        setError(err instanceof Error ? err.message : 'Upload failed');
+      }
+    })();
+
+    return true;
+  }, [conversation.id, currentUser.id, editTarget, onMessageSent, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
 
   const handleAudioSend = useCallback(async (blob: Blob, mimeType: string, durationSeconds: number) => {
     if (editTarget) return false;
@@ -788,64 +1006,68 @@ export const ConversationView = React.memo(({
       setError(t.fileTooLarge);
       return false;
     }
-    setUploading(true);
-    setError(null);
-    let optimisticId: string | null = null;
-    let optimisticObjectUrl: string | null = null;
-    try {
-      const normalizedMimeType = mimeType.split(';', 1)[0].toLowerCase();
-      if (!normalizedMimeType.startsWith('audio/')) throw new Error('Voice recordings must use an audio MIME type');
-      const name = normalizedMimeType === 'audio/mp4' ? 'voice-message.m4a' : 'voice-message.webm';
-      optimisticId = crypto.randomUUID();
-      optimisticObjectUrl = URL.createObjectURL(blob);
-      const optimisticMessage: Message = {
-        id: optimisticId,
-        conversationId: conversation.id,
-        senderId: currentUser.id,
-        text: '',
-        attachment: {
-          id: optimisticId,
-          name,
-          mimeType: normalizedMimeType,
-          size: blob.size,
-          url: optimisticObjectUrl,
-          kind: 'audio',
-        },
-        replyToId: replyTo?.id,
-        readBy: [currentUser.id],
-        createdAt: Date.now(),
-        type: 'audio',
-        durationSeconds,
-      };
-      onMessageSent(optimisticMessage);
-      setReplyTo(null);
-
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read voice recording'));
-        reader.readAsDataURL(blob);
-      });
-      const comma = dataUrl.indexOf(',');
-      if (comma < 0) throw new Error('Failed to encode voice recording');
-      const audioDataUrl = `data:${normalizedMimeType};base64,${dataUrl.slice(comma + 1)}`;
-      const {message} = await api.sendMessage(conversation.id, {
-        audioDataUrl,
-        replyToId: replyTo?.id,
-        clientId: optimisticId,
-        type: 'audio',
-        durationSeconds,
-      });
-      onMessageSent(message);
-      return true;
-    } catch (err) {
-      if (optimisticId) onOptimisticMessageDiscard(conversation.id, optimisticId);
-      if (optimisticObjectUrl) URL.revokeObjectURL(optimisticObjectUrl);
-      setError(err instanceof Error ? err.message : 'Could not send voice message');
+    const normalizedMimeType = mimeType.split(';', 1)[0].toLowerCase();
+    if (!normalizedMimeType.startsWith('audio/')) {
+      setError('Voice recordings must use an audio MIME type');
       return false;
-    } finally {
-      setUploading(false);
     }
+
+    setError(null);
+    const name = normalizedMimeType === 'audio/mp4' ? 'voice-message.m4a' : 'voice-message.webm';
+    const optimisticId = crypto.randomUUID();
+    const replyId = replyTo?.id;
+    const optimisticObjectUrl = URL.createObjectURL(blob);
+    cacheLocalMediaUrl([optimisticId, optimisticObjectUrl], optimisticObjectUrl);
+
+    const optimisticMessage: Message = {
+      id: optimisticId,
+      conversationId: conversation.id,
+      senderId: currentUser.id,
+      text: '',
+      attachment: {
+        id: optimisticId,
+        name,
+        mimeType: normalizedMimeType,
+        size: blob.size,
+        url: optimisticObjectUrl,
+        kind: 'audio',
+      },
+      replyToId: replyId,
+      readBy: [currentUser.id],
+      createdAt: Date.now(),
+      type: 'audio',
+      durationSeconds,
+    };
+
+    onMessageSent(optimisticMessage);
+    setReplyTo(null);
+    setUploading(false);
+
+    void (async () => {
+      try {
+        const base64 = await blobToBase64(blob);
+        const audioDataUrl = `data:${normalizedMimeType};base64,${base64}`;
+        const {message} = await api.sendMessage(conversation.id, {
+          audioDataUrl,
+          replyToId: replyId,
+          clientId: optimisticId,
+          type: 'audio',
+          durationSeconds,
+        });
+        if (message.attachment) {
+          cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], optimisticObjectUrl);
+        }
+        if (message.id !== optimisticId) {
+          onOptimisticMessageDiscard(conversation.id, optimisticId);
+        }
+        onMessageSent(message);
+      } catch (err) {
+        onOptimisticMessageDiscard(conversation.id, optimisticId);
+        setError(err instanceof Error ? err.message : 'Could not send voice message');
+      }
+    })();
+
+    return true;
   }, [conversation.id, currentUser.id, editTarget, onMessageSent, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
@@ -1158,13 +1380,14 @@ export const ConversationView = React.memo(({
                           type="button"
                           onClick={(event) => {
                             event.stopPropagation();
-                            setLightboxUrl(safeUrl(msg.attachment!.url));
+                            setLightboxUrl(resolveCachedMediaUrl(msg.attachment!));
                           }}
                           className="block overflow-hidden rounded-2xl max-w-full"
                         >
                           <img
-                            src={safeUrl(msg.attachment.url)}
+                            src={resolveCachedMediaUrl(msg.attachment)}
                             alt={msg.attachment.name}
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="max-h-64 w-auto rounded-2xl object-cover"
                           />

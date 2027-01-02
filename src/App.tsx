@@ -64,7 +64,8 @@ const RTC_CONFIG: RTCConfiguration = {
 function mergeMessages(serverMessages: Message[], localMessages: Message[], now = Date.now()): Message[] {
   const merged = new Map(serverMessages.map((message) => [message.id, message]));
   for (const local of localMessages) {
-    if (!merged.has(local.id) && (Boolean(local.callType && local.callStatus) || now - local.createdAt <= 15_000)) {
+    const isPendingMedia = Boolean(local.attachment?.url.startsWith('blob:')) && now - local.createdAt <= 60_000;
+    if (!merged.has(local.id) && (Boolean(local.callType && local.callStatus) || now - local.createdAt <= 15_000 || isPendingMedia)) {
       merged.set(local.id, local);
     }
   }
@@ -1376,12 +1377,37 @@ export default function App() {
   }, []);
   const handleMessageDeleted = useCallback((messageId: string) => {
     deletedMessageIdsRef.current.set(messageId, Date.now());
-    if (!activeConvId) return;
+    const convId = activeConvIdRef.current || activeConvId;
+    if (!convId) return;
+    let nextLastMessage: Conversation['lastMessage'] | undefined;
+    let shouldUpdateLast = false;
     setMessagesByConv((prev) => {
-      const current = prev[activeConvId] || [];
+      const current = prev[convId] || [];
       const next = current.filter((item) => item.id !== messageId);
-      return next.length === current.length ? prev : {...prev, [activeConvId]: next};
+      if (next.length === current.length) return prev;
+      if (current[current.length - 1]?.id === messageId) {
+        shouldUpdateLast = true;
+        const last = next[next.length - 1];
+        nextLastMessage = last
+          ? {
+              id: last.id,
+              senderId: last.senderId,
+              text: last.text,
+              attachmentKind: last.attachment?.kind ?? (last.type === 'audio' ? 'audio' : null),
+              attachmentName: last.attachment?.name ?? null,
+              createdAt: last.createdAt,
+            }
+          : null;
+      }
+      return {...prev, [convId]: next};
     });
+    if (shouldUpdateLast) {
+      setConversations((prev) => prev.map((c) => (
+        c.id === convId && c.lastMessage?.id === messageId
+          ? {...c, lastMessage: nextLastMessage ?? null}
+          : c
+      )));
+    }
   }, [activeConvId]);
   const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
   const handleStoryPublishing = useCallback((story: Story) => {
