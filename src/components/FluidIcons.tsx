@@ -120,11 +120,15 @@ export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, classN
     className={className}
     aria-hidden="true"
   >
-    <rect x="2.5" y="6" width="13" height="12" rx="5" fill={active ? 'currentColor' : 'none'} />
     <path
-      d="M15.5 10.5c1.8-1.1 3.3-2 4.3-2.3.8-.2 1.7.4 1.7 1.3v5c0 .9-.9 1.5-1.7 1.3-1-.3-2.5-1.2-4.3-2.3"
+      d="M3 8.5A3.5 3.5 0 0 1 6.5 5h6A3.5 3.5 0 0 1 16 8.5v7a3.5 3.5 0 0 1-3.5 3.5h-6A3.5 3.5 0 0 1 3 15.5v-7Z"
       fill={active ? 'currentColor' : 'none'}
     />
+    <path
+      d="M16 10.2l3.8-2.4c.7-.4 1.7.1 1.7 1v6.4c0 .9-1 1.4-1.7 1L16 13.8"
+      fill={active ? 'currentColor' : 'none'}
+    />
+    <path d="M6.5 8.5h3" opacity="0.6" />
   </svg>
 );
 

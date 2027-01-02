@@ -92,6 +92,9 @@ function getPooledVoiceAudioElement(poolKey: string, url?: string): HTMLAudioEle
     voiceAudioElementPool.set(poolKey, el);
   }
   if (url && el.getAttribute('data-src-key') !== url) {
+    if (!el.paused && !el.ended) {
+      return el;
+    }
     el.setAttribute('data-src-key', url);
     el.src = url;
     try {
@@ -580,11 +583,17 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     fallbackAudioRef.current = el;
   }, [syncVisualProgress]);
 
-  // Eagerly preload Blob URL into the shared HTMLAudioElement pool so first tap plays in 0ms on iOS Safari
+  // Eagerly pre-buffer voice audio into the shared HTMLAudioElement cache on mount so first tap plays in 0ms
   useEffect(() => {
     if (!sourceUrl) return;
     let cancelled = false;
-    const immediateUrl = cacheKeys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
+    let immediateUrl = cacheKeys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
+    if (!immediateUrl && sourceUrl.startsWith('data:audio/')) {
+      immediateUrl = dataUrlToBlobUrl(sourceUrl, attachment.mimeType) || undefined;
+      if (immediateUrl) cacheLocalMediaUrl(cacheKeys, immediateUrl);
+    } else if (!immediateUrl && !sourceUrl.startsWith('data:')) {
+      immediateUrl = safeUrl(sourceUrl);
+    }
     if (immediateUrl) {
       const el = getPooledVoiceAudioElement(poolKey, immediateUrl);
       attachAudioListeners(el);
@@ -593,29 +602,24 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
         setActualDuration(el.duration);
       }
     }
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      void preloadVoiceBlobUrl(poolKey, cacheKeys, sourceUrl, attachment.mimeType).then((blobUrl) => {
-        if (cancelled || !blobUrl) return;
-        const el = getPooledVoiceAudioElement(poolKey, blobUrl);
-        attachAudioListeners(el);
-        if (Number.isFinite(el.duration) && el.duration > 0 && durationRef.current === 0) {
-          durationRef.current = el.duration;
-          setActualDuration(el.duration);
-        }
-        // If AudioContext is already live & unlocked, silently pre-decode into memory for sample-accurate scrubbing
-        if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
-          void loadVoiceAudioBuffer(sharedAudioCtx, cacheKeys, sourceUrl)
-            .then((buf) => {
-              if (!cancelled) audioBufferRef.current = buf;
-            })
-            .catch(() => undefined);
-        }
-      });
-    }, 60);
+    void preloadVoiceBlobUrl(poolKey, cacheKeys, sourceUrl, attachment.mimeType).then((blobUrl) => {
+      if (cancelled || !blobUrl) return;
+      const el = getPooledVoiceAudioElement(poolKey, blobUrl);
+      attachAudioListeners(el);
+      if (Number.isFinite(el.duration) && el.duration > 0 && durationRef.current === 0) {
+        durationRef.current = el.duration;
+        setActualDuration(el.duration);
+      }
+      if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
+        void loadVoiceAudioBuffer(sharedAudioCtx, cacheKeys, sourceUrl)
+          .then((buf) => {
+            if (!cancelled) audioBufferRef.current = buf;
+          })
+          .catch(() => undefined);
+      }
+    });
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
   }, [attachAudioListeners, attachment.mimeType, cacheKeys, poolKey, sourceUrl]);
 
@@ -680,30 +684,10 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     }
     activeVoiceStopFn = pauseThisBubble;
 
-    // MUST run synchronously inside the user-gesture handler (zero awaits before play()!)
-    // so iOS Safari unlocks loudspeaker playback on the VERY FIRST TAP.
+    // Trigger pre-buffered HTMLAudioElement.play() synchronously inside the direct onClick call stack (0ms first-tap audio)
     setAudioSessionType('playback');
-    const ctx = getSharedAudioContext();
-    if (ctx) unlockAudioContextSync(ctx);
-
     const startOffset = offsetRef.current >= Math.max(0.1, durationRef.current - 0.1) ? 0 : offsetRef.current;
 
-    // Fast path A: already decoded Web Audio buffer -> 0ms synchronous playback
-    const cachedBuf = audioBufferRef.current || cacheKeys.map((k) => (k ? decodedAudioBufferCache.get(k) : undefined)).find(Boolean);
-    if (ctx && cachedBuf) {
-      audioBufferRef.current = cachedBuf;
-      if (durationRef.current !== cachedBuf.duration) {
-        durationRef.current = cachedBuf.duration;
-        setActualDuration(cachedBuf.duration);
-      }
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => undefined);
-      }
-      startWebAudioAt(ctx, cachedBuf, startOffset);
-      return;
-    }
-
-    // Fast path B: synchronously call HTMLAudioElement.play() on the preloaded pooled element inside the gesture!
     setLoadingAudio(false);
     const playPromise = startFallbackHtmlAudioSync(startOffset);
     playPromise
@@ -717,10 +701,21 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
         if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
         playingRef.current = false;
         setPlaying(false);
-        // Graceful fallback: decode via Web Audio (AudioContext was already unlocked synchronously above!)
+        const ctx = getSharedAudioContext();
         if (!ctx) {
           activeVoiceStopFn = null;
           setPlaybackError('Could not play voice message');
+          return;
+        }
+        unlockAudioContextSync(ctx);
+        const cachedBuf = audioBufferRef.current || cacheKeys.map((k) => (k ? decodedAudioBufferCache.get(k) : undefined)).find(Boolean);
+        if (cachedBuf) {
+          audioBufferRef.current = cachedBuf;
+          if (durationRef.current !== cachedBuf.duration) {
+            durationRef.current = cachedBuf.duration;
+            setActualDuration(cachedBuf.duration);
+          }
+          startWebAudioAt(ctx, cachedBuf, startOffset);
           return;
         }
         setLoadingAudio(true);
@@ -896,6 +891,7 @@ interface MessageComposerHandle {
 }
 
 interface MessageComposerProps {
+  conversationId: string;
   isBlocked: boolean;
   isEditing: boolean;
   isRtl: boolean;
@@ -903,15 +899,30 @@ interface MessageComposerProps {
   uploading: boolean;
   t: TranslationKeys;
   onTyping: (active: boolean) => void;
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string) => boolean;
   onFilePick: (file: File, draft: string) => Promise<boolean>;
   onAudioSend: (blob: Blob, mimeType: string, durationSeconds: number) => Promise<boolean>;
   onAudioError: (message: string) => void;
 }
 
+// Keep in-progress drafts safely keyed by conversation ID across re-renders / transient remounts
+const composerDraftCache = new Map<string, string>();
+
 const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, MessageComposerProps>(
-  function MessageComposer({isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick, onAudioSend, onAudioError}, ref) {
-    const [draft, setDraft] = useState('');
+  function MessageComposer({conversationId, isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick, onAudioSend, onAudioError}, ref) {
+    const [draft, setDraftState] = useState(() => composerDraftCache.get(conversationId) || '');
+    const setDraft = useCallback((value: string) => {
+      if (value) composerDraftCache.set(conversationId, value);
+      else composerDraftCache.delete(conversationId);
+      setDraftState(value);
+    }, [conversationId]);
+    const prevConvIdRef = useRef(conversationId);
+    useEffect(() => {
+      if (prevConvIdRef.current !== conversationId) {
+        prevConvIdRef.current = conversationId;
+        setDraftState(composerDraftCache.get(conversationId) || '');
+      }
+    }, [conversationId]);
     const [showEmoji, setShowEmoji] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
     const [isSendingAudio, setIsSendingAudio] = useState(false);
@@ -1086,22 +1097,30 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
       typingTimerRef.current = setTimeout(() => onTyping(false), 1800);
     };
 
-    const submit = async (event?: React.FormEvent) => {
+    const submit = (event?: React.FormEvent) => {
       event?.preventDefault();
-      const sent = await onSend(draft);
-      if (sent) {
-        if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-        setDraft('');
+      if (!draft.trim()) return;
+      const textToSend = draft;
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      setDraft('');
+      const accepted = onSend(textToSend);
+      if (!accepted) {
+        setDraft(textToSend);
       }
     };
 
     const pickFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       event.target.value = '';
-      if (file && !isEditing && await onFilePick(file, draft)) {
+      if (file && !isEditing) {
+        const caption = draft;
         if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
         onTyping(false);
         setDraft('');
+        const ok = await onFilePick(file, caption);
+        if (!ok && caption && !composerDraftCache.get(conversationId)) {
+          setDraft(caption);
+        }
       }
     };
 
@@ -1286,7 +1305,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
             if (!showSendOrb) void startVoiceRecording();
           }}
           disabled={isBlocked || sending || isSendingAudio || (isEditing && !hasText)}
-          className={`corben-send-orb touch-none select-none relative flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full disabled:opacity-45 ${
+          className={`corben-send-orb touch-none select-none relative flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full active:scale-[0.97] disabled:opacity-45 ${
             isRecording && !holdCancelling ? 'scale-110 ring-4 ring-rose-500/25' : ''
           } ${holdCancelling ? '!bg-rose-500 !text-white scale-95' : ''}`}
           aria-label={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'اضغط مطولاً للتسجيل' : 'Hold to record voice')}
@@ -1377,6 +1396,7 @@ export const ConversationView = React.memo(({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
 
   const composerRef = useRef<MessageComposerHandle>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1384,6 +1404,25 @@ export const ConversationView = React.memo(({
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const suppressNextClickRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seenConvIdRef = useRef<string | null>(null);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+
+  const newMessageIdSet = useMemo(() => {
+    const isInitialForConv = seenConvIdRef.current !== conversation.id;
+    if (isInitialForConv) {
+      seenConvIdRef.current = conversation.id;
+      seenMessageIdsRef.current = new Set(messages.map((m) => m.id));
+      return new Set<string>();
+    }
+    const fresh = new Set<string>();
+    for (const msg of messages) {
+      if (!seenMessageIdsRef.current.has(msg.id)) {
+        fresh.add(msg.id);
+        seenMessageIdsRef.current.add(msg.id);
+      }
+    }
+    return fresh;
+  }, [conversation.id, messages]);
 
   const selectableMessages = useMemo(
     () => messages.filter((m) => !m.system && !(m.callType && m.callStatus && typeof m.durationSeconds === 'number')),
@@ -1421,6 +1460,7 @@ export const ConversationView = React.memo(({
 
   const enterSelectionWithMessage = useCallback((message: Message) => {
     setContextMenu(null);
+    setActiveMessageId(null);
     setReplyTo(null);
     setEditTarget(null);
     setSelectionMode(true);
@@ -1462,10 +1502,19 @@ export const ConversationView = React.memo(({
   }, [messages.length, conversation.id]);
 
   useEffect(() => {
+    if (!activeMessageId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveMessageId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeMessageId]);
+
+  useEffect(() => {
     setReplyTo(null);
-    composerRef.current?.setDraft('');
     setEditTarget(null);
     setContextMenu(null);
+    setActiveMessageId(null);
     setSelectionMode(false);
     setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
@@ -1482,10 +1531,11 @@ export const ConversationView = React.memo(({
   );
   useEffect(() => () => onTyping(false), [conversation.id, onTyping]);
 
-  const handleSend = useCallback(async (draft: string) => {
+  const handleSend = useCallback((draft: string): boolean => {
     const text = draft.trim();
     if (!text) return false;
     setError(null);
+    setActiveMessageId(null);
     onTyping(false);
 
     if (editTarget) {
@@ -1582,6 +1632,7 @@ export const ConversationView = React.memo(({
     };
 
     setReplyTo(null);
+    setActiveMessageId(null);
     onTyping(false);
     onMessageSent(optimisticMessage);
     setUploading(false);
@@ -1663,6 +1714,7 @@ export const ConversationView = React.memo(({
 
     onMessageSent(optimisticMessage);
     setReplyTo(null);
+    setActiveMessageId(null);
     setUploading(false);
 
     void (async () => {
@@ -1940,7 +1992,12 @@ export const ConversationView = React.memo(({
       )}
 
       {/* Messages Feed */}
-      <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4">
+      <div
+        className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4"
+        onClick={() => {
+          if (activeMessageId) setActiveMessageId(null);
+        }}
+      >
         <div className="min-h-full space-y-1.5">
         {messages.length === 0 ? (
           !isMessagesLoaded && Boolean(conversation.lastMessage) ? null : (
@@ -1978,12 +2035,16 @@ export const ConversationView = React.memo(({
             const readByOther = msg.readBy.some((id) => id !== currentUser.id);
 
             const isSelected = selectionMode && selectedIdSet.has(msg.id);
-            const isContextHighlighted = !selectionMode && contextMenu?.message.id === msg.id;
+            const isContextHighlighted = !selectionMode && (contextMenu?.message.id === msg.id || activeMessageId === msg.id);
+            const isNewMessage = newMessageIdSet.has(msg.id);
+            const isCompactTextOnly = Boolean(msg.text) && !isCallLog && !msg.attachment && !quoted;
 
             return (
               <div
                 key={msg.id}
                 className={`group flex items-center gap-2.5 rounded-2xl transition-colors duration-150 ${
+                  isNewMessage ? 'corben-msg-in' : ''
+                } ${
                   selectionMode ? 'px-2 py-1 -mx-2 cursor-pointer select-none' : ''
                 } ${
                   isSelected ? 'bg-[#1f2c56]/[0.08] dark:bg-white/[0.08]' : ''
@@ -2015,7 +2076,7 @@ export const ConversationView = React.memo(({
                   longPressTimerRef.current = setTimeout(
                     () => {
                       suppressNextClickRef.current = true;
-                      enterSelectionWithMessage(msg);
+                      setActiveMessageId(msg.id);
                       setTimeout(() => {
                         suppressNextClickRef.current = false;
                       }, 450);
@@ -2053,17 +2114,19 @@ export const ConversationView = React.memo(({
                 )}
                 <div className={`flex min-w-0 flex-1 flex-col ${mine ? 'items-end' : 'items-start'}`}>
                 <div
-                  className={`max-w-[72%] shadow-[0_2px_8px_rgba(16,24,52,0.07)] transition-all duration-150 ${
+                  className={`w-fit max-w-[76%] shadow-[0_2px_8px_rgba(16,24,52,0.07)] transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    !isCallLog && !selectionMode ? 'cursor-pointer active:scale-[0.97]' : ''
+                  } ${
                     msg.type === 'audio' && msg.attachment?.kind === 'audio' && !msg.text && !quoted
-                      ? 'rounded-[18px] p-2 pe-3'
-                      : 'rounded-[18px] px-3 py-1.5'
+                      ? 'rounded-[20px] p-2 pe-3'
+                      : 'rounded-[20px] px-3.5 py-1.5'
                   } ${
                     mine
-                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[5px]' : 'rounded-br-[5px]'}`
-                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[5px]' : 'rounded-bl-[5px]'}`
+                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[6px]' : 'rounded-br-[6px]'}`
+                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[6px]' : 'rounded-bl-[6px]'}`
                   } ${
                     isContextHighlighted
-                      ? 'relative z-40 ring-2 ring-[#1f2c56]/35 dark:ring-[#f5ebca]/50 scale-[1.015] shadow-xl'
+                      ? 'relative z-20 ring-2 ring-[#1f2c56]/25 dark:ring-[#f5ebca]/40 shadow-md'
                       : ''
                   } ${
                     isSelected
@@ -2075,13 +2138,14 @@ export const ConversationView = React.memo(({
                   onClick={(event) => {
                     if (isCallLog || selectionMode) return;
                     if ((event.target as HTMLElement).closest('button, a')) return;
-                    openMessageMenu(msg, event.clientX, event.clientY);
+                    event.stopPropagation();
+                    setActiveMessageId((prev) => (prev === msg.id ? null : msg.id));
                   }}
                 >
                   {isCallLog ? (
                     <div className="flex min-w-48 items-center gap-3 py-1">
                       <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? 'bg-white/15 dark:bg-black/10' : 'bg-black/5 dark:bg-white/10'}`}>
-                        {msg.callType === 'video' ? <FluidVideoIcon active className="h-5 w-5" /> : <FluidCallsIcon active className="h-5 w-5" />}
+                        {msg.callType === 'video' ? <FluidVideoIcon className="h-5 w-5" /> : <FluidCallsIcon active className="h-5 w-5" />}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold">
@@ -2174,11 +2238,27 @@ export const ConversationView = React.memo(({
                     </div>
                   )}
 
-                  {msg.text && <p className="text-[13.5px] leading-[1.4] whitespace-pre-wrap break-words">{msg.text}</p>}
+                  {isCompactTextOnly ? (
+                    <div className="flex flex-wrap items-end justify-end gap-x-2 gap-y-0.5">
+                      <p className="text-[13.5px] leading-[1.4] whitespace-pre-wrap break-words min-w-0">{msg.text}</p>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 pb-[1px] text-[10px] leading-none opacity-65 tabular-nums">
+                        {mine && msg.deletedForOthers && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
+                            {isRtl ? 'حُذفت لدى الطرف الآخر' : 'Removed for recipient'}
+                          </span>
+                        )}
+                        <span>{formatAppTime(msg.createdAt, lang)}</span>
+                        {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
+                        {mine && (readByOther ? <CheckCheck className="w-3 h-3" /> : <Check className="w-3 h-3" />)}
+                      </span>
+                    </div>
+                  ) : (
+                    msg.text && <p className="text-[13.5px] leading-[1.4] whitespace-pre-wrap break-words">{msg.text}</p>
+                  )}
                     </>
                   )}
 
-                  {!(msg.type === 'audio' && msg.attachment?.kind === 'audio') && (
+                  {!(msg.type === 'audio' && msg.attachment?.kind === 'audio') && !isCompactTextOnly && (
                     <div className="mt-0.5 flex flex-wrap items-center justify-end gap-0.5 text-[10px] leading-none opacity-65 tabular-nums">
                       {mine && msg.deletedForOthers && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
@@ -2192,16 +2272,19 @@ export const ConversationView = React.memo(({
                   )}
                 </div>
 
-                {/* Message quick actions: Reply, Edit, Share externally, More */}
-                {!isCallLog && !selectionMode && (
-                  <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-1 rounded-full bg-white/80 dark:bg-[#141d3c]/75 backdrop-blur-md border border-black/[0.05] dark:border-white/[0.08] shadow-sm opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                {/* Message quick actions: hidden by default, shown only when tapping a message */}
+                {!isCallLog && !selectionMode && activeMessageId === msg.id && (
+                  <div
+                    onClick={(event) => event.stopPropagation()}
+                    className="corben-action-pill-in inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full bg-white/92 dark:bg-[#141d3c]/90 backdrop-blur-md border border-black/[0.06] dark:border-white/[0.1] shadow-md"
+                  >
                     <button
                       onClick={() => {
                         setEditTarget(null);
-                        composerRef.current?.setDraft('');
                         setReplyTo(msg);
+                        setActiveMessageId(null);
                       }}
-                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
                       title={t.reply}
                       aria-label={t.reply}
                     >
@@ -2213,8 +2296,9 @@ export const ConversationView = React.memo(({
                           setReplyTo(null);
                           setEditTarget(msg);
                           composerRef.current?.setDraft(msg.text);
+                          setActiveMessageId(null);
                         }}
-                        className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                        className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
                         title={isRtl ? 'تعديل' : 'Edit'}
                         aria-label={isRtl ? 'تعديل' : 'Edit'}
                       >
@@ -2222,7 +2306,8 @@ export const ConversationView = React.memo(({
                       </button>
                     )}
                     <button
-                      onClick={() =>
+                      onClick={() => {
+                        setActiveMessageId(null);
                         onShare({
                           title: `CORBEN — ${sender?.displayName || conversation.name}`,
                           text: msg.text || msg.attachment?.name || '',
@@ -2233,9 +2318,9 @@ export const ConversationView = React.memo(({
                                 mimeType: msg.attachment.mimeType,
                               }
                             : undefined,
-                        })
-                      }
-                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                        });
+                      }}
+                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
                       title={t.shareExternal}
                       aria-label={t.shareExternal}
                     >
@@ -2244,9 +2329,10 @@ export const ConversationView = React.memo(({
                     <button
                       onClick={(event) => {
                         const rect = event.currentTarget.getBoundingClientRect();
+                        setActiveMessageId(null);
                         openMessageMenu(msg, rect.left, rect.bottom + 4);
                       }}
-                      className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-95"
+                      className="corben-action-tap w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition active:scale-[0.94]"
                       title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
                       aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
                     >
@@ -2481,6 +2567,7 @@ export const ConversationView = React.memo(({
       ) : (
         <MessageComposer
           ref={composerRef}
+          conversationId={conversation.id}
           isBlocked={isBlocked}
           isEditing={Boolean(editTarget)}
           isRtl={isRtl}

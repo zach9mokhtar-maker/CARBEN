@@ -2363,7 +2363,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main key={activeConv?.id || 'empty'} className={`corben-screen-pane flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+      <main className={`corben-screen-pane flex-1 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
