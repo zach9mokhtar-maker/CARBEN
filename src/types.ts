@@ -28,6 +28,7 @@ export interface PublicUser {
   pendingRequestId?: string;
   showLastSeen?: boolean;
   showOnline?: boolean;
+  showPhoneNumber?: boolean;
   presenceStatus?: PresenceStatus;
 }
 

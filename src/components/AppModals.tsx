@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {memo, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Ban,
   Camera,
@@ -81,6 +81,7 @@ interface PeopleModalProps {
   open: boolean;
   t: TranslationKeys;
   isRtl?: boolean;
+  currentUserId?: string;
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
   onClose: () => void;
@@ -88,6 +89,7 @@ interface PeopleModalProps {
   onStartCall: (user: PublicUser, type: CallType) => void;
   onFriendsChanged: () => void;
   onRequestAdded?: (request: FriendRequest) => void;
+  onReplaceRequest?: (tempId: string, request: FriendRequest) => void;
   onOptimisticRemoveRequest?: (requestId: string, list: 'incoming' | 'outgoing') => FriendRequest | undefined;
   onRestoreRequest?: (request: FriendRequest, list: 'incoming' | 'outgoing') => void;
   onOptimisticFriendAccepted?: (user: PublicUser) => void;
@@ -96,16 +98,159 @@ interface PeopleModalProps {
   onOpenProfile: (user: PublicUser) => void;
 }
 
+const PeopleSearchRow = memo<{
+  user: PublicUser;
+  isBusy: boolean;
+  isRtl: boolean;
+  t: TranslationKeys;
+  onOpenProfile: (user: PublicUser) => void;
+  onStartChat: (user: PublicUser) => void;
+  onClose: () => void;
+  onSendRequest: (user: PublicUser) => void;
+  onRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', userId?: string) => void;
+}>(({user: u, isBusy, isRtl, t, onOpenProfile, onStartChat, onClose, onSendRequest, onRespond}) => {
+  const status = u.friendStatus || (u.isContact ? 'friends' : 'none');
+  const pendingLabel = isRtl ? 'تم الإرسال' : t.pending;
+  return (
+    <div className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
+          <Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
+        </button>
+        <div className="min-w-0">
+          <div className="font-bold text-sm truncate">{u.contactName || u.displayName}</div>
+          <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}</div>
+        </div>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        {status === 'friends' ? (
+          <button
+            type="button"
+            onClick={() => { onStartChat(u); onClose(); }}
+            className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+          >
+            <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
+            <span>{t.startChat}</span>
+          </button>
+        ) : status === 'outgoing' ? (
+          <span className="h-9 px-3.5 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{pendingLabel}</span>
+          </span>
+        ) : status === 'incoming' && u.pendingRequestId ? (
+          <>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onRespond(u.pendingRequestId!, 'accept', u.id)}
+              className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
+            >
+              {t.acceptRequest}
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onRespond(u.pendingRequestId!, 'decline', u.id)}
+              className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+            >
+              {t.declineRequest}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onSendRequest(u)}
+            className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
+          >
+            <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
+            <span>{t.addFriend}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const IncomingRequestRow = memo<{
+  req: FriendRequest;
+  isBusy: boolean;
+  t: TranslationKeys;
+  onOpenProfile: (user: PublicUser) => void;
+  onRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', userId?: string) => void;
+}>(({req, isBusy, t, onOpenProfile, onRespond}) => (
+  <div className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
+    <div className="flex items-center gap-3 min-w-0 flex-1">
+      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
+        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
+      </button>
+      <div className="min-w-0">
+        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
+        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username}</div>
+      </div>
+    </div>
+    <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => onRespond(req.id, 'accept', req.user.id)}
+        className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
+      >
+        {t.acceptRequest}
+      </button>
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => onRespond(req.id, 'decline', req.user.id)}
+        className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+      >
+        {t.declineRequest}
+      </button>
+    </div>
+  </div>
+));
+
+const OutgoingRequestRow = memo<{
+  req: FriendRequest;
+  isBusy: boolean;
+  isRtl: boolean;
+  t: TranslationKeys;
+  onOpenProfile: (user: PublicUser) => void;
+  onRespond: (requestId: string, action: 'accept' | 'decline' | 'cancel', userId?: string) => void;
+}>(({req, isBusy, isRtl, t, onOpenProfile, onRespond}) => (
+  <div className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
+    <div className="flex items-center gap-3 min-w-0 flex-1">
+      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
+        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
+      </button>
+      <div className="min-w-0">
+        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
+        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username} · {isRtl ? 'تم الإرسال' : t.pending}</div>
+      </div>
+    </div>
+    <button
+      type="button"
+      disabled={isBusy}
+      onClick={() => onRespond(req.id, 'cancel', req.user.id)}
+      className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 text-xs font-bold disabled:opacity-50 shrink-0"
+    >
+      {t.cancelRequest}
+    </button>
+  </div>
+));
+
 export const PeopleModal: React.FC<PeopleModalProps> = ({
   open,
   t,
   isRtl = true,
+  currentUserId,
   incomingRequests,
   outgoingRequests,
   onClose,
   onStartChat,
   onFriendsChanged,
   onRequestAdded,
+  onReplaceRequest,
   onOptimisticRemoveRequest,
   onRestoreRequest,
   onOptimisticFriendAccepted,
@@ -174,19 +319,28 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   const handleSendRequest = async (user: PublicUser) => {
     if (inFlightRef.current.has(user.id)) return;
     inFlightRef.current.add(user.id);
-    setBusy(user.id, true);
     setActionError('');
 
     const prevStatus = user.friendStatus;
     const prevIsContact = user.isContact;
     const prevPendingId = user.pendingRequestId;
+    const tempId = `temp-${user.id}`;
+    const optimisticReq: FriendRequest = {
+      id: tempId,
+      fromUserId: currentUserId || '',
+      toUserId: user.id,
+      status: 'pending',
+      createdAt: Date.now(),
+      user: {...user, friendStatus: 'outgoing', pendingRequestId: tempId},
+    };
 
-    // Instant optimistic UI update
+    // Instant 0ms optimistic UI update (both button label & outgoing list)
     setResults((prev) => prev.map((item) => (
       item.id === user.id
-        ? {...item, friendStatus: 'outgoing', isContact: false}
+        ? {...item, friendStatus: 'outgoing', isContact: false, pendingRequestId: tempId}
         : item
     )));
+    onRequestAdded?.(optimisticReq);
 
     try {
       const res = await api.sendFriendRequest(user.id);
@@ -197,17 +351,22 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
               ...item,
               friendStatus: isNowFriends ? 'friends' : 'outgoing',
               isContact: isNowFriends,
-              pendingRequestId: res.request?.id,
+              pendingRequestId: isNowFriends ? undefined : res.request?.id,
             }
           : item
       )));
-      if (!isNowFriends && res.request && onRequestAdded) {
-        onRequestAdded(res.request);
+      if (isNowFriends) {
+        onOptimisticRemoveRequest?.(tempId, 'outgoing');
+        onOptimisticFriendAccepted?.({...user, isContact: true, friendStatus: 'friends', pendingRequestId: undefined});
+        if (!res.conversation) onFriendsChanged();
+      } else if (res.request) {
+        if (onReplaceRequest) onReplaceRequest(tempId, res.request);
+        else onRequestAdded?.(res.request);
       }
       if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
-      if (isNowFriends) onFriendsChanged();
     } catch (err) {
       // Roll back optimistic state on error
+      onOptimisticRemoveRequest?.(tempId, 'outgoing');
       setResults((prev) => prev.map((item) => (
         item.id === user.id
           ? {...item, friendStatus: prevStatus, isContact: prevIsContact, pendingRequestId: prevPendingId}
@@ -216,7 +375,6 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
       setActionError(err instanceof Error ? err.message : 'Could not send friend request');
     } finally {
       inFlightRef.current.delete(user.id);
-      setBusy(user.id, false);
     }
   };
 
@@ -346,72 +504,20 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
             ) : results.length === 0 ? (
               <div className="py-10 text-center text-sm opacity-65">{isRtl ? 'لم يتم العثور على مستخدمين' : 'No matching users found'}</div>
             ) : (
-              results.map((u) => {
-                const status = u.friendStatus || (u.isContact ? 'friends' : 'none');
-                const isBusy = busyIds.includes(u.id) || Boolean(u.pendingRequestId && busyIds.includes(u.pendingRequestId));
-                return (
-                  <div
-                    key={u.id}
-                    className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
-                        <Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
-                      </button>
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm truncate">{u.contactName || u.displayName}</div>
-                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}</div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {status === 'friends' ? (
-                        <button
-                          type="button"
-                          onClick={() => { onStartChat(u); onClose(); }}
-                          className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
-                        >
-                          <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
-                          <span>{t.startChat}</span>
-                        </button>
-                      ) : status === 'outgoing' ? (
-                        <span className="h-9 px-3.5 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
-                          <Clock className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.pending}</span>
-                        </span>
-                      ) : status === 'incoming' && u.pendingRequestId ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleRespond(u.pendingRequestId!, 'accept', u.id)}
-                            className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
-                          >
-                            {t.acceptRequest}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleRespond(u.pendingRequestId!, 'decline', u.id)}
-                            className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
-                          >
-                            {t.declineRequest}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleSendRequest(u)}
-                          className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
-                        >
-                          <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
-                          <span>{t.addFriend}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
+              results.map((u) => (
+                <PeopleSearchRow
+                  key={u.id}
+                  user={u}
+                  isBusy={busyIds.includes(u.id) || Boolean(u.pendingRequestId && busyIds.includes(u.pendingRequestId))}
+                  isRtl={isRtl}
+                  t={t}
+                  onOpenProfile={onOpenProfile}
+                  onStartChat={onStartChat}
+                  onClose={onClose}
+                  onSendRequest={(target) => void handleSendRequest(target)}
+                  onRespond={(id, action, uid) => void handleRespond(id, action, uid)}
+                />
+              ))
             )
           )}
 
@@ -419,40 +525,16 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
             incomingRequests.length === 0 ? (
               <div className="py-10 text-center text-sm opacity-65">{t.noIncomingRequests}</div>
             ) : (
-              incomingRequests.map((req) => {
-                const isBusy = busyIds.includes(req.id);
-                return (
-                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
-                        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
-                      </button>
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
-                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username}</div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRespond(req.id, 'accept', req.user.id)}
-                        className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
-                      >
-                        {t.acceptRequest}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleRespond(req.id, 'decline', req.user.id)}
-                        className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
-                      >
-                        {t.declineRequest}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+              incomingRequests.map((req) => (
+                <IncomingRequestRow
+                  key={req.id}
+                  req={req}
+                  isBusy={busyIds.includes(req.id)}
+                  t={t}
+                  onOpenProfile={onOpenProfile}
+                  onRespond={(id, action, uid) => void handleRespond(id, action, uid)}
+                />
+              ))
             )
           )}
 
@@ -460,30 +542,17 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
             outgoingRequests.length === 0 ? (
               <div className="py-10 text-center text-sm opacity-65">{t.noOutgoingRequests}</div>
             ) : (
-              outgoingRequests.map((req) => {
-                const isBusy = busyIds.includes(req.id);
-                return (
-                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
-                        <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
-                      </button>
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm truncate">{req.user.displayName}</div>
-                        <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{req.user.username} · {t.pending}</div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleRespond(req.id, 'cancel', req.user.id)}
-                      className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 text-xs font-bold disabled:opacity-50 shrink-0"
-                    >
-                      {t.cancelRequest}
-                    </button>
-                  </div>
-                );
-              })
+              outgoingRequests.map((req) => (
+                <OutgoingRequestRow
+                  key={req.id}
+                  req={req}
+                  isBusy={busyIds.includes(req.id)}
+                  isRtl={isRtl}
+                  t={t}
+                  onOpenProfile={onOpenProfile}
+                  onRespond={(id, action, uid) => void handleRespond(id, action, uid)}
+                />
+              ))
             )
           )}
 
@@ -902,7 +971,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.contactName || u.displayName}</div>
-                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{u.isSyncedContact ? '' : ` · ${u.identifier}`}</div>
+                    <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{!u.isSyncedContact && u.identifier && (u.authMethod !== 'phone' || u.showPhoneNumber === true) ? ` · ${u.identifier}` : ''}</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1089,6 +1158,11 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           <p className="mt-0.5 text-[13px] font-medium text-[#5f6e8d] dark:text-slate-300/80" dir="ltr">
             @{profile.username}
           </p>
+          {profile.authMethod === 'phone' && profile.showPhoneNumber === true && profile.identifier && (
+            <p className="mt-0.5 text-[12px] font-medium text-[#5f6e8d]/85 dark:text-slate-300/70 tabular-nums" dir="ltr">
+              {profile.identifier}
+            </p>
+          )}
           <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
@@ -1474,13 +1548,16 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     localStorage.setItem(key, String(value));
   };
 
-  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean; presenceStatus?: PresenceStatus}) => {
+  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean; showPhoneNumber?: boolean; presenceStatus?: PresenceStatus}) => {
+    const prevUser = user;
     setPrivacyBusy(true);
     setSettingsError('');
+    onUserUpdated({...user, ...patch});
     try {
       const {user: updated} = await api.updateProfile(patch);
       onUserUpdated(updated);
     } catch (error) {
+      onUserUpdated(prevUser);
       setSettingsError(error instanceof Error ? error.message : 'Could not update privacy');
     } finally {
       setPrivacyBusy(false);
@@ -1667,6 +1744,8 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
               <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Eye className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار آخر ظهور' : 'Show last seen'}</span>{toggle(user.showLastSeen !== false, () => void updatePrivacy({showLastSeen: user.showLastSeen === false}), 'Show last seen')}</div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Eye className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار حالة الاتصال' : 'Show online status'}</span>{toggle(user.showOnline !== false, () => void updatePrivacy({showOnline: user.showOnline === false}), 'Show online status')}</div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Phone className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار رقم الهاتف للآخرين' : 'Show phone number to others'}</span>{toggle(user.showPhoneNumber === true, () => void updatePrivacy({showPhoneNumber: user.showPhoneNumber !== true}), isRtl ? 'إظهار رقم الهاتف للآخرين' : 'Show phone number to others')}</div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className="space-y-2.5 px-4 py-3.5">
                 <p className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="h-4 w-4 opacity-65" />{isRtl ? 'تغيير كلمة المرور' : 'Change password'}</p>

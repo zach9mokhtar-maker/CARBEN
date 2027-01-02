@@ -91,6 +91,7 @@ interface StoredUser {
   blockedIds?: string[];
   showLastSeen?: boolean;
   showOnline?: boolean;
+  showPhoneNumber?: boolean;
   presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
@@ -367,11 +368,12 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
 
 let lastCloudSyncAt = 0;
 let syncInProgress: Promise<void> | null = null;
+const READ_CLOUD_SYNC_TTL_MS = 2_500;
 const SEARCH_CLOUD_SYNC_TTL_MS = 15_000;
 
-async function syncFromSupabase(force = true) {
+async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
   if (isDirty || saveInProgress) return;
-  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < SEARCH_CLOUD_SYNC_TTL_MS) {
+  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < ttlMs) {
     return;
   }
   if (syncInProgress) {
@@ -587,10 +589,26 @@ function broadcastToUsers(userIds: string[], event: unknown, excludeUserId?: str
   }
 }
 
-function toPublicUser(u: StoredUser) {
+function normalizeSearchText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function toPublicUser(u: StoredUser, viewerId?: string) {
+  const showPhoneNumber = u.showPhoneNumber === true;
+  const canSeePhone = u.authMethod !== 'phone' || showPhoneNumber || u.id === viewerId;
   return {
     id: u.id,
-    identifier: u.identifier,
+    identifier: canSeePhone ? u.identifier : '',
     authMethod: u.authMethod,
     displayName: u.displayName,
     username: u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`,
@@ -603,6 +621,7 @@ function toPublicUser(u: StoredUser) {
     createdAt: u.createdAt,
     showLastSeen: u.showLastSeen !== false,
     showOnline: u.showOnline !== false,
+    showPhoneNumber,
     presenceStatus: u.presenceStatus || 'available',
   };
 }
@@ -752,7 +771,7 @@ function toFriendRequestDto(req: StoredFriendRequest, viewerId: string) {
     status: req.status,
     createdAt: req.createdAt,
     respondedAt: req.respondedAt,
-    user: toPublicUser(other),
+    user: toPublicUser(other, viewerId),
   };
 }
 
@@ -768,7 +787,7 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
   const members = c.memberIds
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
-    .map(toPublicUser);
+    .map((u) => toPublicUser(u, viewerId));
   const viewer = store.users.find((item) => item.id === viewerId);
   const rawPeer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
   const peerRecord = rawPeer ? store.users.find((item) => item.id === rawPeer.id) : null;
@@ -854,8 +873,15 @@ function sanitizeFileName(raw: string): string {
 const app = express();
 app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const isReadRequest = req.method === 'GET' || req.method === 'HEAD';
   const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
-  await syncFromSupabase(!isFastSearch);
+  if (isFastSearch) {
+    await syncFromSupabase(false, SEARCH_CLOUD_SYNC_TTL_MS);
+  } else if (isReadRequest) {
+    await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
+  } else {
+    await syncFromSupabase(true);
+  }
 
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
@@ -1083,7 +1109,7 @@ app.post('/api/auth/register', async (req, res) => {
   await flushSaveToSupabase().catch(() => {});
 
   const token = signToken(user.id);
-  res.status(201).json({token, user: toPublicUser(user), contactIds: user.contactIds});
+  res.status(201).json({token, user: toPublicUser(user, user.id), contactIds: user.contactIds});
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -1106,12 +1132,12 @@ app.post('/api/auth/login', (req, res) => {
   scheduleSave();
 
   const token = signToken(user.id);
-  res.json({token, user: toPublicUser(user), contactIds: user.contactIds});
+  res.json({token, user: toPublicUser(user, user.id), contactIds: user.contactIds});
 });
 
 app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
-  res.json({user: toPublicUser(user), contactIds: user.contactIds});
+  res.json({user: toPublicUser(user, user.id), contactIds: user.contactIds});
 });
 
 app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) => {
@@ -1161,6 +1187,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   user.avatarUrl = nextAvatarUrl;
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
+  if (typeof req.body?.showPhoneNumber === 'boolean') user.showPhoneNumber = req.body.showPhoneNumber;
   const rawPresenceStatus = req.body?.presenceStatus;
   if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
     user.presenceStatus = rawPresenceStatus;
@@ -1181,7 +1208,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   scheduleSave();
   if (!(await persistChanges(res))) return;
   broadcastPresence(user.id);
-  res.json({user: toPublicUser(user)});
+  res.json({user: toPublicUser(user, user.id)});
 });
 
 app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) => {
@@ -1208,7 +1235,7 @@ app.get('/api/blocked', authMiddleware, (req: AuthedRequest, res) => {
   const blocked = (user.blockedIds || [])
     .map((id) => store.users.find((item) => item.id === id))
     .filter((item): item is StoredUser => Boolean(item))
-    .map(toPublicUser);
+    .map((item) => toPublicUser(item, user.id));
   res.json({users: blocked});
 });
 
@@ -1240,7 +1267,7 @@ app.get('/api/user/:id/profile', authMiddleware, (req: AuthedRequest, res) => {
   }
   const viewer = store.users.find((item) => item.id === req.userId)!;
   res.json({
-    user: toPublicUser(target),
+    user: toPublicUser(target, viewer.id),
     blockedByMe: (viewer.blockedIds || []).includes(target.id),
     blockedByThem: (target.blockedIds || []).includes(viewer.id),
   });
@@ -1269,8 +1296,7 @@ app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, re
 
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
   const rawQ = typeof req.query.q === 'string' ? req.query.q : '';
-  const qNormalized = rawQ.trim().replace(/^@+/, '').toLowerCase();
-  const qRawLower = rawQ.trim().toLowerCase();
+  const qNormalized = normalizeSearchText(rawQ);
   const qDigits = qNormalized.replace(/\D/g, '');
   const scope = req.query.scope === 'discover' ? 'discover' : 'known';
   const me = store.users.find((u) => u.id === req.userId)!;
@@ -1281,16 +1307,14 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
     return;
   }
 
-  const getRank = (u: StoredUser, username: string, synced?: SyncedPhoneContact): number => {
+  const getRank = (usernameNorm: string, displayNorm: string, syncedNorm: string): number => {
     if (!qNormalized) return 5;
-    const display = u.displayName.toLowerCase();
-    const syncedName = synced?.name.toLowerCase() || '';
-    if (username === qNormalized) return 0;
-    if (username.startsWith(qNormalized)) return 1;
-    if (display === qNormalized || display === qRawLower) return 2;
-    if (display.startsWith(qNormalized) || display.startsWith(qRawLower)) return 3;
-    if (syncedName && (syncedName === qNormalized || syncedName.startsWith(qNormalized))) return 3;
-    if (username.includes(qNormalized) || display.includes(qNormalized)) return 4;
+    if (usernameNorm === qNormalized) return 0;
+    if (usernameNorm.startsWith(qNormalized)) return 1;
+    if (displayNorm === qNormalized) return 2;
+    if (displayNorm.startsWith(qNormalized)) return 3;
+    if (syncedNorm && (syncedNorm === qNormalized || syncedNorm.startsWith(qNormalized))) return 3;
+    if (usernameNorm.includes(qNormalized) || displayNorm.includes(qNormalized) || (syncedNorm && syncedNorm.includes(qNormalized))) return 4;
     return 5;
   };
 
@@ -1299,17 +1323,21 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
     .filter((u) => !usersBlockEachOther(me.id, u.id))
     .filter((u) => (scope === 'discover' ? true : knownIds.has(u.id)))
     .map((u) => {
-      const username = (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase();
+      const usernameNorm = normalizeSearchText(u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`);
+      const displayNorm = normalizeSearchText(u.displayName);
       const synced = getSyncedContactForUser(me, u);
+      const syncedNorm = synced ? normalizeSearchText(synced.name) : '';
+      const isKnown = knownIds.has(u.id);
+      const canMatchPhone = u.authMethod !== 'phone' || u.showPhoneNumber === true || isKnown;
       let matched = !qNormalized;
       if (!matched) {
-        if (username.includes(qNormalized)) matched = true;
-        else if (u.displayName.toLowerCase().includes(qNormalized) || u.displayName.toLowerCase().includes(qRawLower)) matched = true;
-        else if (synced && (synced.name.toLowerCase().includes(qNormalized) || synced.name.toLowerCase().includes(qRawLower))) matched = true;
-        else if (scope === 'known' && u.identifier.toLowerCase().includes(qRawLower)) matched = true;
-        else if (u.authMethod === 'phone' && qDigits.length >= 4 && u.identifier.replace(/\D/g, '').includes(qDigits)) matched = true;
+        if (usernameNorm.includes(qNormalized)) matched = true;
+        else if (displayNorm.includes(qNormalized)) matched = true;
+        else if (syncedNorm && syncedNorm.includes(qNormalized)) matched = true;
+        else if (scope === 'known' && canMatchPhone && u.identifier.toLowerCase().includes(qNormalized)) matched = true;
+        else if (u.authMethod === 'phone' && canMatchPhone && qDigits.length >= 4 && u.identifier.replace(/\D/g, '').includes(qDigits)) matched = true;
       }
-      return matched ? {user: u, synced, rank: getRank(u, username, synced)} : null;
+      return matched ? {user: u, synced, rank: getRank(usernameNorm, displayNorm, syncedNorm)} : null;
     })
     .filter((item): item is {user: StoredUser; synced: SyncedPhoneContact | undefined; rank: number} => Boolean(item))
     .sort((a, b) => a.rank - b.rank || a.user.displayName.localeCompare(b.user.displayName))
@@ -1317,7 +1345,7 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
     .map(({user: u, synced}) => {
       const relation = getFriendRelation(me, u);
       return {
-        ...toPublicUser(u),
+        ...toPublicUser(u, me.id),
         isContact: knownIds.has(u.id),
         contactName: synced?.name,
         isSyncedContact: Boolean(synced),
@@ -1338,7 +1366,7 @@ app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {
     .map((u) => {
       const synced = getSyncedContactForUser(me, u);
       return {
-        ...toPublicUser(u),
+        ...toPublicUser(u, me.id),
         isContact: true,
         contactName: synced?.name,
         isSyncedContact: Boolean(synced),

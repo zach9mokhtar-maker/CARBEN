@@ -115,7 +115,22 @@ function samePublicUser(left: PublicUser, right: PublicUser): boolean {
     left.online === right.online && left.lastSeen === right.lastSeen && left.createdAt === right.createdAt &&
     left.isContact === right.isContact && left.contactName === right.contactName &&
     left.isSyncedContact === right.isSyncedContact && left.showLastSeen === right.showLastSeen &&
-    left.showOnline === right.showOnline && left.presenceStatus === right.presenceStatus;
+    left.showOnline === right.showOnline && left.showPhoneNumber === right.showPhoneNumber &&
+    left.presenceStatus === right.presenceStatus;
+}
+
+function sameFriendRequests(left: FriendRequest[], right: FriendRequest[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (
+      left[i].id !== right[i].id ||
+      left[i].status !== right[i].status ||
+      !samePublicUser(left[i].user, right[i].user)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sameMessages(left: Message[], right: Message[]): boolean {
@@ -456,8 +471,8 @@ export default function App() {
     if (!getAuthToken()) return;
     try {
       const {incoming, outgoing} = await api.getFriendRequests();
-      setIncomingRequests(incoming);
-      setOutgoingRequests(outgoing);
+      setIncomingRequests((prev) => (sameFriendRequests(prev, incoming) ? prev : incoming));
+      setOutgoingRequests((prev) => (sameFriendRequests(prev, outgoing) ? prev : outgoing));
     } catch {
       // ignore transient network errors
     }
@@ -1186,6 +1201,7 @@ export default function App() {
   }, [loadConversations, loadFriendRequests]);
 
   // Keep signaling on a short HTTP poll so it does not wait for chat synchronization.
+  const hasActiveCall = Boolean(activeCall);
   useEffect(() => {
     if (!currentUser) return;
     let inFlight = false;
@@ -1217,9 +1233,9 @@ export default function App() {
       }
     };
     void pollSignals();
-    const interval = setInterval(pollSignals, 1000);
+    const interval = setInterval(pollSignals, hasActiveCall ? 1000 : 2500);
     return () => clearInterval(interval);
-  }, [currentUser, flushOutboundCallSignals, handleCallSignalEvent]);
+  }, [hasActiveCall, currentUser, flushOutboundCallSignals, handleCallSignalEvent]);
 
   // Hydrate cached messages from IndexedDB on login/reload for instant 0ms chat opening
   useEffect(() => {
@@ -1297,9 +1313,9 @@ export default function App() {
       }
     };
     void syncNow();
-    const interval = setInterval(syncNow, 2000);
+    const interval = setInterval(syncNow, 3500);
     return () => clearInterval(interval);
-}, [applyPolledConversations, currentUser, loadFriendRequests, loadStories, prefetchTopConversations]);
+  }, [applyPolledConversations, currentUser, loadFriendRequests, loadStories, prefetchTopConversations]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -2441,6 +2457,7 @@ export default function App() {
         open={showPeople}
         t={t}
         isRtl={isRtl}
+        currentUserId={currentUser?.id}
         incomingRequests={incomingRequests}
         outgoingRequests={outgoingRequests}
         onClose={() => setShowPeople(false)}
@@ -2451,7 +2468,13 @@ export default function App() {
           void loadConversations();
         }}
         onRequestAdded={(req) => {
-          setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
+          setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id && item.toUserId !== req.toUserId)]);
+        }}
+        onReplaceRequest={(tempId, realReq) => {
+          setOutgoingRequests((prev) => {
+            const without = prev.filter((item) => item.id !== tempId && item.id !== realReq.id);
+            return [realReq, ...without];
+          });
         }}
         onOptimisticRemoveRequest={(requestId, list) => {
           let removed: FriendRequest | undefined;
