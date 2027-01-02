@@ -99,6 +99,7 @@ const DELETED_CHATS_STORAGE_KEY = 'corben_hidden_chats';
 const POLL_ACTION_COOLDOWN_MS = 2500;
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
 const DELETED_STORIES_STORAGE_KEY = 'corben_deleted_stories';
+const CACHED_STORIES_STORAGE_KEY = 'corben_cached_stories';
 const CANCELED_REQUESTS_STORAGE_KEY = 'corben_canceled_requests';
 const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
 
@@ -145,6 +146,44 @@ function saveTombstoneSet(key: string, set: Set<string>): void {
   try {
     const arr = Array.from(set).slice(-5000);
     localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadCachedStories(): Story[] {
+  try {
+    const raw = localStorage.getItem(CACHED_STORIES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const now = Date.now();
+    const deletedSet = loadTombstoneSet(DELETED_STORIES_STORAGE_KEY);
+    return parsed.filter((item): item is Story => {
+      if (!item || typeof item !== 'object') return false;
+      const story = item as Story;
+      if (typeof story.id !== 'string' || !story.id || story.id.startsWith('optimistic-')) return false;
+      if (deletedSet.has(story.id)) return false;
+      if (typeof story.expiresAt === 'number' && story.expiresAt <= now) return false;
+      if (story.attachment?.url?.startsWith('blob:') || story.audioAttachment?.url?.startsWith('blob:')) return false;
+      return true;
+    });
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedStories(list: Story[], deletedIds: Set<string>): void {
+  try {
+    const now = Date.now();
+    const persistable = list.filter((story) => {
+      if (!story || typeof story.id !== 'string' || !story.id || story.id.startsWith('optimistic-')) return false;
+      if (deletedIds.has(String(story.id))) return false;
+      if (typeof story.expiresAt === 'number' && story.expiresAt <= now) return false;
+      if (story.attachment?.url?.startsWith('blob:') || story.audioAttachment?.url?.startsWith('blob:')) return false;
+      return true;
+    });
+    localStorage.setItem(CACHED_STORIES_STORAGE_KEY, JSON.stringify(persistable));
   } catch {
     // ignore storage quota errors
   }
@@ -613,7 +652,7 @@ export default function App() {
     }
   });
   const [loadedConvIds, setLoadedConvIds] = useState<Set<string>>(() => new Set());
-  const [stories, setStories] = useState<Story[]>([]);
+  const [stories, setStories] = useState<Story[]>(() => loadCachedStories());
   const [storyOverlayOpen, setStoryOverlayOpen] = useState(false);
   const deletedStoryIdsRef = useRef<Set<string>>(loadTombstoneSet(DELETED_STORIES_STORAGE_KEY));
   const pendingStoriesRef = useRef(new Map<string, Story>());
@@ -1618,6 +1657,7 @@ export default function App() {
       setCurrentUser(null);
       localStorage.removeItem('corben_cached_user_v1');
       localStorage.removeItem('corben_cached_convs_v1');
+      localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
       return;
     }
     tokenRef.current = savedToken;
@@ -1655,6 +1695,8 @@ export default function App() {
           setCurrentUser(null);
           localStorage.removeItem('corben_cached_user_v1');
           localStorage.removeItem('corben_cached_convs_v1');
+          localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
+          setStories([]);
           setView('auth');
         }
       }
@@ -1868,11 +1910,13 @@ export default function App() {
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
     localStorage.removeItem('corben_cached_convs_v1');
+    localStorage.removeItem(CACHED_STORIES_STORAGE_KEY);
     localStorage.removeItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
     localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
     localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
     localStorage.removeItem(DELETED_STORIES_STORAGE_KEY);
     localStorage.removeItem(CANCELED_REQUESTS_STORAGE_KEY);
+    setStories([]);
     setView('auth');
   }, [cleanupCallMedia]);
 
@@ -2843,7 +2887,10 @@ export default function App() {
   }, [activeConvId, beginMutation, conversations, endMutation, exitChatSelectionMode, loadConversations, selectedChatIds, tombstoneChatIds, unpinLocalConversations]);
 
   const activeConv = useMemo(
-    () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
+    () =>
+      conversations.find((c) => c.id === activeConvId) ||
+      (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null) ||
+      (lockedActiveConvRef.current?.id === activeConvId ? lockedActiveConvRef.current : null),
     [conversations, activeConvId, activeConvSnapshot],
   );
   const activeMessages = useMemo(() => {
@@ -3071,7 +3118,11 @@ export default function App() {
     for (const [clientId, story] of pendingStoriesRef.current) {
       if (String(story.id) === deletedId) pendingStoriesRef.current.delete(clientId);
     }
-    setStories((previous) => previous.filter((story) => String(story.id) !== deletedId));
+    setStories((previous) => {
+      const next = previous.filter((story) => String(story.id) !== deletedId);
+      if (currentUserIdRef.current) saveCachedStories(next, deletedStoryIdsRef.current);
+      return next;
+    });
   }, []);
   const handleStoryDeleteFailed = useCallback((story: Story) => {
     deletedStoryIdsRef.current.delete(String(story.id));
@@ -3081,10 +3132,18 @@ export default function App() {
       : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
     void loadStories();
   }, [loadStories]);
-  const visibleStories = useMemo(
-    () => stories.filter((story) => !deletedStoryIdsRef.current.has(String(story.id))),
-    [stories],
-  );
+  useEffect(() => {
+    if (!currentUser) return;
+    saveCachedStories(stories, deletedStoryIdsRef.current);
+  }, [currentUser, stories]);
+  const visibleStories = useMemo(() => {
+    const now = Date.now();
+    return stories.filter(
+      (story) =>
+        !deletedStoryIdsRef.current.has(String(story.id)) &&
+        (typeof story.expiresAt !== 'number' || story.expiresAt > now),
+    );
+  }, [stories]);
   const applyLanguage = useCallback((nextLang: string) => {
     const nextOption = getLanguageOption(nextLang);
     document.documentElement.lang = nextOption.code;
@@ -3193,14 +3252,14 @@ export default function App() {
 
   return (
     <div
-      className={`h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col lg:flex-row overflow-hidden overflow-x-hidden ${
+      className={`h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col md:flex-row overflow-hidden overflow-x-hidden ${
         isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
       }`}
     >
       {/* Left/Start Sidebar — Chats List (exact CORBEN screenshot 9 & 10 styling!) */}
       <section
-        className={`relative flex flex-col flex-1 lg:flex-none min-h-0 h-full w-full lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
-          activeConv ? 'hidden lg:flex' : 'flex'
+        className={`relative flex-col flex-1 md:flex-none min-h-0 h-full w-full md:w-[340px] lg:w-[390px] xl:w-[420px] shrink-0 border-e border-black/8 dark:border-white/10 ${
+          activeConvId ? 'hidden md:flex' : 'flex'
         } ${isDark ? 'corben-dark-canvas' : 'corben-light-canvas'}`}
       >
         {/* Atmospheric Metallic Header */}
@@ -3281,7 +3340,7 @@ export default function App() {
                     setDrawerOpen(false);
                     void loadConversations();
                   }}
-                  className="relative z-20 flex items-center gap-2 min-w-0 rounded-2xl py-1 px-1.5 -ms-1 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                  className="relative z-20 flex items-center gap-2 min-w-0 rounded-2xl py-1 px-1.5 -ms-1 md:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
                   aria-label="CORBEN Home"
                   title="تحديث والعودة إلى الرئيسية"
                 >
@@ -3621,7 +3680,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 w-full max-w-full overflow-x-hidden ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 w-full max-w-full overflow-x-hidden ${activeConvId ? 'flex' : 'hidden md:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
@@ -3853,7 +3912,7 @@ export default function App() {
             await api.addContact(u.id);
           }
         }}
-        stories={stories}
+        stories={visibleStories}
         optimisticContacts={optimisticContacts}
         onOpenProfile={setProfileViewer}
       />

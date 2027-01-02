@@ -736,19 +736,19 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       {composerOpen && (
         <div
           ref={composerSheetSwipe.backdropRef}
-          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#10182f]/55 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] sm:p-5"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#090d1c]/70 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] md:p-6"
           onClick={() => { stopCamera(); setComposerOpen(false); }}
         >
           <section
             ref={composerSheetSwipe.sheetRef}
             {...composerSheetSwipe.handlers}
-            className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[22px] sm:rounded-[22px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe touch-pan-y will-change-transform"
+            className="corben-sheet-panel relative flex flex-col w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#edf0f6]/95 text-[#141d3c] dark:bg-[#141d3c]/95 dark:text-white touch-pan-y will-change-transform"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="mx-auto mt-2.5 h-1.5 w-11 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 sm:hidden" />
+            <div className="mx-auto mt-2.5 h-1.5 w-11 shrink-0 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 md:hidden" />
             <header
               {...composerTabSwipe.handlers}
-              className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90"
+              className="shrink-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 pt-safe md:pt-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90"
             >
               <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={t.close} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
               <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
@@ -763,7 +763,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
             <div
               ref={composerTabSwipe.containerRef}
               {...composerTabSwipe.handlers}
-              className="space-y-4 p-4 sm:p-5 will-change-transform"
+              className="flex-1 overflow-y-auto corben-scroll space-y-4 p-4 sm:p-5 pb-safe will-change-transform"
             >
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -1075,30 +1075,38 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       )}
 
       {cameraOpen && (
-        <div className="fixed inset-0 z-[100] flex flex-col justify-between bg-[#090d1c] text-white">
-          <video ref={cameraVideoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/65" />
-          <header className="relative z-10 flex items-center justify-between p-4 pt-safe">
-            <span className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold backdrop-blur-xl">{isRtl ? 'كاميرا مباشرة' : 'Live camera'}</span>
-            <button type="button" onClick={stopCamera} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><X className="h-5 w-5" /></button>
-          </header>
-          <div className="relative z-10 flex items-center justify-center gap-4 p-6 pb-safe">
-            <button type="button" onClick={() => void switchCameraFacing()} aria-label={isRtl ? 'تبديل الكاميرا' : 'Switch Front/Back Camera'} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><span className="text-[10px] font-bold">{cameraFacing === 'user' ? 'BACK' : 'FRONT'}</span></button>
-            <button type="button" onClick={() => void captureCameraPhoto()} disabled={cameraRecording} className="rounded-full border border-white/70 bg-white/20 px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] disabled:opacity-50">{isRtl ? 'التقط صورة' : 'Capture Photo'}</button>
-            <button type="button" onClick={toggleCameraVideoRecording} className={`rounded-full border px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] ${cameraRecording ? 'border-rose-300 bg-rose-500/80' : 'border-white/25 bg-white/15'}`}>{cameraRecording ? (isRtl ? 'إيقاف الفيديو' : 'Stop Video') : (isRtl ? 'تسجيل فيديو' : 'Record Video')}</button>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#090d1c]/85 p-0 md:p-6 backdrop-blur-md">
+          <div className="relative flex flex-col justify-between w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#090d1c] text-white">
+            <video ref={cameraVideoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/65" />
+            <header className="relative z-10 flex items-center justify-between p-4 pt-safe">
+              <span className="rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold backdrop-blur-xl">{isRtl ? 'كاميرا مباشرة' : 'Live camera'}</span>
+              <button type="button" onClick={stopCamera} aria-label={isRtl ? 'إغلاق' : 'Close'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><X className="h-5 w-5" /></button>
+            </header>
+            <div className="relative z-10 flex items-center justify-center gap-4 p-6 pb-safe">
+              <button type="button" onClick={() => void switchCameraFacing()} aria-label={isRtl ? 'تبديل الكاميرا' : 'Switch Front/Back Camera'} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-white/15 backdrop-blur-xl"><span className="text-[10px] font-bold">{cameraFacing === 'user' ? 'BACK' : 'FRONT'}</span></button>
+              <button type="button" onClick={() => void captureCameraPhoto()} disabled={cameraRecording} className="rounded-full border border-white/70 bg-white/20 px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] disabled:opacity-50">{isRtl ? 'التقط صورة' : 'Capture Photo'}</button>
+              <button type="button" onClick={toggleCameraVideoRecording} className={`rounded-full border px-5 py-3 text-sm font-bold shadow-xl backdrop-blur-xl active:scale-[0.97] ${cameraRecording ? 'border-rose-300 bg-rose-500/80' : 'border-white/25 bg-white/15'}`}>{cameraRecording ? (isRtl ? 'إيقاف الفيديو' : 'Stop Video') : (isRtl ? 'تسجيل فيديو' : 'Record Video')}</button>
+            </div>
           </div>
         </div>
       )}
 
       {selected && viewer && (
         <div
+          ref={storyViewerSwipe.backdropRef}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#070a16]/85 p-0 md:p-6 backdrop-blur-md transition-opacity duration-200 will-change-[opacity]"
+          onClick={() => setViewer(null)}
+        >
+        <div
           ref={storyViewerSwipe.sheetRef}
           {...storyViewerSwipe.handlers}
-          className="corben-screen-pane fixed inset-0 z-[80] flex flex-col bg-[#141d3c] text-white will-change-transform"
+          className="corben-screen-pane relative flex flex-col w-full h-[100dvh] md:max-w-[420px] md:h-[86vh] md:max-h-[780px] md:rounded-[28px] overflow-hidden md:shadow-2xl md:border md:border-white/10 bg-[#141d3c] text-white will-change-transform"
           onPointerDown={() => setPaused(true)}
           onPointerUp={() => setPaused(false)}
           onPointerCancel={() => setPaused(false)}
           onClick={(event) => {
+            event.stopPropagation();
             if ((event.target as HTMLElement).closest('[data-story-control]')) return;
             const rect = event.currentTarget.getBoundingClientRect();
             moveStory(event.clientX < rect.left + rect.width * 0.38 ? -1 : 1);
@@ -1186,6 +1194,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
 
           <button data-story-control type="button" onClick={() => moveStory(-1)} aria-label="Previous status" className="absolute start-0 top-1/3 bottom-1/3 w-[28%] z-[5] flex items-center justify-start p-3 opacity-0 hover:opacity-100"><ChevronLeft /></button>
           <button data-story-control type="button" onClick={() => moveStory(1)} aria-label="Next status" className="absolute end-0 top-1/3 bottom-1/3 w-[28%] z-[5] flex items-center justify-end p-3 opacity-0 hover:opacity-100"><ChevronRight /></button>
+        </div>
         </div>
       )}
     </>
