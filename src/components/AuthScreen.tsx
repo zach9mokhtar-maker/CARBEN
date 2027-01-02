@@ -236,10 +236,10 @@ return (
 
       {/* Centered Card */}
       <main className="flex-1 w-full flex items-center justify-center px-5 py-8">
-        <div className="corben-auth-card w-full max-w-[420px] rounded-[34px] px-7 py-9 sm:px-8 sm:py-10 flex flex-col items-center text-center">
+        <div className="corben-auth-card w-full max-w-[420px] rounded-[26px] px-7 py-9 sm:px-8 sm:py-10 flex flex-col items-center text-center">
           {/* Navy rounded-square icon badge with pearl corner dot */}
           <div className="relative mb-6">
-            <div className="corben-icon-badge-navy w-[76px] h-[76px] rounded-[24px] flex items-center justify-center text-white">
+            <div className="corben-icon-badge-navy w-[76px] h-[76px] rounded-[22px] flex items-center justify-center text-white">
               {method === 'phone' ? <Phone className="w-8 h-8" strokeWidth={1.8} /> : <Mail className="w-8 h-8" strokeWidth={1.8} />}
             </div>
             <span
@@ -265,7 +265,7 @@ return (
                     setMethod('phone');
                     setError(null);
                   }}
-                  className={`min-h-[44px] rounded-xl flex items-center justify-center gap-2 text-sm font-semibold transition ${
+                  className={`min-h-[44px] rounded-2xl flex items-center justify-center gap-2 text-sm font-semibold transition ${
                     method === 'phone'
                       ? 'bg-[#172041] text-white shadow-md'
                       : 'text-slate-600 dark:text-slate-300 hover:text-[#141d3c] dark:hover:text-white'
@@ -280,7 +280,7 @@ return (
                     setMethod('email');
                     setError(null);
                   }}
-                  className={`min-h-[44px] rounded-xl flex items-center justify-center gap-2 text-sm font-semibold transition ${
+                  className={`min-h-[44px] rounded-2xl flex items-center justify-center gap-2 text-sm font-semibold transition ${
                     method === 'email'
                       ? 'bg-[#172041] text-white shadow-md'
                       : 'text-slate-600 dark:text-slate-300 hover:text-[#141d3c] dark:hover:text-white'
@@ -397,7 +397,7 @@ return (
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
                     placeholder="000000"
-                    className="w-full min-h-[48px] px-4 rounded-xl bg-white dark:bg-[#1c2444] border border-slate-200 dark:border-white/15 text-center text-lg font-extrabold tracking-[0.35em] outline-none focus:border-[#172041]"
+                    className="w-full min-h-[48px] px-4 rounded-2xl bg-white dark:bg-[#1c2444] border border-slate-200 dark:border-white/15 text-center text-lg font-extrabold tracking-[0.35em] outline-none focus:border-[#172041]"
                     autoFocus
                   />
                   <p className="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
@@ -469,7 +469,7 @@ return (
           onClick={() => setShowCountryPicker(false)}
         >
           <div
-            className="w-full sm:max-w-md max-h-[80vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+            className="w-full sm:max-w-md max-h-[80vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -477,13 +477,13 @@ return (
               <h2 className="text-base font-bold">{t.phoneTab}</h2>
               <button
                 onClick={() => setShowCountryPicker(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-3 border-b border-slate-200/70 dark:border-white/10">
-              <div className="flex items-center gap-2 px-3 min-h-[44px] rounded-xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
+              <div className="flex items-center gap-2 px-3 min-h-[44px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
                 <Search className="w-4 h-4 opacity-50" />
                 <input
                   type="text"

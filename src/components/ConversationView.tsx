@@ -103,8 +103,8 @@ function VoiceMessageBubble({message}: {message: Message}) {
   };
 
   return (
-    <div className="min-w-[205px] max-w-[270px]">
-      <div className="flex items-center gap-2.5">
+    <div className="min-w-[220px] max-w-[285px]">
+      <div className="flex items-center gap-2.5 rounded-full bg-white/12 px-2 py-1.5 backdrop-blur-sm dark:bg-black/10">
         <audio
           ref={audioRef}
           src={playbackUrl || undefined}
@@ -123,28 +123,28 @@ function VoiceMessageBubble({message}: {message: Message}) {
           type="button"
           onClick={(event) => void togglePlayback(event)}
           disabled={!playbackUrl}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 transition hover:bg-white/25 dark:bg-black/10 dark:hover:bg-black/15"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/22 shadow-sm transition hover:bg-white/30 active:scale-95 dark:bg-black/15 dark:hover:bg-black/22 disabled:opacity-50"
           aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         >
-          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
         </button>
-        <div className="flex h-8 min-w-0 flex-1 items-center justify-between gap-[2px]" aria-label="Voice message waveform">
+        <div className="relative flex h-8 min-w-0 flex-1 items-center justify-between gap-[2.5px] rounded-full px-1.5" aria-label="Voice message waveform">
           {VOICE_WAVEFORM.map((height, index) => {
             const active = index / VOICE_WAVEFORM.length <= progress;
             return (
               <span
                 key={index}
-                className={`w-1 shrink-0 rounded-full ${playing && active ? 'animate-pulse' : ''}`}
-                style={{height, opacity: active ? 0.95 : 0.32, animationDelay: `${index * 35}ms`}}
+                className={`w-[3px] shrink-0 rounded-full bg-current transition-opacity duration-150 ${playing && active ? 'animate-pulse' : ''}`}
+                style={{height: Math.max(6, Math.round(height * 0.9)), opacity: active ? 0.95 : 0.3, animationDelay: `${index * 35}ms`}}
               />
             );
           })}
         </div>
-        <span className="min-w-10 text-end text-[11px] font-medium tabular-nums opacity-75">
+        <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-center text-[11px] font-semibold tabular-nums opacity-90 dark:bg-black/12">
           {formatAudioDuration(currentTime || duration)}
         </span>
       </div>
-      {playbackError && <p role="alert" className="mt-1 text-[10px] text-rose-600 dark:text-rose-300">{playbackError}</p>}
+      {playbackError && <p role="alert" className="mt-1 px-2 text-[10px] text-rose-600 dark:text-rose-300">{playbackError}</p>}
     </div>
   );
 }
@@ -334,7 +334,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
                   handleDraftChange(draft + emoji);
                   setShowEmoji(false);
                 }}
-                className="w-9 h-9 text-lg rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
+                className="w-9 h-9 text-lg rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
               >
                 {emoji}
               </button>
@@ -401,7 +401,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
               rows={1}
               placeholder={t.messagePlaceholder}
               disabled={isBlocked}
-              className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-2xl bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
+              className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-[24px] bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
             />
             {!isEditing && (
               <button
@@ -863,10 +863,14 @@ export const ConversationView = React.memo(({
                 onTouchCancel={clearLongPress}
               >
                 <div
-                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
+                  className={`max-w-[85%] sm:max-w-[70%] shadow-sm ${
+                    msg.type === 'audio' && msg.attachment?.kind === 'audio' && !msg.text && !quoted
+                      ? 'rounded-[24px] px-2.5 py-2'
+                      : 'rounded-[22px] px-4 py-2.5'
+                  } ${
                     mine
-                      ? 'bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] rounded-ee-md'
-                      : 'bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white rounded-es-md'
+                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[6px]' : 'rounded-br-[6px]'}`
+                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[6px]' : 'rounded-bl-[6px]'}`
                   }`}
                   onClick={(event) => {
                     if (isCallLog) return;
@@ -904,7 +908,7 @@ export const ConversationView = React.memo(({
 
                   {quoted && (
                     <div
-                      className={`mb-2 rounded-lg px-2.5 py-1.5 text-[11px] truncate ${
+                      className={`mb-2 rounded-2xl px-3 py-1.5 text-[11px] truncate ${
                         mine ? 'bg-white/12 dark:bg-black/10' : 'bg-black/5 dark:bg-white/10'
                       }`}
                     >
@@ -926,13 +930,13 @@ export const ConversationView = React.memo(({
                             event.stopPropagation();
                             setLightboxUrl(safeUrl(msg.attachment!.url));
                           }}
-                          className="block overflow-hidden rounded-xl max-w-full"
+                          className="block overflow-hidden rounded-2xl max-w-full"
                         >
                           <img
                             src={safeUrl(msg.attachment.url)}
                             alt={msg.attachment.name}
                             referrerPolicy="no-referrer"
-                            className="max-h-64 w-auto rounded-xl object-cover"
+                            className="max-h-64 w-auto rounded-2xl object-cover"
                           />
                         </button>
                       ) : (
@@ -940,7 +944,7 @@ export const ConversationView = React.memo(({
                           href={safeUrl(msg.attachment.url)}
                           download={msg.attachment.name}
                           onClick={(event) => event.stopPropagation()}
-                          className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition ${
+                          className={`flex items-center gap-3 rounded-2xl px-3.5 py-2.5 transition ${
                             mine ? 'bg-white/10 hover:bg-white/18 dark:bg-black/8' : 'bg-black/5 hover:bg-black/10 dark:bg-white/10'
                           }`}
                         >
@@ -974,7 +978,7 @@ export const ConversationView = React.memo(({
                       composerRef.current?.setDraft('');
                       setReplyTo(msg);
                     }}
-                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
                     title={t.reply}
                     aria-label={t.reply}
                   >
@@ -987,7 +991,7 @@ export const ConversationView = React.memo(({
                         setEditTarget(msg);
                         composerRef.current?.setDraft(msg.text);
                       }}
-                      className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                      className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
                       title={isRtl ? 'تعديل' : 'Edit'}
                       aria-label={isRtl ? 'تعديل' : 'Edit'}
                     >
@@ -1008,7 +1012,7 @@ export const ConversationView = React.memo(({
                           : undefined,
                       })
                     }
-                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
                     title={t.shareExternal}
                     aria-label={t.shareExternal}
                   >
@@ -1019,7 +1023,7 @@ export const ConversationView = React.memo(({
                       const rect = event.currentTarget.getBoundingClientRect();
                       openMessageMenu(msg, rect.left, rect.bottom + 4);
                     }}
-                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition"
+                    className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 transition"
                     title={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
                     aria-label={isRtl ? 'المزيد من الإجراءات' : 'More actions'}
                   >
@@ -1043,7 +1047,7 @@ export const ConversationView = React.memo(({
           style={{left: contextMenu.x, top: contextMenu.y}}
           onClick={(event) => event.stopPropagation()}
         >
-          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); composerRef.current?.setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+          <button role="menuitem" type="button" onClick={() => { setEditTarget(null); composerRef.current?.setDraft(''); setReplyTo(contextMenu.message); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
             <Reply className="w-4 h-4" /> {t.reply}
           </button>
           {contextMenu.message.text && <button
@@ -1072,21 +1076,21 @@ export const ConversationView = React.memo(({
                 setContextMenu(null);
               }
             }}
-            className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm"
+            className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm"
           >
             <Copy className="w-4 h-4" /> {isRtl ? 'نسخ' : t.copyText}
           </button>}
-          <button role="menuitem" type="button" onClick={() => void pasteFromClipboard()} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+          <button role="menuitem" type="button" onClick={() => void pasteFromClipboard()} className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
             <ClipboardPaste className="w-4 h-4" /> {isRtl ? 'لصق' : 'Paste'}
           </button>
           {contextMenu.message.senderId === currentUser.id && contextMenu.message.text && (
-            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); composerRef.current?.setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
+            <button role="menuitem" type="button" onClick={() => { setReplyTo(null); setEditTarget(contextMenu.message); composerRef.current?.setDraft(contextMenu.message.text); setContextMenu(null); }} className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/10 text-sm">
               <Pencil className="w-4 h-4" /> {isRtl ? 'تعديل' : 'Edit'}
             </button>
           )}
           {(contextMenu.message.senderId === currentUser.id ||
             (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id))) && (
-            <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
+            <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
               <Trash2 className="w-4 h-4 shrink-0" />
               <span className="text-start">
                 <span className="block">{deleteEveryoneLabel}</span>
@@ -1094,7 +1098,7 @@ export const ConversationView = React.memo(({
               </span>
             </button>
           )}
-          <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'me')} className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
+          <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'me')} className="w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm">
             <Trash2 className="w-4 h-4 shrink-0" />
             <span>{isRtl ? 'حذف لدي فقط' : 'Delete for me'}</span>
           </button>
@@ -1124,7 +1128,7 @@ export const ConversationView = React.memo(({
               setEditTarget(null);
               setError(null);
             }}
-            className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
+            className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

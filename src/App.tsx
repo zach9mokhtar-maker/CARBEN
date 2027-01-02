@@ -1498,7 +1498,7 @@ export default function App() {
                   setDrawerOpen(false);
                   void loadConversations();
                 }}
-                className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-2xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
                 aria-label="CORBEN Home"
                 title="تحديث والعودة إلى الرئيسية"
               >
@@ -1597,7 +1597,7 @@ export default function App() {
           )}
           {filteredConversations.length === 0 && userSearchResults.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
-              <div className="corben-metal-icon w-16 h-16 rounded-[20px] flex items-center justify-center mb-5">
+              <div className="corben-metal-icon w-16 h-16 rounded-2xl flex items-center justify-center mb-5">
                 <MessageSquare className="w-7 h-7" strokeWidth={2} />
               </div>
               <h2 className="text-lg font-bold mb-2">{t.noChatsTitle}</h2>
@@ -1662,7 +1662,7 @@ export default function App() {
 
           <button
             onClick={() => setFabOpen((v) => !v)}
-            className="corben-metal-icon w-14 h-14 rounded-[18px] flex items-center justify-center shadow-2xl"
+            className="corben-metal-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
             aria-label={fabOpen ? t.close : t.newChat}
           >
             {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
@@ -1671,7 +1671,7 @@ export default function App() {
 
         <nav
           aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[26px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-md dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
+          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[24px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-md dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
         >
           {([
             {id: 'contacts', icon: ContactRound, label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
@@ -1687,7 +1687,7 @@ export default function App() {
                 type="button"
                 onClick={action}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
                   active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
                 } active:scale-[.97]`}
               >

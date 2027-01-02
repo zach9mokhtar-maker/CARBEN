@@ -327,3 +327,9 @@
     transform: translate3d(0, 0, 0);
   }
 }
+
+svg.lucide,
+svg.lucide * {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

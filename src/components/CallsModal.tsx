@@ -137,7 +137,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
         <h2 className="mt-5 text-2xl sm:text-3xl font-bold">{activeCall.peer.displayName}</h2>
         <p className="mt-2 text-sm text-slate-200 tabular-nums">{statusText}</p>
         {activeCall.error && (
-          <p className="mt-3 text-xs text-amber-300 max-w-sm bg-black/35 px-4 py-2 rounded-xl">{activeCall.error}</p>
+          <p className="mt-3 text-xs text-amber-300 max-w-sm bg-black/35 px-4 py-2 rounded-2xl">{activeCall.error}</p>
         )}
       </div>
 

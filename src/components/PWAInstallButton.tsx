@@ -47,14 +47,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({t, variant = 
           onClick={() => setShowIOSGuide(false)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white p-6 shadow-2xl border border-white/10"
+            className="w-full max-w-sm rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white p-6 shadow-2xl border border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-lg font-bold">{t.installApp}</h3>
               <button
                 onClick={() => setShowIOSGuide(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10"
               >
                 <X className="w-4 h-4" />
               </button>

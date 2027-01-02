@@ -191,14 +191,14 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({lang, t, onSt
           onClick={() => setShowTerms(false)}
         >
           <div
-            className="w-full max-w-md rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white p-6 shadow-2xl border border-black/5 dark:border-white/10"
+            className="w-full max-w-md rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white p-6 shadow-2xl border border-black/5 dark:border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-bold">{t.termsFooter}</h2>
               <button
                 onClick={() => setShowTerms(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10"
               >
                 <X className="w-5 h-5" />
               </button>

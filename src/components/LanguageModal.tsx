@@ -19,7 +19,7 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({open, currentLang, 
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white border border-black/5 dark:border-white/10 shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white border border-black/5 dark:border-white/10 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -30,7 +30,7 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({open, currentLang, 
           </div>
           <button
             onClick={onClose}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition"
             aria-label={t.close}
           >
             <X className="w-5 h-5" />

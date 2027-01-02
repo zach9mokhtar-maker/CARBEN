@@ -86,14 +86,14 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={onToggleTheme}
-                  className="corben-metal-icon w-10 h-10 rounded-xl flex items-center justify-center"
+                  className="corben-metal-icon w-10 h-10 rounded-2xl flex items-center justify-center"
                   aria-label={t.theme}
                 >
                   {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 </button>
                 <button
                   onClick={onClose}
-                  className="corben-metal-icon w-10 h-10 rounded-xl flex items-center justify-center"
+                  className="corben-metal-icon w-10 h-10 rounded-2xl flex items-center justify-center"
                   aria-label={t.close}
                 >
                   <X className="w-4 h-4" />

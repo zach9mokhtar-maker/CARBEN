@@ -125,13 +125,13 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-lg font-bold">{t.findPeople}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -282,7 +282,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, o
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <form
         onSubmit={handleCreate}
-        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -291,7 +291,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, o
             <Users className="w-5 h-5 text-[#7261e6]" />
             <h2 className="text-lg font-bold">{t.newGroup}</h2>
           </div>
-          <button type="button" onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button type="button" onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -412,12 +412,12 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-lg font-bold truncate">{conversation.name}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -447,7 +447,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
                     <button
                       key={u.id}
                       onClick={() => handleAdd(u.id)}
-                      className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-start"
+                      className="w-full flex items-center gap-2.5 p-2 rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 text-start"
                     >
                       <Avatar name={u.displayName} color={u.avatarColor} size={32} src={u.avatarUrl} />
                       <span className="text-sm font-medium">{u.displayName}</span>
@@ -475,14 +475,14 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => handleToggleAdmin(m.id)}
-                        className="p-2 rounded-xl hover:bg-black/10 dark:hover:bg-white/10"
+                        className="p-2 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10"
                         title={memberIsAdmin ? t.removeAdmin : t.makeAdmin}
                       >
                         <Shield className={`w-4 h-4 ${memberIsAdmin ? 'text-[#7261e6]' : 'opacity-60'}`} />
                       </button>
                       <button
                         onClick={() => handleRemove(m.id)}
-                        className="p-2 rounded-xl hover:bg-rose-500/15 text-rose-500"
+                        className="p-2 rounded-2xl hover:bg-rose-500/15 text-rose-500"
                         title={t.removeMember}
                       >
                         <UserMinus className="w-4 h-4" />
@@ -570,16 +570,16 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <div><h2 className="text-lg font-bold">{t.contacts}</h2><p className="text-xs opacity-60">{contacts.length} {t.friends}</p></div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => { onClose(); onOpenPeople(); }} className="min-h-10 px-3 rounded-xl bg-[#7261e6] text-white flex items-center gap-2 text-sm font-bold">
+            <button type="button" onClick={() => { onClose(); onOpenPeople(); }} className="min-h-10 px-3 rounded-2xl bg-[#7261e6] text-white flex items-center gap-2 text-sm font-bold">
               <UserPlus className="w-4 h-4" /><span>{t.addFriend}</span>
             </button>
-            <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10" aria-label={t.close}>
+            <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10" aria-label={t.close}>
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -734,7 +734,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`${profile.displayName}'s profile`}
-        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[30px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[30px] animate-sheet-in"
+        className="w-full max-h-[92vh] overflow-y-auto rounded-t-[22px] border border-white/65 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-md sm:rounded-[22px] animate-sheet-in"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">
@@ -763,9 +763,9 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           {sharedMedia.length ? (
             <div className="grid grid-cols-4 gap-2">
               {sharedMedia.slice(0, 4).map((item) => item.kind === 'image' ? (
-                <img key={item.id} src={safeUrl(item.url)} alt={item.name} className="aspect-square w-full rounded-xl object-cover" />
+                <img key={item.id} src={safeUrl(item.url)} alt={item.name} className="aspect-square w-full rounded-2xl object-cover" />
               ) : item.kind === 'video' ? (
-                <video key={item.id} src={safeUrl(item.url)} className="aspect-square w-full rounded-xl object-cover" muted playsInline />
+                <video key={item.id} src={safeUrl(item.url)} className="aspect-square w-full rounded-2xl object-cover" muted playsInline />
               ) : null)}
             </div>
           ) : <p className="rounded-2xl bg-white/45 p-3 text-xs opacity-55 dark:bg-white/[.04]">No shared media yet.</p>}
@@ -810,12 +810,12 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-lg font-bold">{t.calls}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1109,7 +1109,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   );
   const heading = (Icon: typeof BellRing, title: string) => (
     <h3 className="flex items-center gap-2 px-1 pb-2 text-xs font-bold uppercase tracking-[.12em] text-[#52607f] dark:text-slate-300">
-      <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/80 bg-gradient-to-br from-white to-[#dce2ee] text-[#1f2c56] shadow-sm dark:border-white/15 dark:from-[#435074] dark:to-[#1f2c56] dark:text-white"><Icon className="h-4 w-4" /></span>
+      <span className="flex h-7 w-7 items-center justify-center rounded-2xl border border-white/80 bg-gradient-to-br from-white to-[#dce2ee] text-[#1f2c56] shadow-sm dark:border-white/15 dark:from-[#435074] dark:to-[#1f2c56] dark:text-white"><Icon className="h-4 w-4" /></span>
       {title}
     </h3>
   );
@@ -1119,13 +1119,13 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
       <form
         onSubmit={handleSave}
         inert={!open}
-        className="w-full max-h-[94vh] overflow-hidden rounded-t-[30px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[30px]"
+        className="w-full max-h-[94vh] overflow-hidden rounded-t-[22px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[22px]"
         style={{transform: visible ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 18px, 0) scale(0.985)', opacity: visible ? 1 : 0, transition: 'transform 160ms ease, opacity 160ms ease', willChange: 'transform, opacity'}}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
           <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693]">CORBEN</p><h2 className="mt-0.5 text-lg font-bold">{t.settings}</h2></div>
-          <button type="button" onClick={onClose} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button type="button" onClick={onClose} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1209,17 +1209,17 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className="space-y-2.5 px-4 py-3.5">
                 <p className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="h-4 w-4 opacity-65" />{isRtl ? 'تغيير كلمة المرور' : 'Change password'}</p>
-                <input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الحالية' : 'Current password'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
-                <input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الجديدة (٨ أحرف على الأقل)' : 'New password (at least 8 characters)'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
-                <button type="button" disabled={passwordBusy || !currentPassword || newPassword.length < 8} onClick={() => void changePassword()} className="corben-metal-btn rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-50">{isRtl ? 'حفظ كلمة المرور' : 'Update password'}</button>
+                <input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الحالية' : 'Current password'} className="w-full rounded-2xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                <input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder={isRtl ? 'كلمة المرور الجديدة (٨ أحرف على الأقل)' : 'New password (at least 8 characters)'} className="w-full rounded-2xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                <button type="button" disabled={passwordBusy || !currentPassword || newPassword.length < 8} onClick={() => void changePassword()} className="corben-metal-btn rounded-2xl px-4 py-2 text-xs font-bold disabled:opacity-50">{isRtl ? 'حفظ كلمة المرور' : 'Update password'}</button>
                 {passwordMessage && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{passwordMessage}</p>}
               </div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className="space-y-2.5 px-4 py-3.5">
                 <p className="text-sm font-semibold">{isRtl ? 'المستخدمون المحظورون' : 'Blocked users'}</p>
-                <input value={blockQuery} onChange={(event) => setBlockQuery(event.target.value)} placeholder={isRtl ? 'ابحث بالاسم أو البريد أو الهاتف' : 'Search by name, email or phone'} className="w-full rounded-xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
-                {blockResults.map((candidate) => <button key={candidate.id} type="button" onClick={() => void toggleBlock(candidate, false)} className="flex w-full items-center justify-between rounded-xl bg-white/60 px-3 py-2 text-start text-sm dark:bg-white/5"><span>{candidate.displayName}</span><span className="text-xs font-bold opacity-60">{isRtl ? 'حظر' : 'Block'}</span></button>)}
-                {blockedUsers.map((candidate) => <div key={candidate.id} className="flex items-center justify-between rounded-xl bg-white/60 px-3 py-2 text-sm dark:bg-white/5"><span>{candidate.displayName}</span><button type="button" onClick={() => void toggleBlock(candidate, true)} className="text-xs font-bold underline opacity-65">{isRtl ? 'إلغاء الحظر' : 'Unblock'}</button></div>)}
+                <input value={blockQuery} onChange={(event) => setBlockQuery(event.target.value)} placeholder={isRtl ? 'ابحث بالاسم أو البريد أو الهاتف' : 'Search by name, email or phone'} className="w-full rounded-2xl border border-[#1f2c56]/10 bg-white/80 px-3 py-2.5 text-sm outline-none dark:border-white/10 dark:bg-[#10182f]/70" />
+                {blockResults.map((candidate) => <button key={candidate.id} type="button" onClick={() => void toggleBlock(candidate, false)} className="flex w-full items-center justify-between rounded-2xl bg-white/60 px-3 py-2 text-start text-sm dark:bg-white/5"><span>{candidate.displayName}</span><span className="text-xs font-bold opacity-60">{isRtl ? 'حظر' : 'Block'}</span></button>)}
+                {blockedUsers.map((candidate) => <div key={candidate.id} className="flex items-center justify-between rounded-2xl bg-white/60 px-3 py-2 text-sm dark:bg-white/5"><span>{candidate.displayName}</span><button type="button" onClick={() => void toggleBlock(candidate, true)} className="text-xs font-bold underline opacity-65">{isRtl ? 'إلغاء الحظر' : 'Unblock'}</button></div>)}
               </div>
             </div>
           </section>
@@ -1228,16 +1228,16 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
             {heading(Database, isRtl ? 'البيانات والتخزين' : 'Data & Storage')}
             <div className={`${sectionClass} flex items-center justify-between gap-3 px-4 py-3.5`}>
               <div><p className="text-sm font-semibold">{isRtl ? 'حجم ذاكرة التخزين المؤقت' : 'Cache size'}</p><p className="mt-1 text-xs opacity-60">{cacheBytes < 1024 ? `${cacheBytes} B` : `${(cacheBytes / 1024).toFixed(1)} KB`}</p></div>
-              <button type="button" onClick={() => void clearCache()} className="corben-metal-btn rounded-xl px-3 py-2 text-xs font-bold">{cleared ? (isRtl ? 'تم المسح' : 'Cleared') : (isRtl ? 'مسح ذاكرة التخزين' : 'Clear cache')}</button>
+              <button type="button" onClick={() => void clearCache()} className="corben-metal-btn rounded-2xl px-3 py-2 text-xs font-bold">{cleared ? (isRtl ? 'تم المسح' : 'Cleared') : (isRtl ? 'مسح ذاكرة التخزين' : 'Clear cache')}</button>
             </div>
           </section>
 
           <section>
             {heading(Palette, isRtl ? 'المظهر' : 'Appearance')}
             <div className={sectionClass}>
-              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Moon className="h-4 w-4 opacity-65" />{isRtl ? 'السمة' : 'Theme'}</span><button type="button" onClick={onToggleTheme} className="corben-metal-btn rounded-xl px-3 py-2 text-xs font-bold">{theme === 'dark' ? t.darkMode : t.lightMode}</button></div>
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Moon className="h-4 w-4 opacity-65" />{isRtl ? 'السمة' : 'Theme'}</span><button type="button" onClick={onToggleTheme} className="corben-metal-btn rounded-2xl px-3 py-2 text-xs font-bold">{theme === 'dark' ? t.darkMode : t.lightMode}</button></div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
-              <label className={`${itemClass} justify-between text-sm font-medium`}><span>{isRtl ? 'حجم خط الرسائل' : 'Message font size'}</span><select value={fontSize} onChange={(event) => { setFontSize(event.target.value); localStorage.setItem('corben_message_font_size', event.target.value); document.documentElement.style.setProperty('--corben-message-font-size', `${event.target.value}px`); }} className="rounded-lg border border-[#1f2c56]/10 bg-white/80 px-2 py-1.5 text-xs dark:border-white/10 dark:bg-[#10182f]"><option value="14">Small</option><option value="16">Default</option><option value="18">Large</option></select></label>
+              <label className={`${itemClass} justify-between text-sm font-medium`}><span>{isRtl ? 'حجم خط الرسائل' : 'Message font size'}</span><select value={fontSize} onChange={(event) => { setFontSize(event.target.value); localStorage.setItem('corben_message_font_size', event.target.value); document.documentElement.style.setProperty('--corben-message-font-size', `${event.target.value}px`); }} className="rounded-2xl border border-[#1f2c56]/10 bg-white/80 px-2 py-1.5 text-xs dark:border-white/10 dark:bg-[#10182f]"><option value="14">Small</option><option value="16">Default</option><option value="18">Large</option></select></label>
             </div>
           </section>
 
@@ -1293,8 +1293,8 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
       </form>
       {infoModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#10182f]/45 p-4" onClick={() => setInfoModal(null)}>
-          <section className="w-full max-w-sm rounded-[24px] border border-white/70 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between"><h3 className="font-bold">{infoModal === 'faq' ? (isRtl ? 'الأسئلة الشائعة من CORBEN' : 'CORBEN FAQ') : (isRtl ? 'ميزات CORBEN' : 'CORBEN Features')}</h3><button type="button" onClick={() => setInfoModal(null)} className="rounded-lg p-2 hover:bg-black/5 dark:hover:bg-white/10"><X className="h-4 w-4" /></button></div>
+          <section className="w-full max-w-sm rounded-[22px] border border-white/70 bg-[#edf0f6]/95 p-5 text-[#141d3c] shadow-2xl dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-4 flex items-center justify-between"><h3 className="font-bold">{infoModal === 'faq' ? (isRtl ? 'الأسئلة الشائعة من CORBEN' : 'CORBEN FAQ') : (isRtl ? 'ميزات CORBEN' : 'CORBEN Features')}</h3><button type="button" onClick={() => setInfoModal(null)} className="rounded-2xl p-2 hover:bg-black/5 dark:hover:bg-white/10"><X className="h-4 w-4" /></button></div>
             {infoModal === 'faq' ? <div className="space-y-3 text-sm"><p><strong>{isRtl ? 'كيف أبدأ محادثة؟' : 'How do I start a chat?'}</strong><br />{isRtl ? 'استخدم البحث عن الأشخاص أو زر المحادثة الجديدة.' : 'Use Find People or the new chat button.'}</p><p><strong>{isRtl ? 'كم تبقى الحالة؟' : 'How long do stories last?'}</strong><br />{isRtl ? 'تنتهي الحالات تلقائياً بعد ٢٤ ساعة.' : 'Stories expire automatically after 24 hours.'}</p><p><strong>{isRtl ? 'كيف أغيّر الخصوصية؟' : 'How do I change privacy?'}</strong><br />{isRtl ? 'عدّل خيارات آخر ظهور والاتصال أعلاه.' : 'Adjust last seen and online controls above.'}</p></div> : <div className="space-y-2 text-sm"><p>{isRtl ? 'محادثات مباشرة وجماعية مع إيصالات القراءة.' : 'Direct and group chats with read receipts.'}</p><p>{isRtl ? 'حالات صور وفيديو ونص تنتهي خلال ٢٤ ساعة.' : 'Photo, video, and text stories that expire in 24 hours.'}</p><p>{isRtl ? 'مكالمات صوت وفيديو مع اتصال مشفر.' : 'Voice and video calls with peer-to-peer media.'}</p><p>{isRtl ? 'بحث جهات الاتصال وإعدادات خصوصية قابلة للتحكم.' : 'Contact discovery and privacy controls you manage.'}</p></div>}
           </section>
         </div>
@@ -1325,12 +1325,12 @@ export const ShareTargetModal: React.FC<ShareTargetModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-base font-bold">{t.sendSharedContent}</h2>
-          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10">
+          <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
             <X className="w-5 h-5" />
           </button>
         </div>

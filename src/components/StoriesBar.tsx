@@ -638,7 +638,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
 
       {composerOpen && (
         <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#10182f]/55 p-0 backdrop-blur-md transition-opacity duration-200 sm:p-5" onClick={() => { stopCamera(); setComposerOpen(false); }}>
-          <section className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[32px] sm:rounded-[30px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe" onClick={(event) => event.stopPropagation()}>
+          <section className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[22px] sm:rounded-[22px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe" onClick={(event) => event.stopPropagation()}>
             <div className="mx-auto mt-2.5 h-1.5 w-11 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 sm:hidden" />
             <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90">
               <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={t.close} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
@@ -664,13 +664,13 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                   {icon: Layout, title: '', label: isRtl ? 'تخطيط' : 'Layout', action: () => setLayoutPickerOpen((open) => !open)},
                   {icon: Mic, title: '', label: recording ? (isRtl ? 'إيقاف' : 'Stop') : (isRtl ? 'صوت' : 'Voice'), action: () => void toggleVoiceRecording()},
                 ]).map(({icon: Icon, title, label, action}) => <button key={label} type="button" onClick={action} className="group flex flex-col items-center gap-1.5 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95">
-                  <span className={`flex h-[58px] w-[58px] items-center justify-center rounded-[19px] border border-white/80 bg-white/65 shadow-[0_8px_20px_rgba(20,29,60,.08)] backdrop-blur-lg transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-0.5 group-hover:shadow-md dark:border-white/10 dark:bg-white/[0.06] ${recording && label.includes('Stop') ? 'ring-2 ring-[#9aa5b8]' : ''}`}>
+                  <span className={`flex h-[58px] w-[58px] items-center justify-center rounded-2xl border border-white/80 bg-white/65 shadow-[0_8px_20px_rgba(20,29,60,.08)] backdrop-blur-lg transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-0.5 group-hover:shadow-md dark:border-white/10 dark:bg-white/[0.06] ${recording && label.includes('Stop') ? 'ring-2 ring-[#9aa5b8]' : ''}`}>
                     {title ? <span className="text-xl font-bold">{title}</span> : <Icon className={`h-5 w-5 ${recording && Icon === Mic ? 'animate-pulse' : ''}`} />}
                   </span><span className="text-[10px] font-semibold">{label}</span>
                 </button>)}
               </div>
               {layoutPickerOpen && <div className="corben-menu-panel grid grid-cols-2 gap-2 rounded-2xl border border-[#9aa5b8]/35 bg-white/55 p-2 backdrop-blur-lg dark:bg-white/[0.04]">
-                {([2, 3] as const).map((count) => <button key={count} type="button" onClick={() => { setLayoutCount(count); if (fileRef.current) fileRef.current.multiple = true; fileRef.current?.click(); }} className="rounded-xl border border-white/80 bg-white/75 px-3 py-3 text-sm font-bold shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 active:scale-95 dark:border-white/10 dark:bg-white/[0.06]">{count} {isRtl ? 'صور' : 'photos'}</button>)}
+                {([2, 3] as const).map((count) => <button key={count} type="button" onClick={() => { setLayoutCount(count); if (fileRef.current) fileRef.current.multiple = true; fileRef.current?.click(); }} className="rounded-2xl border border-white/80 bg-white/75 px-3 py-3 text-sm font-bold shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 active:scale-95 dark:border-white/10 dark:bg-white/[0.06]">{count} {isRtl ? 'صور' : 'photos'}</button>)}
               </div>}
               {recording && <div className="flex items-center justify-center gap-1 rounded-2xl border border-[#9aa5b8]/40 bg-white/45 py-3 dark:bg-white/[0.04]" aria-label={isRtl ? 'جارٍ تسجيل الصوت' : 'Recording voice Moment'}>{Array.from({length: 32}, (_, index) => <span key={index} className="w-1 rounded-full bg-[#1f2c56] dark:bg-slate-200 animate-pulse" style={{height: `${8 + ((index * 17) % 22)}px`, animationDelay: `${index * 22}ms`}} />)}</div>}
               {voice && <div className="flex items-center gap-2 rounded-2xl border border-[#1f2c56]/10 bg-white/60 p-3 text-sm dark:border-white/10 dark:bg-white/[0.04]"><Mic className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{voice.name}</span><audio controls src={voicePreview || undefined} className="h-9 max-w-36" /></div>}
@@ -686,7 +686,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex gap-2">{TEXT_BACKGROUNDS.map((color) => <button key={color} type="button" onClick={() => setBackground(color)} aria-label={isRtl ? 'اختر خلفية' : 'Choose background'} className={`h-8 w-8 rounded-full ring-offset-2 ring-offset-[#edf0f6] dark:ring-offset-[#141d3c] ${background === color ? 'ring-2 ring-[#9aa5b8]' : ''}`} style={{background: color}} />)}</div>
-                    <button type="button" onClick={() => setFontStyle((style) => style === 'sans' ? 'serif' : 'sans')} className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/65 px-3 py-2 text-sm shadow-sm dark:border-white/10 dark:bg-white/5"><Type className="h-4 w-4" />{fontStyle === 'sans' ? 'Sans' : 'Serif'}</button>
+                    <button type="button" onClick={() => setFontStyle((style) => style === 'sans' ? 'serif' : 'sans')} className="flex items-center gap-2 rounded-2xl border border-white/70 bg-white/65 px-3 py-2 text-sm shadow-sm dark:border-white/10 dark:bg-white/5"><Type className="h-4 w-4" />{fontStyle === 'sans' ? 'Sans' : 'Serif'}</button>
                   </div>
                 </div>
               ) : pickerTab === 'albums' ? (
@@ -730,7 +730,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                     <button type="button" onClick={() => { setMode('text'); setStudioOpen(true); }} style={{background: TEXT_BACKGROUNDS[2]}} className="relative flex aspect-square flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border border-white/50 text-xs font-bold text-white shadow-sm transition-transform hover:scale-[1.02]"><span className="text-2xl">Aa</span><span>{isRtl ? 'قالب نصي' : 'Text template'}</span></button>
                   </div>}
                   {!imagePreview && <textarea value={text} onChange={(event) => setText(event.target.value.slice(0, 500))} maxLength={500} placeholder={isRtl ? 'أضف تعليقاً...' : 'Add a caption…'} rows={2} className="w-full rounded-2xl border border-white/70 bg-white/70 p-3.5 text-sm outline-none resize-none dark:border-white/10 dark:bg-white/[0.05]" />}
-                  {music && <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/55 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.04]"><Music2 className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{music.name}</span><audio controls src={musicPreview || undefined} className="h-8 max-w-28" /><button type="button" onClick={() => setMusic(null)} aria-label={isRtl ? 'إزالة الموسيقى' : 'Remove music'}><X className="h-4 w-4" /></button></div>}
+                  {music && <div className="flex items-center gap-2 rounded-2xl border border-white/70 bg-white/55 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.04]"><Music2 className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{music.name}</span><audio controls src={musicPreview || undefined} className="h-8 max-w-28" /><button type="button" onClick={() => setMusic(null)} aria-label={isRtl ? 'إزالة الموسيقى' : 'Remove music'}><X className="h-4 w-4" /></button></div>}
                 </>
               )}
               {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{error}</p>}
@@ -797,7 +797,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                 <button type="button" onClick={() => setViewer(null)} aria-label={t.close} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#111827]/55 text-3xl leading-none text-white/90 shadow-lg backdrop-blur-xl transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 hover:bg-[#111827]/75 active:scale-95">×</button>
                 {storyMenuOpen && selected.userId === currentUser.id && (
                   <div role="menu" className="corben-menu-panel absolute end-0 top-full z-30 mt-2 min-w-44 overflow-hidden rounded-2xl border border-white/15 bg-[#111827]/90 p-1.5 text-white shadow-2xl backdrop-blur-2xl">
-                    <button role="menuitem" type="button" disabled={deletingStory} onClick={() => void deleteSelectedStory()} className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-start text-sm text-white/90 transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.09] hover:text-rose-300 active:scale-[0.98] disabled:opacity-50">
+                    <button role="menuitem" type="button" disabled={deletingStory} onClick={() => void deleteSelectedStory()} className="group flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-start text-sm text-white/90 transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white/[0.09] hover:text-rose-300 active:scale-[0.98] disabled:opacity-50">
                       <Trash2 className="h-4 w-4 text-white/55 transition-colors group-hover:text-rose-300" />
                       {isRtl ? 'حذف Moment' : 'Delete Moment'}
                     </button>
@@ -806,7 +806,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
               </div>
             </div>
             <div className="flex-1" />
-            {selected.text && <div className="pointer-events-none mx-auto mb-2 w-full max-w-md rounded-xl border border-white/10 bg-gradient-to-t from-black/55 to-black/30 px-4 py-1.5 text-center text-sm font-medium leading-snug text-white shadow-lg backdrop-blur-sm">
+            {selected.text && <div className="pointer-events-none mx-auto mb-2 w-full max-w-md rounded-2xl border border-white/10 bg-gradient-to-t from-black/55 to-black/30 px-4 py-1.5 text-center text-sm font-medium leading-snug text-white shadow-lg backdrop-blur-sm">
               <p className={`whitespace-pre-wrap break-words ${selected.fontStyle === 'serif' ? 'font-serif' : ''}`}>{selected.text}</p>
             </div>}
             {selected.audioAttachment && <audio ref={storyAudioRef} data-story-control autoPlay loop controls src={safeUrl(selected.audioAttachment.url)} className="mx-auto mb-3 h-10 w-full max-w-sm rounded-full" />}
@@ -832,7 +832,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
 
           {viewersOpen && (
             <div className="absolute inset-0 z-20 flex items-end bg-black/55 backdrop-blur-[2px] transition-opacity duration-200" onClick={() => { setViewersOpen(false); setPaused(false); }}>
-              <section data-story-control className="corben-sheet-panel w-full max-h-[65vh] rounded-t-[30px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 pb-safe overflow-y-auto corben-scroll shadow-2xl" onClick={(event) => event.stopPropagation()}>
+              <section data-story-control className="corben-sheet-panel w-full max-h-[65vh] rounded-t-[22px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 pb-safe overflow-y-auto corben-scroll shadow-2xl" onClick={(event) => event.stopPropagation()}>
                 <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mb-4" />
                 <div className="flex items-center gap-2 mb-4"><Eye className="w-5 h-5 text-slate-400" /><h3 className="text-lg font-semibold tracking-tight text-slate-800 dark:text-white">{t.viewedBy} {selected.viewerCount}</h3></div>
                 {selected.viewers?.length ? selected.viewers.map((entry) => (
