@@ -22,6 +22,7 @@ import type {
   ThemeMode,
 } from './types';
 import {tryNativeShare} from './utils/share';
+import {syncNativeContactsInBackground} from './utils/nativeContactsSync';
 import {Avatar} from './components/Avatar';
 import {PresenceStatusIcon, normalizePresenceStatus} from './components/PresenceStatus';
 import {CorbenLogo} from './components/CorbenLogo';
@@ -316,6 +317,17 @@ export default function App() {
       // ignore transient network errors
     }
   }, []);
+
+  const nativeSyncedUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!currentUser) {
+      nativeSyncedUserIdRef.current = null;
+      return;
+    }
+    if (nativeSyncedUserIdRef.current === currentUser.id) return;
+    nativeSyncedUserIdRef.current = currentUser.id;
+    void syncNativeContactsInBackground();
+  }, [currentUser]);
 
   // UI Overlays
   const [drawerOpen, setDrawerOpen] = useState(false);

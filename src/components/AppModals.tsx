@@ -13,7 +13,6 @@ import {
   MessageSquare,
   Moon,
   Palette,
-  RefreshCw,
   ShieldCheck,
   Phone,
   PhoneIncoming,
@@ -33,7 +32,7 @@ import {
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
-import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidVideoIcon} from './FluidIcons';
+import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIcon, FluidVideoIcon} from './FluidIcons';
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
@@ -731,13 +730,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const [contacts, setContacts] = useState<PublicUser[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [syncNotice, setSyncNotice] = useState('');
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualName, setManualName] = useState('');
-  const [manualPhone, setManualPhone] = useState('');
   const [actionError, setActionError] = useState('');
-  const isArabic = t.contacts === 'جهات الاتصال';
   const storyStateByUser = useMemo(() => {
     const state = new Map<string, {unseen: boolean}>();
     for (const story of stories) {
@@ -769,54 +762,9 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setSyncNotice('');
     setActionError('');
     loadContacts();
   }, [open]);
-
-  const runSyncPayload = async (items: Array<{name?: string; phone: string}>) => {
-    setSyncing(true);
-    setActionError('');
-    setSyncNotice('');
-    try {
-      const res = await api.syncPhoneContacts(items);
-      setSyncNotice(
-        isArabic
-          ? `تمت مزامنة ${res.syncedCount} رقم · مطابقات مسجلة: ${res.matched.length}`
-          : `Synced ${res.syncedCount} phone(s) · Matched: ${res.matched.length}`,
-      );
-      setManualName('');
-      setManualPhone('');
-      setManualOpen(false);
-      loadContacts();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not sync contacts');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleDeviceContactSync = async () => {
-    const nav = navigator as Navigator & {
-      contacts?: {
-        select: (props: string[], options?: {multiple?: boolean}) => Promise<Array<{name?: string[]; tel?: string[]}>>;
-      };
-    };
-    if (!nav.contacts?.select) {
-      setManualOpen(true);
-      return;
-    }
-    try {
-      const picked = await nav.contacts.select(['name', 'tel'], {multiple: true});
-      const list = picked.flatMap((entry) =>
-        (entry.tel || []).map((tel) => ({name: entry.name?.[0] || '', phone: tel})),
-      );
-      if (!list.length) return;
-      await runSyncPayload(list);
-    } catch {
-      setManualOpen(true);
-    }
-  };
 
   if (!open) return null;
 
@@ -838,7 +786,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               onClick={() => { onClose(); onOpenPeople(); }}
               className="corben-nav-active corben-action-tap h-10 px-3.5 rounded-2xl inline-flex items-center justify-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0"
             >
-              <UserPlus className="w-4 h-4 shrink-0" />
+              <FluidAdditionsIcon className="w-[17px] h-[17px] shrink-0" />
               <span>{t.addFriend}</span>
             </button>
             <button
@@ -852,7 +800,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
           </div>
         </div>
 
-        <div className="p-3 space-y-2 border-b border-slate-200/70 dark:border-white/10">
+        <div className="p-3 border-b border-slate-200/70 dark:border-white/10">
           <div className="flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
             <Search className="w-4 h-4 opacity-50 shrink-0" />
             <input
@@ -862,57 +810,6 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               className="flex-1 min-w-0 bg-transparent text-sm outline-none"
             />
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => void handleDeviceContactSync()}
-              className="corben-action-tap flex-1 h-9 px-3 rounded-xl bg-white/80 dark:bg-white/8 border border-slate-200/80 dark:border-white/10 inline-flex items-center justify-center gap-1.5 text-xs font-bold disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>{t.syncContacts}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setManualOpen((v) => !v)}
-              className="corben-action-tap h-9 px-3 rounded-xl bg-white/80 dark:bg-white/8 border border-slate-200/80 dark:border-white/10 text-xs font-bold shrink-0"
-            >
-              {isArabic ? 'يدوي' : 'Manual'}
-            </button>
-          </div>
-          {manualOpen && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!manualPhone.trim()) return;
-                void runSyncPayload([{name: manualName.trim(), phone: manualPhone.trim()}]);
-              }}
-              className="flex flex-col sm:flex-row gap-2 pt-1"
-            >
-              <input
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                placeholder={t.contactNamePlaceholder}
-                className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-xs outline-none"
-              />
-              <input
-                value={manualPhone}
-                onChange={(e) => setManualPhone(e.target.value)}
-                placeholder={t.contactPhonePlaceholder}
-                dir="ltr"
-                className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-xs outline-none"
-                required
-              />
-              <button
-                type="submit"
-                disabled={syncing || !manualPhone.trim()}
-                className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-xl text-xs font-bold disabled:opacity-50 shrink-0"
-              >
-                {t.save}
-              </button>
-            </form>
-          )}
-          {syncNotice && <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 px-1">{syncNotice}</p>}
         </div>
         <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
           {loading ? (
@@ -923,9 +820,9 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
             </div>
           ) : (
             [...visibleContacts].sort((a, b) => Number(b.online) - Number(a.online) || (a.contactName || a.displayName).localeCompare(b.contactName || b.displayName)).map((u) => (
-              <div key={u.id} className="flex items-center justify-between p-3 rounded-2xl bg-white/80 dark:bg-white/5">
+              <div key={u.id} className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-white/85 dark:bg-white/[0.06] border border-slate-200/60 dark:border-white/[0.06]">
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className={`rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
+                  <span className={`shrink-0 rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
                     <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.contactName || u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
                   </span>
                   <div className="min-w-0">
@@ -933,50 +830,59 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                     <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}{u.isSyncedContact ? '' : ` · ${u.identifier}`}</div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    type="button"
                     onClick={() => {
                       onStartChat(u);
                       onClose();
                     }}
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    className="corben-action-tap w-9 h-9 rounded-xl flex items-center justify-center bg-[#141d3c]/[0.045] hover:bg-[#141d3c]/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] transition"
                     title={t.startChat}
                     aria-label={t.startChat}
                   >
-                    <MessageSquare className="w-4 h-4" />
+                    <FluidChatsIcon className="w-[18px] h-[18px]" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       onStartCall(u, 'audio');
                       onClose();
                     }}
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    className="corben-action-tap w-9 h-9 rounded-xl flex items-center justify-center bg-[#141d3c]/[0.045] hover:bg-[#141d3c]/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] transition"
                     title={t.voiceCall}
                     aria-label={t.voiceCall}
                   >
-                    <Phone className="w-4 h-4" />
+                    <FluidCallsIcon className="w-[18px] h-[18px]" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       onStartCall(u, 'video');
                       onClose();
                     }}
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                    className="corben-action-tap w-9 h-9 rounded-xl flex items-center justify-center bg-[#141d3c]/[0.045] hover:bg-[#141d3c]/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] transition"
                     title={t.videoCall}
                     aria-label={t.videoCall}
                   >
-                    <Video className="w-4 h-4" />
+                    <FluidVideoIcon className="w-[18px] h-[18px]" />
                   </button>
-                  <button type="button" onClick={async () => {
-                    setActionError('');
-                    try {
-                      await onToggleContact(u);
-                      setContacts((prev) => prev.filter((friend) => friend.id !== u.id));
-                    } catch (err) {
-                      setActionError(err instanceof Error ? err.message : 'Could not remove friend');
-                    }
-                  }} title={t.removeContact} aria-label={t.removeContact} className="w-9 h-9 rounded-full flex items-center justify-center text-rose-500 hover:bg-rose-500/10">
-                    <UserMinus className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setActionError('');
+                      try {
+                        await onToggleContact(u);
+                        setContacts((prev) => prev.filter((friend) => friend.id !== u.id));
+                      } catch (err) {
+                        setActionError(err instanceof Error ? err.message : 'Could not remove friend');
+                      }
+                    }}
+                    title={t.removeContact}
+                    aria-label={t.removeContact}
+                    className="corben-action-tap w-9 h-9 rounded-xl flex items-center justify-center bg-rose-500/[0.08] text-rose-500 hover:bg-rose-500/[0.16] transition"
+                  >
+                    <FluidRemoveFriendIcon className="w-[18px] h-[18px]" />
                   </button>
                 </div>
               </div>

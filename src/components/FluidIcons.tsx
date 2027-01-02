@@ -181,3 +181,30 @@ export const FluidAdditionsIcon: React.FC<{className?: string}> = ({className = 
     </svg>
   );
 };
+
+export const FluidRemoveFriendIcon: React.FC<{className?: string}> = ({className = 'h-[19px] w-[19px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle
+      cx="9.5"
+      cy="8.3"
+      r="3.7"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M3.2 18.8C3.8 15.4 6.3 13.7 9.5 13.7C12.7 13.7 15.2 15.4 15.8 18.8C15.9 19.6 15.3 20.2 14.5 20.2H4.5C3.7 20.2 3.1 19.6 3.2 18.8Z"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M16.4 12.2H21"
+      stroke="currentColor"
+      strokeWidth="2.05"
+      strokeLinecap="round"
+    />
+  </svg>
+);
