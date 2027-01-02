@@ -676,15 +676,30 @@ export default function App() {
   const inFlightMutationsCountRef = useRef(0);
   const lastLocalMutationFinishedAtRef = useRef(0);
   const lastActionAtRef = useRef(0);
+  const statusSeqRef = useRef(0);
+  const statusDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStatusTapAtRef = useRef(0);
+  const pendingStatusRef = useRef<PresenceStatus | null>(null);
+  const committedStatusRef = useRef<PresenceStatus | undefined>(currentUser?.presenceStatus);
+  const STATUS_POLL_GUARD_MS = 4000;
   const friendsPollInFlightRef = useRef(false);
   const conversationsPollInFlightRef = useRef(false);
   const storiesPollInFlightRef = useRef(false);
   const loadConversationsRef = useRef<(() => Promise<void>) | null>(null);
 
+  useEffect(() => () => {
+    if (statusDebounceTimerRef.current) {
+      clearTimeout(statusDebounceTimerRef.current);
+      statusDebounceTimerRef.current = null;
+    }
+  }, []);
+
   const isPollingPaused = useCallback(() => {
     if (inFlightMutationsCountRef.current > 0) return true;
-    if (lastActionAtRef.current > 0 && Date.now() - lastActionAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
-    if (lastLocalMutationFinishedAtRef.current > 0 && Date.now() - lastLocalMutationFinishedAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
+    const now = Date.now();
+    if (lastStatusTapAtRef.current > 0 && now - lastStatusTapAtRef.current < STATUS_POLL_GUARD_MS) return true;
+    if (lastActionAtRef.current > 0 && now - lastActionAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
+    if (lastLocalMutationFinishedAtRef.current > 0 && now - lastLocalMutationFinishedAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
     return shouldPauseBackgroundPolling(POLL_ACTION_COOLDOWN_MS);
   }, []);
 
@@ -1372,10 +1387,15 @@ export default function App() {
           const online = Boolean(data.online);
           const lastSeen = Number(data.lastSeen || Date.now());
           const rawStatus = data.presenceStatus;
-          const presenceStatus: PresenceStatus | undefined =
+          const incomingStatus: PresenceStatus | undefined =
             rawStatus === 'available' || rawStatus === 'away' || rawStatus === 'dnd' || rawStatus === 'busy'
               ? rawStatus
               : undefined;
+          const protectOwnStatus =
+            uid === currentUserIdRef.current &&
+            lastStatusTapAtRef.current > 0 &&
+            Date.now() - lastStatusTapAtRef.current < STATUS_POLL_GUARD_MS;
+          const presenceStatus = protectOwnStatus ? (pendingStatusRef.current ?? undefined) : incomingStatus;
           setConversations((prev) => {
             const next = prev.map((c) => ({
               ...c,
@@ -1605,9 +1625,18 @@ export default function App() {
         const {user: serverUser} = await api.me();
         if (cancelled) return;
         const latestAvatar = profileAvatarRef.current;
-        const user = latestAvatar?.userId === serverUser.id
-          ? {...serverUser, avatarUrl: latestAvatar.avatarUrl}
-          : serverUser;
+        const guardOwnStatus =
+          lastStatusTapAtRef.current > 0 &&
+          Date.now() - lastStatusTapAtRef.current < STATUS_POLL_GUARD_MS &&
+          pendingStatusRef.current !== null;
+        if (!guardOwnStatus) {
+          committedStatusRef.current = serverUser.presenceStatus;
+        }
+        const user = {
+          ...serverUser,
+          ...(latestAvatar?.userId === serverUser.id ? {avatarUrl: latestAvatar.avatarUrl} : {}),
+          ...(guardOwnStatus && pendingStatusRef.current ? {presenceStatus: pendingStatusRef.current} : {}),
+        };
         setCurrentUser(user);
         try {
           localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
@@ -1787,6 +1816,7 @@ export default function App() {
     async (token: string, user: PublicUser) => {
       tokenRef.current = token;
       profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
+      committedStatusRef.current = user.presenceStatus;
       setAuthToken(token);
       setCurrentUser(user);
       try {
@@ -1801,6 +1831,14 @@ export default function App() {
   );
 
   const handleSignOut = useCallback(() => {
+    if (statusDebounceTimerRef.current) {
+      clearTimeout(statusDebounceTimerRef.current);
+      statusDebounceTimerRef.current = null;
+    }
+    statusSeqRef.current += 1;
+    pendingStatusRef.current = null;
+    lastStatusTapAtRef.current = 0;
+    committedStatusRef.current = undefined;
     cleanupCallMedia();
     setActiveCall(null);
     tokenRef.current = null;
@@ -2061,29 +2099,85 @@ export default function App() {
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
     bumpMutationGeneration();
-    profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
-    setCurrentUser(user);
-    setUserSearchResults((previous) => previous.map((candidate) => candidate.id === user.id ? user : candidate));
-    setProfileViewer((previous) => previous?.id === user.id ? user : previous);
+    const shouldGuardStatus =
+      user.id === currentUserIdRef.current &&
+      pendingStatusRef.current !== null &&
+      lastStatusTapAtRef.current > 0 &&
+      Date.now() - lastStatusTapAtRef.current < STATUS_POLL_GUARD_MS;
+    const effectiveUser: PublicUser =
+      shouldGuardStatus && pendingStatusRef.current
+        ? {...user, presenceStatus: pendingStatusRef.current}
+        : user;
+    profileAvatarRef.current = {userId: effectiveUser.id, avatarUrl: effectiveUser.avatarUrl};
+    setCurrentUser(effectiveUser);
+    setUserSearchResults((previous) => previous.map((candidate) => candidate.id === effectiveUser.id ? effectiveUser : candidate));
+    setProfileViewer((previous) => previous?.id === effectiveUser.id ? effectiveUser : previous);
     try {
-      localStorage.setItem('corben_cached_user_v1', JSON.stringify(user));
+      localStorage.setItem('corben_cached_user_v1', JSON.stringify(effectiveUser));
     } catch {
       // Ignore storage quota errors.
     }
     setConversations((previous) => {
       const updated = previous.map((conversation) => ({
         ...conversation,
-        peer: conversation.peer?.id === user.id ? user : conversation.peer,
-        members: conversation.members.map((member) => member.id === user.id ? user : member),
+        peer: conversation.peer?.id === effectiveUser.id ? effectiveUser : conversation.peer,
+        members: conversation.members.map((member) => member.id === effectiveUser.id ? effectiveUser : member),
       }));
       try {
-        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(updated));
+        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(updated.filter((c) => !c.id.startsWith('temp_'))));
       } catch {
         // Ignore storage quota errors.
       }
       return sameConversationList(previous, updated) ? previous : updated;
     });
-  }, []);
+  }, [bumpMutationGeneration]);
+
+  const handleUpdatePresenceStatus = useCallback((nextStatus: PresenceStatus) => {
+    if (!currentUser) return;
+    const seq = statusSeqRef.current + 1;
+    statusSeqRef.current = seq;
+    const now = Date.now();
+    lastStatusTapAtRef.current = now;
+    lastActionAtRef.current = now;
+    pendingStatusRef.current = nextStatus;
+
+    // Immediate 0ms optimistic update
+    handleUserUpdated({...currentUser, presenceStatus: nextStatus});
+
+    if (statusDebounceTimerRef.current) {
+      clearTimeout(statusDebounceTimerRef.current);
+      statusDebounceTimerRef.current = null;
+    }
+
+    const userId = currentUser.id;
+    statusDebounceTimerRef.current = setTimeout(() => {
+      statusDebounceTimerRef.current = null;
+      if (seq !== statusSeqRef.current) return;
+      beginMutation();
+      void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
+        if (seq !== statusSeqRef.current) return;
+        pendingStatusRef.current = null;
+        committedStatusRef.current = user.presenceStatus;
+        handleUserUpdated(user);
+      }).catch(() => {
+        if (seq !== statusSeqRef.current) return;
+        const fallbackStatus = committedStatusRef.current;
+        pendingStatusRef.current = null;
+        setCurrentUser((latest) => {
+          if (!latest || latest.id !== userId) return latest;
+          const reverted: PublicUser = {...latest, presenceStatus: fallbackStatus};
+          try {
+            localStorage.setItem('corben_cached_user_v1', JSON.stringify(reverted));
+          } catch {
+            // ignore
+          }
+          return reverted;
+        });
+      }).finally(() => {
+        endMutation();
+      });
+    }, 300);
+  }, [beginMutation, currentUser, endMutation, handleUserUpdated]);
   const handleOpenProfile = useCallback((user: PublicUser) => setProfileViewer(user), []);
 
   const handleBlockChanged = useCallback((userId: string, blocked: boolean) => {
@@ -3557,19 +3651,7 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
         onShareApp={handleShareApp}
         onSignOut={handleSignOut}
-        onUpdatePresenceStatus={(nextStatus) => {
-          const prevUser = currentUser;
-          lastActionAtRef.current = Date.now();
-          beginMutation();
-          handleUserUpdated({...prevUser, presenceStatus: nextStatus});
-          void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
-            handleUserUpdated(user);
-          }).catch(() => {
-            handleUserUpdated(prevUser);
-          }).finally(() => {
-            endMutation();
-          });
-        }}
+        onUpdatePresenceStatus={handleUpdatePresenceStatus}
       />
 
       <LanguageModal
