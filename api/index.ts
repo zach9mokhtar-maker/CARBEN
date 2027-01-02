@@ -114,6 +114,7 @@ interface StoredMessage {
   createdAt: number;
   type?: 'audio';
   deleted?: boolean;
+  deletedForOthers?: boolean;
   editedAt?: number;
   deletedForUserIds?: string[];
   callId?: string;
@@ -141,6 +142,14 @@ interface StoredStory {
   fit?: 'contain' | 'cover';
 }
 
+interface ConversationUserPrefs {
+  pinned?: boolean;
+  muted?: boolean;
+  markedUnread?: boolean;
+  hiddenAt?: number;
+  updatedAt: number;
+}
+
 interface StoredConversation {
   id: string;
   type: ConversationType;
@@ -152,6 +161,9 @@ interface StoredConversation {
   createdBy: string;
   createdAt: number;
   updatedAt: number;
+  deleted?: boolean;
+  deletedAt?: number;
+  userPrefs?: Record<string, ConversationUserPrefs>;
 }
 
 interface StoredCall {
@@ -223,6 +235,7 @@ function mergeStoredMessages(base: StoredMessage[], incoming: StoredMessage[]): 
       continue;
     }
     const isDeleted = Boolean(prev.deleted || next.deleted);
+    const isDeletedForOthers = Boolean(prev.deletedForOthers || next.deletedForOthers);
     const deletedForUserIds = Array.from(
       new Set([...(prev.deletedForUserIds || []), ...(next.deletedForUserIds || [])]),
     );
@@ -234,12 +247,51 @@ function mergeStoredMessages(base: StoredMessage[], incoming: StoredMessage[]): 
       text: isDeleted ? '' : winner.text,
       attachment: isDeleted ? undefined : winner.attachment,
       deleted: isDeleted ? true : undefined,
+      deletedForOthers: isDeletedForOthers ? true : undefined,
       deletedForUserIds: deletedForUserIds.length > 0 ? deletedForUserIds : undefined,
       readBy,
       editedAt: Math.max(prev.editedAt || 0, next.editedAt || 0) || undefined,
     });
   }
   return Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function mergeStoredConversations(base: StoredConversation[], incoming: StoredConversation[]): StoredConversation[] {
+  const map = new Map<string, StoredConversation>();
+  for (const conv of base) {
+    map.set(conv.id, conv);
+  }
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev) {
+      map.set(next.id, next);
+      continue;
+    }
+    const isDeleted = Boolean(prev.deleted || next.deleted);
+    const mergedPrefs: Record<string, ConversationUserPrefs> = {};
+    const prefKeys = new Set([
+      ...Object.keys(prev.userPrefs || {}),
+      ...Object.keys(next.userPrefs || {}),
+    ]);
+    for (const key of prefKeys) {
+      const a = prev.userPrefs?.[key];
+      const b = next.userPrefs?.[key];
+      if (a && b) {
+        mergedPrefs[key] = b.updatedAt >= a.updatedAt ? b : a;
+      } else if (a || b) {
+        mergedPrefs[key] = (a || b)!;
+      }
+    }
+    const winner = next.updatedAt >= prev.updatedAt ? next : prev;
+    map.set(next.id, {
+      ...winner,
+      updatedAt: Math.max(prev.updatedAt, next.updatedAt),
+      deleted: isDeleted ? true : undefined,
+      deletedAt: isDeleted ? Math.max(prev.deletedAt || 0, next.deletedAt || 0) || Date.now() : undefined,
+      userPrefs: Object.keys(mergedPrefs).length > 0 ? mergedPrefs : undefined,
+    });
+  }
+  return Array.from(map.values());
 }
 
 function mergeDeletedStoryIds(...ids: Array<string[] | undefined>): string[] {
@@ -333,7 +385,7 @@ async function flushSaveToSupabase(): Promise<void> {
       const deletedStoryIds = mergeDeletedStoryIds(latestCloud.deletedStoryIds, store.deletedStoryIds);
       store = {
         users: mergeById(latestCloud.users, store.users),
-        conversations: mergeById(latestCloud.conversations, store.conversations),
+        conversations: mergeStoredConversations(latestCloud.conversations, store.conversations),
         messages: mergeStoredMessages(latestCloud.messages, store.messages),
         calls: mergeById(latestCloud.calls, store.calls),
         stories: withoutDeletedStories(
@@ -586,7 +638,7 @@ function getFriendRelation(me: StoredUser, other: StoredUser): {
 
 function ensureDirectConversation(userAId: string, userB: StoredUser): {conversation: StoredConversation; created: boolean} {
   let existing = store.conversations.find(
-    (c) => c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(userAId) && c.memberIds.includes(userB.id),
+    (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(userAId) && c.memberIds.includes(userB.id),
   );
   if (existing) return {conversation: existing, created: false};
   existing = {
@@ -661,7 +713,10 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     (m) => m.conversationId === c.id && !m.deleted && !m.deletedForUserIds?.includes(viewerId),
   );
   const lastMessage = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
-  const unreadCount = convMsgs.filter((m) => m.senderId !== viewerId && !m.readBy.includes(viewerId)).length;
+  const prefs = c.userPrefs?.[viewerId];
+  const rawUnread = convMsgs.filter((m) => m.senderId !== viewerId && !m.readBy.includes(viewerId)).length;
+  const markedUnread = Boolean(prefs?.markedUnread);
+  const unreadCount = markedUnread && rawUnread === 0 ? 1 : rawUnread;
   const members = c.memberIds
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
@@ -697,6 +752,9 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
         }
       : null,
     unreadCount,
+    pinned: Boolean(prefs?.pinned),
+    muted: Boolean(prefs?.muted),
+    markedUnread,
     createdBy: c.createdBy,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
@@ -1508,10 +1566,141 @@ app.delete('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest
 app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const items = store.conversations
-    .filter((c) => c.memberIds.includes(uid))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map((c) => buildConversationDto(c, uid));
+    .filter((c) => {
+      if (c.deleted || !c.memberIds.includes(uid)) return false;
+      const hiddenAt = c.userPrefs?.[uid]?.hiddenAt;
+      if (hiddenAt) {
+        const hasNewer = store.messages.some(
+          (m) => m.conversationId === c.id && !m.deleted && !m.deletedForUserIds?.includes(uid) && m.createdAt > hiddenAt,
+        );
+        if (!hasNewer) return false;
+      }
+      return true;
+    })
+    .map((c) => buildConversationDto(c, uid))
+    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
   res.json({conversations: items});
+});
+
+app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const rawAction = req.body?.action;
+  const validActions = ['read', 'unread', 'pin', 'unpin', 'mute', 'unmute', 'delete_me', 'delete_both'] as const;
+  type BulkAction = (typeof validActions)[number];
+  if (typeof rawAction !== 'string' || !validActions.includes(rawAction as BulkAction)) {
+    res.status(400).json({error: 'Invalid action'});
+    return;
+  }
+  const action = rawAction as BulkAction;
+  const rawIds = req.body?.conversationIds;
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 100) {
+    res.status(400).json({error: 'Provide between 1 and 100 conversation IDs'});
+    return;
+  }
+  const uniqueIds = Array.from(
+    new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)),
+  );
+  if (uniqueIds.length === 0) {
+    res.status(400).json({error: 'No valid conversation IDs provided'});
+    return;
+  }
+
+  const targetIdSet = new Set(uniqueIds);
+  const targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
+  if (targets.length === 0) {
+    res.status(403).json({error: 'No accessible conversations found'});
+    return;
+  }
+
+  const now = Date.now();
+  const updatedIds: string[] = [];
+  const skippedIds: string[] = [];
+  const deletedConvs: StoredConversation[] = [];
+
+  for (const conv of targets) {
+    const prev = conv.userPrefs?.[uid];
+    if (action === 'delete_both') {
+      const canDeleteForBoth = conv.type === 'direct' || conv.adminIds.includes(uid) || conv.createdBy === uid;
+      if (!canDeleteForBoth) {
+        skippedIds.push(conv.id);
+        continue;
+      }
+      conv.deleted = true;
+      conv.deletedAt = now;
+      conv.updatedAt = now;
+      for (const msg of store.messages) {
+        if (msg.conversationId === conv.id && !msg.deleted) {
+          msg.deleted = true;
+          msg.text = '';
+          msg.attachment = undefined;
+        }
+      }
+      deletedConvs.push(conv);
+      updatedIds.push(conv.id);
+      continue;
+    }
+
+    if (!conv.userPrefs) conv.userPrefs = {};
+    if (action === 'read') {
+      for (const m of store.messages) {
+        if (m.conversationId === conv.id && !m.deleted && !m.readBy.includes(uid)) {
+          m.readBy.push(uid);
+        }
+      }
+      conv.userPrefs[uid] = {...prev, markedUnread: false, updatedAt: now};
+    } else if (action === 'unread') {
+      conv.userPrefs[uid] = {...prev, markedUnread: true, updatedAt: now};
+    } else if (action === 'pin') {
+      conv.userPrefs[uid] = {...prev, pinned: true, updatedAt: now};
+    } else if (action === 'unpin') {
+      conv.userPrefs[uid] = {...prev, pinned: false, updatedAt: now};
+    } else if (action === 'mute') {
+      conv.userPrefs[uid] = {...prev, muted: true, updatedAt: now};
+    } else if (action === 'unmute') {
+      conv.userPrefs[uid] = {...prev, muted: false, updatedAt: now};
+    } else if (action === 'delete_me') {
+      for (const m of store.messages) {
+        if (m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid)) {
+          m.deletedForUserIds = Array.from(new Set([...(m.deletedForUserIds || []), uid]));
+        }
+      }
+      conv.userPrefs[uid] = {...prev, hiddenAt: now, pinned: false, markedUnread: false, updatedAt: now};
+    }
+    updatedIds.push(conv.id);
+  }
+
+  if (updatedIds.length === 0) {
+    res.status(403).json({error: 'Not allowed to perform this action on the selected chats'});
+    return;
+  }
+
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+
+  if (action === 'delete_both') {
+    for (const conv of deletedConvs) {
+      broadcastToUsers(conv.memberIds, {type: 'conversation:deleted', conversationId: conv.id});
+    }
+  } else if (action === 'read') {
+    for (const conv of targets) {
+      if (!updatedIds.includes(conv.id)) continue;
+      broadcastToUsers(conv.memberIds, {type: 'conversation:read', conversationId: conv.id, userId: uid});
+      for (const mid of conv.memberIds) {
+        sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+      }
+    }
+  } else if (action === 'delete_me') {
+    for (const id of updatedIds) {
+      sendToUser(uid, {type: 'conversation:deleted', conversationId: id});
+    }
+  } else {
+    for (const conv of targets) {
+      if (!updatedIds.includes(conv.id)) continue;
+      sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
+    }
+  }
+
+  res.json({ok: true, action, updatedIds, skippedIds});
 });
 
 app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) => {
@@ -1532,10 +1721,10 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
     return;
   }
   const existing = store.conversations.find(
-    (c) => c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
+    (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
   );
   const sharesGroup = store.conversations.some(
-    (c) => c.type === 'group' && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
+    (c) => !c.deleted && c.type === 'group' && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
   );
   const isKnown = getVisibleKnownIds(user).has(targetUserId);
   if (!existing && !isKnown && !sharesGroup) {
@@ -1698,7 +1887,7 @@ app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: Authed
 app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -1713,7 +1902,7 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
 app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -1849,7 +2038,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
 app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -1859,6 +2048,10 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
       m.readBy.push(uid);
       changed = true;
     }
+  }
+  if (conv.userPrefs?.[uid]?.markedUnread) {
+    conv.userPrefs[uid] = {...conv.userPrefs[uid], markedUnread: false, updatedAt: Date.now()};
+    changed = true;
   }
   if (changed) {
     scheduleSave();
@@ -1872,9 +2065,10 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
 
 app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const scope = req.query.scope === 'me' ? 'me' : 'everyone';
+  const rawScope = req.query.scope;
+  const scope: 'me' | 'other' | 'everyone' = rawScope === 'me' ? 'me' : rawScope === 'other' ? 'other' : 'everyone';
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -1891,8 +2085,23 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     res.json({ok: true, scope: 'me'});
     return;
   }
-  if (msg.senderId !== uid && !conv.adminIds.includes(uid)) {
-    res.status(403).json({error: 'Not allowed to delete for everyone'});
+  const isGroupAdmin = conv.type === 'group' && conv.adminIds.includes(uid);
+  if (msg.senderId !== uid && !isGroupAdmin) {
+    res.status(403).json({error: 'Not allowed to delete this message for others'});
+    return;
+  }
+  if (scope === 'other') {
+    const otherMemberIds = conv.memberIds.filter((mid) => mid !== uid);
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
+    msg.deletedForOthers = true;
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    broadcastToUsers(otherMemberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
+    sendToUser(uid, {type: 'message:updated', message: msg});
+    for (const mid of conv.memberIds) {
+      sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+    }
+    res.json({ok: true, scope: 'other', message: msg});
     return;
   }
   msg.deleted = true;
@@ -1910,12 +2119,12 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
 app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
   const rawScope = req.body?.scope;
-  const scope: 'me' | 'everyone' = rawScope === 'everyone' ? 'everyone' : 'me';
+  const scope: 'me' | 'other' | 'everyone' = rawScope === 'everyone' ? 'everyone' : rawScope === 'other' ? 'other' : 'me';
   const rawIds = req.body?.messageIds;
   if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 200) {
     res.status(400).json({error: 'Provide between 1 and 200 message IDs'});
@@ -1937,6 +2146,46 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
   }
 
   const isGroupAdmin = conv.type === 'group' && conv.adminIds.includes(uid);
+  if (scope === 'other') {
+    const ownTargets = targets.filter((m) => m.senderId === uid || isGroupAdmin);
+    const otherTargets = targets.filter((m) => m.senderId !== uid && !isGroupAdmin);
+    if (ownTargets.length === 0) {
+      res.status(403).json({error: 'Not allowed to delete selected messages for the other person'});
+      return;
+    }
+    const otherMemberIds = conv.memberIds.filter((mid) => mid !== uid);
+    const deletedForOtherIds: string[] = [];
+    const deletedForMeIds: string[] = [];
+    for (const msg of ownTargets) {
+      msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
+      msg.deletedForOthers = true;
+      deletedForOtherIds.push(msg.id);
+    }
+    for (const msg of otherTargets) {
+      msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+      deletedForMeIds.push(msg.id);
+    }
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    for (const messageId of deletedForOtherIds) {
+      broadcastToUsers(otherMemberIds, {type: 'message:deleted', conversationId: conv.id, messageId});
+    }
+    for (const msg of ownTargets) {
+      sendToUser(uid, {type: 'message:updated', message: msg});
+    }
+    for (const mid of conv.memberIds) {
+      sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+    }
+    res.json({
+      ok: true,
+      scope: 'other',
+      deletedIds: deletedForMeIds,
+      deletedForOtherIds,
+      deletedForMeIds,
+    });
+    return;
+  }
+
   if (scope === 'everyone') {
     const ownTargets = targets.filter((m) => m.senderId === uid || isGroupAdmin);
     const otherTargets = targets.filter((m) => m.senderId !== uid && !isGroupAdmin);

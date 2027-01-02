@@ -26,6 +26,7 @@ import {
   FluidShareIcon,
   FluidTrashAllIcon,
   FluidTrashIcon,
+  FluidTrashOtherIcon,
   FluidVideoIcon,
 } from './FluidIcons';
 import {PresenceStatusIcon, getPresenceStatusMeta, normalizePresenceStatus} from './PresenceStatus';
@@ -1328,8 +1329,8 @@ interface ConversationViewProps {
   onMessageSent: (msg: Message) => void;
   onOptimisticMessageDiscard: (conversationId: string, messageId: string) => void;
   onMessageUpdated: (msg: Message) => void;
-  onDeleteMessage: (msgId: string, scope: 'me' | 'everyone') => void;
-  onDeleteMessages: (msgIds: string[], scope: 'me' | 'everyone') => void;
+  onDeleteMessage: (msgId: string, scope: 'me' | 'other' | 'everyone') => void;
+  onDeleteMessages: (msgIds: string[], scope: 'me' | 'other' | 'everyone') => void;
 }
 
 function formatCallDuration(seconds: number) {
@@ -1712,14 +1713,20 @@ export const ConversationView = React.memo(({
   const deleteEveryoneHint = isRtl
     ? conversation.type === 'group' ? 'سيتم حذفها لدى جميع الأعضاء' : 'سيتم حذفها لدى الطرف الآخر'
     : conversation.type === 'group' ? 'Remove this message for all members' : 'Also remove this message for the other person';
+  const deleteOtherLabel = isRtl
+    ? conversation.type === 'group' ? 'حذف لدى الآخرين فقط' : 'حذف لدى الطرف الآخر فقط'
+    : conversation.type === 'group' ? 'Delete for others only' : 'Delete for the other person only';
+  const deleteOtherHint = isRtl
+    ? 'تبقى لديك مع إشعار بالحذف لديهم'
+    : 'Stays visible to you with a removed indicator';
   const openMessageMenu = (message: Message, x: number, y: number) => {
     setContextMenu({
       message,
-      x: Math.max(8, Math.min(x, window.innerWidth - 240)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 330)),
+      x: Math.max(8, Math.min(x, window.innerWidth - 260)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 390)),
     });
   };
-  const deleteFromMenu = (message: Message, scope: 'me' | 'everyone') => {
+  const deleteFromMenu = (message: Message, scope: 'me' | 'other' | 'everyone') => {
     setContextMenu(null);
     setError(null);
     onDeleteMessage(message.id, scope);
@@ -2107,7 +2114,12 @@ export const ConversationView = React.memo(({
                       message={msg}
                       mine={mine}
                       meta={
-                        <span className="flex items-center gap-1 text-[10px] opacity-65 tabular-nums">
+                        <span className="flex flex-wrap items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                          {mine && msg.deletedForOthers && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
+                              {isRtl ? 'حُذفت لدى الطرف الآخر' : 'Removed for recipient'}
+                            </span>
+                          )}
                           <span>{formatAppTime(msg.createdAt, lang)}</span>
                           {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
                         </span>
@@ -2157,7 +2169,12 @@ export const ConversationView = React.memo(({
                   )}
 
                   {!(msg.type === 'audio' && msg.attachment?.kind === 'audio') && (
-                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                    <div className="mt-1 flex flex-wrap items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                      {mine && msg.deletedForOthers && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
+                          {isRtl ? 'حُذفت لدى الطرف الآخر' : 'Removed for recipient'}
+                        </span>
+                      )}
                       <span>{formatAppTime(msg.createdAt, lang)}</span>
                       {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
                       {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
@@ -2299,15 +2316,26 @@ export const ConversationView = React.memo(({
           <div className="my-1 h-px bg-black/[0.06] dark:bg-white/[0.08]" />
           {(contextMenu.message.senderId === currentUser.id ||
             (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id))) && (
-            <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm font-semibold">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/10">
-                <FluidTrashAllIcon className="w-[18px] h-[18px]" />
-              </span>
-              <span className="text-start">
-                <span className="block">{deleteEveryoneLabel}</span>
-                <span className="block text-[10px] font-medium opacity-70">{deleteEveryoneHint}</span>
-              </span>
-            </button>
+            <>
+              <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'other')} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-amber-500/10 text-amber-700 dark:text-amber-300 text-sm font-semibold">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/12">
+                  <FluidTrashOtherIcon className="w-[18px] h-[18px]" />
+                </span>
+                <span className="text-start">
+                  <span className="block">{deleteOtherLabel}</span>
+                  <span className="block text-[10px] font-medium opacity-75">{deleteOtherHint}</span>
+                </span>
+              </button>
+              <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'everyone')} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm font-semibold">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/10">
+                  <FluidTrashAllIcon className="w-[18px] h-[18px]" />
+                </span>
+                <span className="text-start">
+                  <span className="block">{deleteEveryoneLabel}</span>
+                  <span className="block text-[10px] font-medium opacity-70">{deleteEveryoneHint}</span>
+                </span>
+              </button>
+            </>
           )}
           <button role="menuitem" type="button" onClick={() => void deleteFromMenu(contextMenu.message, 'me')} className="corben-action-tap w-full px-2.5 py-2 rounded-[18px] flex items-center gap-3 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-sm font-semibold">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/10">
@@ -2506,37 +2534,67 @@ export const ConversationView = React.memo(({
 
             <div className="p-4 space-y-2.5">
               {canDeleteAnyForEveryone && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targets = [...selectedMessages];
-                    const ids = targets.map((m) => m.id);
-                    exitSelectionMode();
-                    setError(null);
-                    onDeleteMessages(ids, 'everyone');
-                    void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
-                      for (const target of targets) onMessageSent(target);
-                      setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
-                    });
-                  }}
-                  className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
-                >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15">
-                    <FluidTrashAllIcon className="h-[19px] w-[19px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-bold">
-                      {isRtl ? 'حذف لدى الجميع' : 'Delete for everyone'}
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targets = [...selectedMessages];
+                      const ids = targets.map((m) => m.id);
+                      exitSelectionMode();
+                      setError(null);
+                      onDeleteMessages(ids, 'everyone');
+                      void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
+                        for (const target of targets) onMessageSent(target);
+                        setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      });
+                    }}
+                    className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15">
+                      <FluidTrashAllIcon className="h-[19px] w-[19px]" />
                     </span>
-                    <span className="block text-[11px] font-medium opacity-75 truncate">
-                      {hasMixedOwnership
-                        ? (isRtl
-                            ? `${ownedSelectedCount} لدى الجميع · ${selectedMessages.length - ownedSelectedCount} لديك فقط`
-                            : `${ownedSelectedCount} for everyone · ${selectedMessages.length - ownedSelectedCount} for you`)
-                        : (isRtl ? 'سيتم حذفها نهائيًا لدى الجميع' : 'Removes permanently for all members')}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-bold">
+                        {isRtl ? 'حذف لدى الجميع' : 'Delete for everyone'}
+                      </span>
+                      <span className="block text-[11px] font-medium opacity-75 truncate">
+                        {hasMixedOwnership
+                          ? (isRtl
+                              ? `${ownedSelectedCount} لدى الجميع · ${selectedMessages.length - ownedSelectedCount} لديك فقط`
+                              : `${ownedSelectedCount} for everyone · ${selectedMessages.length - ownedSelectedCount} for you`)
+                          : (isRtl ? 'سيتم حذفها نهائيًا لدى الجميع' : 'Removes permanently for all members')}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targets = [...selectedMessages];
+                      const ids = targets.map((m) => m.id);
+                      exitSelectionMode();
+                      setError(null);
+                      onDeleteMessages(ids, 'other');
+                      void api.bulkDeleteMessages(conversation.id, ids, 'other').catch((err: unknown) => {
+                        for (const target of targets) onMessageSent(target);
+                        setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      });
+                    }}
+                    className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-amber-500/12 hover:bg-amber-500/18 text-amber-700 dark:text-amber-300 flex items-center gap-3 text-start transition"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15">
+                      <FluidTrashOtherIcon className="h-[19px] w-[19px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-bold">
+                        {deleteOtherLabel}
+                      </span>
+                      <span className="block text-[11px] font-medium opacity-75 truncate">
+                        {deleteOtherHint}
+                      </span>
+                    </span>
+                  </button>
+                </>
               )}
 
               <button

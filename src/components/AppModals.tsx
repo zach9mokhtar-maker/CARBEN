@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
-import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIcon, FluidVideoIcon} from './FluidIcons';
+import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIcon, FluidTrashIcon, FluidVideoIcon} from './FluidIcons';
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
@@ -904,6 +904,7 @@ interface ProfileViewerSheetProps {
   onMessage: () => void;
   onCall: (type: CallType) => void;
   onBlockChanged: (userId: string, blocked: boolean) => void;
+  onDeleteChat?: () => void;
 }
 
 export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
@@ -915,6 +916,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
   onMessage,
   onCall,
   onBlockChanged,
+  onDeleteChat,
 }) => {
   const [profile, setProfile] = useState(user);
   const [blockedByMe, setBlockedByMe] = useState(false);
@@ -981,7 +983,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
 
         {/* Minimal header */}
         <div className="relative mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-[.18em] text-[#687693] dark:text-slate-400">
+          <span className="text-sm font-semibold tracking-normal normal-case text-[#5f6e8d] dark:text-slate-300">
             {isRtl ? 'الملف الشخصي' : 'Profile'}
           </span>
           <button
@@ -1038,30 +1040,26 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           )}
         </div>
 
-        {/* Unified action capsule matching main bottom navigation bar */}
+        {/* Equal-weight symmetric action buttons */}
         <div
           role="group"
           aria-label={isRtl ? 'إجراءات التواصل' : 'Contact actions'}
-          className="mt-6 flex items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
+          className="mt-6 grid grid-cols-3 gap-2 rounded-[22px] border border-white/70 bg-white/75 p-2 shadow-[0_14px_38px_rgba(20,29,60,0.14)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/85"
         >
           {([
-            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage, active: true},
-            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio'), active: false},
-            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video'), active: false},
-          ] as const).map(({id, icon: Icon, label, onClick, active}) => (
+            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
+            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
+            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
+          ] as const).map(({id, icon: Icon, label, onClick}) => (
             <button
               key={id}
               type="button"
               onClick={onClick}
               disabled={blockedByMe || blockedByThem}
-              className={`corben-action-tap relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[11px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu disabled:opacity-40 ${
-                active
-                  ? 'corben-nav-active'
-                  : 'opacity-70 hover:opacity-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-              }`}
+              className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-2 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
             >
-              <Icon active={active} className="h-[22px] w-[22px]" />
-              <span className="max-w-full truncate leading-[1.35] pb-0.5">{label}</span>
+              <Icon className="h-[21px] w-[21px]" />
+              <span className="max-w-full truncate leading-[1.25]">{label}</span>
             </button>
           ))}
         </div>
@@ -1093,20 +1091,32 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           )}
         </div>
 
-        {/* Calm block/unblock action */}
-        <button
-          type="button"
-          onClick={() => void toggleBlock()}
-          disabled={busy}
-          className={`corben-action-tap mt-3 flex w-full items-center justify-center gap-2 rounded-[20px] px-4 py-3 text-[13px] font-semibold transition disabled:opacity-45 ${
-            blockedByMe
-              ? 'bg-[#1f2c56]/10 text-[#1f2c56] hover:bg-[#1f2c56]/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/15'
-              : 'bg-rose-500/[0.08] text-rose-600 hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]'
-          }`}
-        >
-          <Shield className="h-4 w-4" />
-          <span>{busy ? '…' : blockedByMe ? (isRtl ? 'إلغاء حظر المستخدم' : 'Unblock user') : (isRtl ? 'حظر المستخدم' : 'Block user')}</span>
-        </button>
+        {/* Symmetric safety actions */}
+        <div className={`mt-3 grid gap-2.5 ${onDeleteChat ? 'grid-cols-2' : 'grid-cols-1'}`}>
+          <button
+            type="button"
+            onClick={() => void toggleBlock()}
+            disabled={busy}
+            className={`corben-action-tap flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[12.5px] font-semibold transition disabled:opacity-45 ${
+              blockedByMe
+                ? 'bg-[#1f2c56]/10 text-[#1f2c56] hover:bg-[#1f2c56]/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/15'
+                : 'bg-rose-500/[0.08] text-rose-600 hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]'
+            }`}
+          >
+            <Shield className="h-[17px] w-[17px] shrink-0" />
+            <span className="truncate">{busy ? '…' : blockedByMe ? (isRtl ? 'إلغاء الحظر' : 'Unblock user') : (isRtl ? 'حظر المستخدم' : 'Block user')}</span>
+          </button>
+          {onDeleteChat && (
+            <button
+              type="button"
+              onClick={onDeleteChat}
+              className="corben-action-tap flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-rose-500/[0.08] px-3 py-2.5 text-[12.5px] font-semibold text-rose-600 transition hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]"
+            >
+              <FluidTrashIcon className="h-[17px] w-[17px] shrink-0" />
+              <span className="truncate">{isRtl ? 'حذف المحادثة' : 'Delete chat'}</span>
+            </button>
+          )}
+        </div>
 
         {blockedByThem && (
           <p className="mt-2 text-center text-xs opacity-60">

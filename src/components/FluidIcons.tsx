@@ -408,3 +408,122 @@ export const FluidEditIcon: React.FC<{className?: string}> = ({className = 'h-[1
   </svg>
 );
 
+export const FluidPinIcon: React.FC<{active?: boolean; className?: string}> = ({active = false, className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M9.4 4.2H14.6C15.4 4.2 15.9 4.9 15.7 5.6L14.9 8.6C14.8 9 14.9 9.5 15.2 9.8L17.2 11.8C17.8 12.4 17.4 13.5 16.5 13.5H7.5C6.6 13.5 6.2 12.4 6.8 11.8L8.8 9.8C9.1 9.5 9.2 9 9.1 8.6L8.3 5.6C8.1 4.9 8.6 4.2 9.4 4.2Z"
+      fill={active ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth={active ? 1.5 : 1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M12 13.5V20.4"
+      stroke="currentColor"
+      strokeWidth="1.95"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const FluidMuteIcon: React.FC<{muted?: boolean; className?: string}> = ({muted = false, className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M12 3.8C8.6 3.8 6.4 6.3 6.4 9.6V13.2L4.9 15.7C4.5 16.4 5 17.3 5.8 17.3H18.2C19 17.3 19.5 16.4 19.1 15.7L17.6 13.2V9.6C17.6 6.3 15.4 3.8 12 3.8Z"
+      fill={muted ? 'currentColor' : 'none'}
+      fillOpacity={muted ? 0.14 : 0}
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M9.8 19.1C10.3 20 11.1 20.5 12 20.5C12.9 20.5 13.7 20 14.2 19.1"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    {muted && (
+      <path
+        d="M4.2 4.2L19.8 19.8"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    )}
+  </svg>
+);
+
+export const FluidReadIcon: React.FC<{unread?: boolean; className?: string}> = ({unread = false, className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    {unread ? (
+      <>
+        <path
+          d="M12 4.2C7.1 4.2 3.5 7.4 3.5 11.8C3.5 13.7 4.3 15.5 5.6 16.9L4.8 19.7C4.6 20.3 5.2 20.8 5.8 20.5L8.6 19.2C9.7 19.5 10.8 19.7 12 19.7C16.9 19.7 20.5 16.4 20.5 11.8C20.5 7.4 16.9 4.2 12 4.2Z"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="17.8" cy="6.2" r="3" fill="currentColor" />
+      </>
+    ) : (
+      <>
+        <path
+          d="M3.8 12.6L7.6 16.4L14.8 8.4"
+          stroke="currentColor"
+          strokeWidth="1.95"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M10.4 16.4L12.1 14.5M14.2 12.2L19.8 8.4"
+          stroke="currentColor"
+          strokeWidth="1.95"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          opacity="0.72"
+        />
+      </>
+    )}
+  </svg>
+);
+
+export const FluidTrashOtherIcon: React.FC<{className?: string}> = ({className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M4.2 7.2H15.8"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    <path
+      d="M7.6 7.2V5.8C7.6 4.7 8.4 3.9 9.4 3.9H10.6C11.6 3.9 12.4 4.7 12.4 5.8V7.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M5.4 7.2L6.15 17.5C6.28 19.15 7.6 20.4 9.25 20.4H11.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <circle
+      cx="16.8"
+      cy="12.6"
+      r="2.4"
+      stroke="currentColor"
+      strokeWidth="1.8"
+    />
+    <path
+      d="M13.2 19.8C13.6 17.6 15 16.5 16.8 16.5C18.6 16.5 20 17.6 20.4 19.8"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    />
+  </svg>
+);

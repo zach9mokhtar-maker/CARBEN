@@ -197,17 +197,38 @@ export const api = {
   markRead(convId: string) {
     return apiRequest<{ok: boolean}>(`/api/conversations/${encodeURIComponent(convId)}/read`, {method: 'POST'});
   },
-  deleteMessage(convId: string, msgId: string, scope: 'me' | 'everyone' = 'everyone') {
-    return apiRequest<{ok: boolean}>(
+  deleteMessage(convId: string, msgId: string, scope: 'me' | 'other' | 'everyone' = 'everyone') {
+    return apiRequest<{ok: boolean; scope?: 'me' | 'other' | 'everyone'; message?: Message}>(
       `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}?scope=${scope}`,
       {method: 'DELETE'},
     );
   },
-  bulkDeleteMessages(convId: string, messageIds: string[], scope: 'me' | 'everyone' = 'me') {
-    return apiRequest<{ok: boolean; scope: 'me' | 'everyone'; deletedIds: string[]}>(
+  bulkDeleteMessages(convId: string, messageIds: string[], scope: 'me' | 'other' | 'everyone' = 'me') {
+    return apiRequest<{
+      ok: boolean;
+      scope: 'me' | 'other' | 'everyone';
+      deletedIds: string[];
+      deletedForOtherIds?: string[];
+      deletedForEveryoneIds?: string[];
+      deletedForMeIds?: string[];
+    }>(
       `/api/conversations/${encodeURIComponent(convId)}/messages/bulk-delete`,
       {method: 'POST', body: JSON.stringify({messageIds, scope})},
     );
+  },
+  bulkConversationAction(
+    conversationIds: string[],
+    action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
+  ) {
+    return apiRequest<{
+      ok: boolean;
+      action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both';
+      updatedIds: string[];
+      skippedIds?: string[];
+    }>('/api/conversations/bulk-action', {
+      method: 'POST',
+      body: JSON.stringify({conversationIds, action}),
+    });
   },
   editMessage(convId: string, msgId: string, text: string) {
     return apiRequest<{message: Message}>(

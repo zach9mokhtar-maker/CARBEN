@@ -4,8 +4,20 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Menu, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
-import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidContactsIcon, FluidSettingsIcon} from './components/FluidIcons';
+import {Check, Menu, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
+import {
+  FluidAdditionsIcon,
+  FluidCallsIcon,
+  FluidChatsIcon,
+  FluidContactsIcon,
+  FluidMuteIcon,
+  FluidPinIcon,
+  FluidReadIcon,
+  FluidSelectAllIcon,
+  FluidSettingsIcon,
+  FluidTrashAllIcon,
+  FluidTrashIcon,
+} from './components/FluidIcons';
 import {api, getAuthToken, setAuthToken} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
@@ -28,6 +40,7 @@ import {
   loadAllLocalMessagesSync,
   loadCachedMessagesForUser,
   loadLocalMessagesSync,
+  removeConversationCache,
   saveCachedConversationMessages,
   saveLocalMessagesSync,
 } from './utils/messageCache';
@@ -114,6 +127,7 @@ function sameMessages(left: Message[], right: Message[]): boolean {
       message.senderId !== other.senderId || message.text !== other.text || message.replyToId !== other.replyToId ||
       message.createdAt !== other.createdAt || message.type !== other.type ||
       message.editedAt !== other.editedAt || message.deleted !== other.deleted ||
+      message.deletedForOthers !== other.deletedForOthers ||
       message.callId !== other.callId || message.callType !== other.callType ||
       message.callStatus !== other.callStatus || message.durationSeconds !== other.durationSeconds ||
       !sameAttachment(message.attachment, other.attachment) ||
@@ -139,6 +153,7 @@ function sameConversation(left: Conversation, right: Conversation): boolean {
   return left.id === right.id && left.type === right.type && left.name === right.name &&
     left.description === right.description && left.avatarColor === right.avatarColor &&
     left.unreadCount === right.unreadCount && left.createdBy === right.createdBy &&
+    left.pinned === right.pinned && left.muted === right.muted && left.markedUnread === right.markedUnread &&
     left.createdAt === right.createdAt && left.updatedAt === right.updatedAt &&
     left.blockedByMe === right.blockedByMe && left.blockedByPeer === right.blockedByPeer &&
     left.memberIds.length === right.memberIds.length &&
@@ -192,48 +207,129 @@ function sameStories(left: Story[], right: Story[]): boolean {
 const ConversationListItem = React.memo(({
   conversation,
   selected,
+  selectionMode,
+  isChecked,
   isDark,
   lang,
   membersLabel,
   unreadCount,
   onSelect,
+  onToggleSelect,
+  onEnterSelectionMode,
   onOpenProfile,
 }: {
   conversation: Conversation;
   selected: boolean;
+  selectionMode: boolean;
+  isChecked: boolean;
   isDark: boolean;
   lang: string;
   membersLabel: string;
   unreadCount: number;
   onSelect: (conversation: Conversation) => void;
+  onToggleSelect: (conversationId: string) => void;
+  onEnterSelectionMode: (conversationId: string) => void;
   onOpenProfile: (user: PublicUser) => void;
 }) => {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchOriginRef = useRef<{x: number; y: number} | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+  };
+
+  useEffect(() => () => clearLongPress(), []);
+
   const lastPreview = conversation.lastMessage
     ? conversation.lastMessage.text || conversation.lastMessage.attachmentName || '📎'
     : conversation.type === 'group'
       ? `${conversation.members.length} ${membersLabel}`
       : '';
+
   return (
     <button
       type="button"
-      onClick={() => onSelect(conversation)}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
-        selected
-          ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
-          : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
+      onClick={() => {
+        if (suppressNextClickRef.current) {
+          suppressNextClickRef.current = false;
+          return;
+        }
+        if (selectionMode) {
+          onToggleSelect(conversation.id);
+        } else {
+          onSelect(conversation);
+        }
+      }}
+      onTouchStart={(event) => {
+        if (selectionMode) return;
+        const touch = event.touches[0];
+        if (!touch) return;
+        touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
+        clearLongPress();
+        touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
+        longPressTimerRef.current = setTimeout(() => {
+          suppressNextClickRef.current = true;
+          onEnterSelectionMode(conversation.id);
+          longPressTimerRef.current = null;
+        }, 360);
+      }}
+      onTouchMove={(event) => {
+        const origin = touchOriginRef.current;
+        const touch = event.touches[0];
+        if (!origin || !touch) return;
+        if (Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 12) {
+          clearLongPress();
+        }
+      }}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        clearLongPress();
+        suppressNextClickRef.current = false;
+        onEnterSelectionMode(conversation.id);
+      }}
+      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start select-none transform-gpu transition-[transform,opacity,background-color] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
+        selectionMode && isChecked
+          ? isDark ? 'bg-white/16 ring-1 ring-white/25' : 'bg-[#1f2c56]/[0.09] ring-1 ring-[#1f2c56]/20'
+          : selected && !selectionMode
+            ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
+            : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
       }`}
     >
-      <span role={conversation.peer ? 'button' : undefined} tabIndex={conversation.peer ? 0 : undefined} onClick={(event) => {
-        if (!conversation.peer) return;
-        event.stopPropagation();
-        onOpenProfile(conversation.peer);
-      }} onKeyDown={(event) => {
-        if (conversation.peer && (event.key === 'Enter' || event.key === ' ')) {
-          event.preventDefault();
+      {selectionMode && (
+        <span
+          aria-hidden="true"
+          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${
+            isChecked
+              ? 'border-[#1f2c56] bg-[#1f2c56] text-white dark:border-[#f5ebca] dark:bg-[#f5ebca] dark:text-[#141d3c]'
+              : 'border-slate-400/60 bg-transparent dark:border-white/30'
+          }`}
+        >
+          {isChecked && <Check className="h-3.5 w-3.5 stroke-[2.8]" />}
+        </span>
+      )}
+      <span
+        role={!selectionMode && conversation.peer ? 'button' : undefined}
+        tabIndex={!selectionMode && conversation.peer ? 0 : undefined}
+        onClick={(event) => {
+          if (selectionMode || !conversation.peer) return;
           event.stopPropagation();
           onOpenProfile(conversation.peer);
-        }
-      }}>
+        }}
+        onKeyDown={(event) => {
+          if (!selectionMode && conversation.peer && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenProfile(conversation.peer);
+          }
+        }}
+      >
         <Avatar
           name={conversation.name}
           color={conversation.avatarColor}
@@ -251,12 +347,30 @@ const ConversationListItem = React.memo(({
             {conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
               <PresenceStatusIcon status={conversation.peer.presenceStatus} size={12} />
             )}
+            {conversation.muted && (
+              <FluidMuteIcon muted className="h-3.5 w-3.5 shrink-0 opacity-50" />
+            )}
           </span>
-          {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>}
+          <span className="flex shrink-0 items-center gap-1">
+            {conversation.pinned && (
+              <FluidPinIcon active className="h-3 w-3 opacity-55" />
+            )}
+            {conversation.lastMessage && (
+              <span className="text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>
+            )}
+          </span>
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">
           <span className="truncate text-xs opacity-65">{lastPreview}</span>
-          {unreadCount > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full border border-white/75 bg-gradient-to-b from-[#2c3a65] to-[#141d3c] px-1.5 text-[10px] font-bold text-white shadow-sm dark:border-white/15">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+          {unreadCount > 0 && (
+            <span className={`flex h-5 min-w-5 items-center justify-center rounded-full border border-white/75 px-1.5 text-[10px] font-bold text-white shadow-sm dark:border-white/15 ${
+              conversation.muted
+                ? 'bg-slate-400/80 dark:bg-white/25'
+                : 'bg-gradient-to-b from-[#2c3a65] to-[#141d3c]'
+            }`}>
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
         </div>
       </div>
     </button>
@@ -332,6 +446,9 @@ export default function App() {
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [profileViewer, setProfileViewer] = useState<PublicUser | null>(null);
+  const [chatSelectionMode, setChatSelectionMode] = useState(false);
+  const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
+  const [chatDeleteConfirmIds, setChatDeleteConfirmIds] = useState<string[] | null>(null);
 
   const loadFriendRequests = useCallback(async () => {
     if (!getAuthToken()) return;
@@ -782,11 +899,19 @@ export default function App() {
             const existing = prev.find((item) => item.id === conv.id);
             if (existing && sameConversation(existing, conv)) return prev;
             const next = existing ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
-            return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+            return [...next].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
           });
-        } else if (type === 'conversation:removed') {
+        } else if (type === 'conversation:removed' || type === 'conversation:deleted') {
           const convId = String(data.conversationId || '');
           setConversations((prev) => prev.filter((c) => c.id !== convId));
+          setMessagesByConv((prev) => {
+            if (!(convId in prev)) return prev;
+            const next = {...prev};
+            delete next[convId];
+            return next;
+          });
+          setSelectedChatIds((prev) => prev.filter((id) => id !== convId));
+          void removeConversationCache(convId);
           if (activeConvIdRef.current === convId) setActiveConvId(null);
         } else if (type === 'message:created' && data.message) {
           const msg = data.message as Message;
@@ -809,9 +934,16 @@ export default function App() {
           setMessagesByConv((prev) => {
             const current = prev[message.conversationId] || [];
             if (!current.some((item) => item.id === message.id && (
-              item.text !== message.text || item.editedAt !== message.editedAt
+              item.text !== message.text ||
+              item.editedAt !== message.editedAt ||
+              item.deletedForOthers !== message.deletedForOthers
             ))) return prev;
-            return {...prev, [message.conversationId]: current.map((item) => item.id === message.id ? message : item)};
+            const next = current.map((item) => item.id === message.id ? message : item);
+            if (currentUserIdRef.current) {
+              saveLocalMessagesSync(message.conversationId, next);
+              void saveCachedConversationMessages(currentUserIdRef.current, message.conversationId, next);
+            }
+            return {...prev, [message.conversationId]: next};
           });
         } else if (type === 'message:deleted') {
           const convId = String(data.conversationId || '');
@@ -1488,16 +1620,102 @@ export default function App() {
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return conversations.filter((c) => {
-      if (filter === 'unread' && c.unreadCount === 0) return false;
-      if (filter === 'direct' && c.type !== 'direct') return false;
-      if (filter === 'group' && c.type !== 'group') return false;
-      if (q && !c.name.toLowerCase().includes(q) && !(c.lastMessage?.text || '').toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
+    return conversations
+      .filter((c) => {
+        if (filter === 'unread' && c.unreadCount === 0) return false;
+        if (filter === 'direct' && c.type !== 'direct') return false;
+        if (filter === 'group' && c.type !== 'group') return false;
+        if (q && !c.name.toLowerCase().includes(q) && !(c.lastMessage?.text || '').toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
   }, [conversations, filter, searchQuery]);
+
+  const enterChatSelectionMode = useCallback((convId: string) => {
+    setFabOpen(false);
+    setChatSelectionMode(true);
+    setSelectedChatIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
+  }, []);
+
+  const exitChatSelectionMode = useCallback(() => {
+    setChatSelectionMode(false);
+    setSelectedChatIds([]);
+  }, []);
+
+  const toggleChatSelected = useCallback((convId: string) => {
+    setSelectedChatIds((prev) => {
+      const next = prev.includes(convId) ? prev.filter((id) => id !== convId) : [...prev, convId];
+      if (next.length === 0) setChatSelectionMode(false);
+      return next;
+    });
+  }, []);
+
+  const selectedChatIdSet = useMemo(() => new Set(selectedChatIds), [selectedChatIds]);
+  const selectedChats = useMemo(
+    () => conversations.filter((c) => selectedChatIdSet.has(c.id)),
+    [conversations, selectedChatIdSet],
+  );
+  const allFilteredSelected = filteredConversations.length > 0 && filteredConversations.every((c) => selectedChatIdSet.has(c.id));
+  const toggleSelectAllChats = useCallback(() => {
+    if (allFilteredSelected) {
+      setSelectedChatIds([]);
+    } else {
+      setSelectedChatIds(filteredConversations.map((c) => c.id));
+    }
+  }, [allFilteredSelected, filteredConversations]);
+
+  const allSelectedRead = selectedChats.length > 0 && selectedChats.every((c) => c.unreadCount === 0);
+  const allSelectedPinned = selectedChats.length > 0 && selectedChats.every((c) => Boolean(c.pinned));
+  const allSelectedMuted = selectedChats.length > 0 && selectedChats.every((c) => Boolean(c.muted));
+
+  const runChatBulkAction = useCallback(async (
+    action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
+    explicitIds?: string[],
+  ) => {
+    const ids = explicitIds && explicitIds.length > 0 ? explicitIds : selectedChatIds;
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const prevConvs = conversations;
+    const prevActive = activeConvId;
+
+    setChatDeleteConfirmIds(null);
+    exitChatSelectionMode();
+
+    if (action === 'delete_me' || action === 'delete_both') {
+      setConversations((prev) => prev.filter((c) => !idSet.has(c.id)));
+      setMessagesByConv((prev) => {
+        const next = {...prev};
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      if (prevActive && idSet.has(prevActive)) setActiveConvId(null);
+      for (const id of ids) void removeConversationCache(id);
+    } else if (action === 'read') {
+      setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: 0, markedUnread: false} : c)));
+    } else if (action === 'unread') {
+      setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: Math.max(c.unreadCount, 1), markedUnread: true} : c)));
+    } else if (action === 'pin' || action === 'unpin') {
+      const pinned = action === 'pin';
+      setConversations((prev) =>
+        prev
+          .map((c) => (idSet.has(c.id) ? {...c, pinned} : c))
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt),
+      );
+    } else if (action === 'mute' || action === 'unmute') {
+      const muted = action === 'mute';
+      setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, muted} : c)));
+    }
+
+    try {
+      await api.bulkConversationAction(ids, action);
+    } catch {
+      setConversations(prevConvs);
+      if (prevActive && idSet.has(prevActive)) setActiveConvId(prevActive);
+      void loadConversations();
+    }
+  }, [activeConvId, conversations, exitChatSelectionMode, loadConversations, selectedChatIds]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConvId) || null,
@@ -1532,7 +1750,8 @@ export default function App() {
         lastMessage,
         updatedAt: Math.max(target.updatedAt, message.createdAt),
       };
-      return [updated, ...prev.filter((c) => c.id !== message.conversationId)];
+      return [updated, ...prev.filter((c) => c.id !== message.conversationId)]
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
     });
   }, []);
   const handleOptimisticMessageDiscard = useCallback((conversationId: string, messageId: string) => {
@@ -1545,18 +1764,78 @@ export default function App() {
   const handleMessageUpdated = useCallback((message: Message) => {
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
-      if (!current.some((item) => item.id === message.id && (item.text !== message.text || item.editedAt !== message.editedAt))) return prev;
-      return {...prev, [message.conversationId]: current.map((item) => item.id === message.id ? message : item)};
+      if (!current.some((item) => item.id === message.id && (
+        item.text !== message.text ||
+        item.editedAt !== message.editedAt ||
+        item.deletedForOthers !== message.deletedForOthers
+      ))) return prev;
+      const next = current.map((item) => item.id === message.id ? message : item);
+      if (currentUserIdRef.current) {
+        saveLocalMessagesSync(message.conversationId, next);
+        void saveCachedConversationMessages(currentUserIdRef.current, message.conversationId, next);
+      }
+      return {...prev, [message.conversationId]: next};
     });
   }, []);
-  const handleMessagesDeleted = useCallback((messageIds: string[]) => {
+  const handleMessagesDeleted = useCallback((messageIds: string[], scope?: 'me' | 'other' | 'everyone') => {
     if (messageIds.length === 0) return;
     const idSet = new Set(messageIds);
+    const convId = activeConvIdRef.current || activeConvId;
+    if (!convId) return;
+
+    if (scope === 'other') {
+      const conv = conversations.find((c) => c.id === convId);
+      const isGroupAdmin = Boolean(conv && conv.type === 'group' && currentUser && conv.adminIds.includes(currentUser.id));
+      let nextLastMessage: Conversation['lastMessage'] | undefined;
+      let shouldUpdateLast = false;
+      setMessagesByConv((prev) => {
+        const current = prev[convId] || [];
+        const next: Message[] = [];
+        for (const item of current) {
+          if (!idSet.has(item.id)) {
+            next.push(item);
+            continue;
+          }
+          if (item.senderId === currentUser?.id || isGroupAdmin) {
+            next.push({...item, deletedForOthers: true});
+          } else {
+            deletedMessageIdsRef.current.add(item.id);
+          }
+        }
+        if (currentUserIdRef.current) {
+          saveLocalMessagesSync(convId, next);
+          void saveCachedConversationMessages(currentUserIdRef.current, convId, next);
+        }
+        const prevLastId = current[current.length - 1]?.id;
+        if (prevLastId && idSet.has(prevLastId) && !next.some((m) => m.id === prevLastId)) {
+          shouldUpdateLast = true;
+          const last = next[next.length - 1];
+          nextLastMessage = last
+            ? {
+                id: last.id,
+                senderId: last.senderId,
+                text: last.text,
+                attachmentKind: last.attachment?.kind ?? (last.type === 'audio' ? 'audio' : null),
+                attachmentName: last.attachment?.name ?? null,
+                createdAt: last.createdAt,
+              }
+            : null;
+        }
+        return {...prev, [convId]: next};
+      });
+      if (shouldUpdateLast) {
+        setConversations((prev) => prev.map((c) => (
+          c.id === convId && c.lastMessage && idSet.has(c.lastMessage.id)
+            ? {...c, lastMessage: nextLastMessage ?? null}
+            : c
+        )));
+      }
+      return;
+    }
+
     for (const id of messageIds) {
       deletedMessageIdsRef.current.add(id);
     }
-    const convId = activeConvIdRef.current || activeConvId;
-    if (!convId) return;
     let nextLastMessage: Conversation['lastMessage'] | undefined;
     let shouldUpdateLast = false;
     setMessagesByConv((prev) => {
@@ -1591,9 +1870,9 @@ export default function App() {
           : c
       )));
     }
-  }, [activeConvId]);
-  const handleMessageDeleted = useCallback((messageId: string) => {
-    handleMessagesDeleted([messageId]);
+  }, [activeConvId, conversations, currentUser]);
+  const handleMessageDeleted = useCallback((messageId: string, scope?: 'me' | 'other' | 'everyone') => {
+    handleMessagesDeleted([messageId], scope);
   }, [handleMessagesDeleted]);
   const handleStoriesChanged = useCallback(() => void loadStories(), [loadStories]);
   const handleStoryPublishing = useCallback((story: Story) => {
@@ -1736,77 +2015,111 @@ export default function App() {
       >
         {/* Atmospheric Metallic Header */}
         <div className={isDark ? 'corben-navy-header' : 'corben-light-header'}>
-          <header className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                onClick={() => setDrawerOpen(true)}
-                className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
-                aria-label="Menu"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-                           <button
-                type="button"
-                onClick={(e) => {
-                  const icon = e.currentTarget.querySelector('svg');
-                  if (icon) {
-                    icon.animate([{transform: 'rotate(0deg)'}, {transform: 'rotate(360deg)'}], {
-                      duration: 500,
-                      easing: 'ease-out',
-                    });
-                  }
-                  setActiveConvId(null);
-                  setFilter('all');
-                  setSearchOpen(false);
-                  setSearchQuery('');
-                  setFabOpen(false);
-                  setDrawerOpen(false);
-                  void loadConversations();
-                }}
-                className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-2xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
-                aria-label="CORBEN Home"
-                title="تحديث والعودة إلى الرئيسية"
-              >
-                <CorbenLogo size={36} className="shrink-0 pointer-events-none" />
-                <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
-                  CORBEN
+          {chatSelectionMode ? (
+            <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 pt-4 pb-3 pt-safe">
+              <div className="flex items-center justify-start">
+                <button
+                  type="button"
+                  onClick={exitChatSelectionMode}
+                  className="corben-metal-icon corben-action-tap w-10 h-10 rounded-full flex items-center justify-center shrink-0"
+                  aria-label={t.close}
+                >
+                  <X className="w-[18px] h-[18px]" />
+                </button>
+              </div>
+              <div className="flex items-center justify-center gap-2 rounded-full bg-white/75 px-3.5 py-1.5 text-xs font-bold shadow-xs dark:bg-white/10">
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#1f2c56] px-1.5 text-[11px] font-bold text-white tabular-nums dark:bg-[#f5ebca] dark:text-[#141d3c]">
+                  {selectedChatIds.length}
                 </span>
-              </button>
-
-            </div>
-
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <button
-                onClick={() => {
-                  setSearchOpen((v) => !v);
-                  setSearchQuery('');
-                }}
-                className="corben-metal-icon w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shrink-0"
-                aria-label="Search"
-              >
-                {searchOpen ? <X className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPeople(true)}
-                className="corben-metal-icon corben-action-tap relative h-10 sm:h-11 px-2.5 sm:px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
-                aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
-                title={t.additions}
-              >
-                <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
-                <span className="text-[11px] sm:text-xs font-bold leading-none">{t.additions}</span>
-                {incomingRequests.length > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-0 right-0 flex h-2.5 w-2.5"
-                  >
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
+                <span className="whitespace-nowrap">
+                  {isRtl
+                    ? selectedChatIds.length === 1 ? 'محادثة محددة' : 'محادثات محددة'
+                    : selectedChatIds.length === 1 ? 'chat selected' : 'chats selected'}
+                </span>
+              </div>
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllChats}
+                  className="corben-metal-icon corben-action-tap h-10 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap"
+                >
+                  <FluidSelectAllIcon active={allFilteredSelected} className="h-[16px] w-[16px]" />
+                  <span>{allFilteredSelected ? (isRtl ? 'إلغاء الكل' : 'Clear') : (isRtl ? 'الكل' : 'All')}</span>
+                </button>
+              </div>
+            </header>
+          ) : (
+            <header className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  onClick={() => setDrawerOpen(true)}
+                  className="corben-metal-icon w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+                  aria-label="Menu"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const icon = e.currentTarget.querySelector('svg');
+                    if (icon) {
+                      icon.animate([{transform: 'rotate(0deg)'}, {transform: 'rotate(360deg)'}], {
+                        duration: 500,
+                        easing: 'ease-out',
+                      });
+                    }
+                    setActiveConvId(null);
+                    setFilter('all');
+                    setSearchOpen(false);
+                    setSearchQuery('');
+                    setFabOpen(false);
+                    setDrawerOpen(false);
+                    void loadConversations();
+                  }}
+                  className="relative z-20 flex items-center gap-2.5 min-w-0 rounded-2xl py-1 px-2 -ms-1.5 lg:cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition-all select-none focus:outline-none"
+                  aria-label="CORBEN Home"
+                  title="تحديث والعودة إلى الرئيسية"
+                >
+                  <CorbenLogo size={36} className="shrink-0 pointer-events-none" />
+                  <span className="font-brand text-lg font-extrabold tracking-[0.1em] whitespace-nowrap">
+                    CORBEN
                   </span>
-                )}
-              </button>
-            </div>
-          </header>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    setSearchOpen((v) => !v);
+                    setSearchQuery('');
+                  }}
+                  className="corben-metal-icon w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shrink-0"
+                  aria-label="Search"
+                >
+                  {searchOpen ? <X className="w-[18px] h-[18px] sm:w-5 sm:h-5" /> : <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPeople(true)}
+                  className="corben-metal-icon corben-action-tap relative h-10 sm:h-11 px-2.5 sm:px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                  aria-label={incomingRequests.length > 0 ? `${t.additions} (${incomingRequests.length})` : t.additions}
+                  title={t.additions}
+                >
+                  <FluidAdditionsIcon className="w-[19px] h-[19px] shrink-0" />
+                  <span className="text-[11px] sm:text-xs font-bold leading-none">{t.additions}</span>
+                  {incomingRequests.length > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 right-0 flex h-2.5 w-2.5"
+                    >
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#0c1226] shadow-sm" />
+                    </span>
+                  )}
+                </button>
+              </div>
+            </header>
+          )}
 
           {searchOpen && (
             <div className="px-4 pb-3">
@@ -1906,11 +2219,15 @@ export default function App() {
                     key={conv.id}
                     conversation={conv}
                     selected={conv.id === activeConvId}
+                    selectionMode={chatSelectionMode}
+                    isChecked={selectedChatIdSet.has(conv.id)}
                     isDark={isDark}
                     lang={lang}
                     membersLabel={t.members}
                     unreadCount={conv.unreadCount}
                     onSelect={openConversation}
+                    onToggleSelect={toggleChatSelected}
+                    onEnterSelectionMode={enterChatSelectionMode}
                     onOpenProfile={setProfileViewer}
                   />
                 );
@@ -1920,76 +2237,131 @@ export default function App() {
         </div>
 
         {/* Bottom Floating Speed-Dial FAB matching Screenshot 10 */}
-        <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
-          {fabOpen && (
-            <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
-              <button
-                onClick={() => {
-                  setFabOpen(false);
-                  setShowNewGroup(true);
-                }}
-                className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
-              >
-                <span>{t.newGroup}</span>
-                <Users className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => {
-                  setFabOpen(false);
-                  setShowPeople(true);
-                }}
-                className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
-              >
-                <span>{t.newChat}</span>
-                <UserPlus className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+        {!chatSelectionMode && (
+          <div className="absolute bottom-24 end-5 z-20 flex flex-col items-end gap-2.5 pb-safe">
+            {fabOpen && (
+              <div className="corben-menu-panel p-2 rounded-[22px] bg-[#1b2342]/92 dark:bg-[#18203f]/95 border border-white/15 shadow-2xl flex flex-col gap-2 min-w-[180px] backdrop-blur-md">
+                <button
+                  onClick={() => {
+                    setFabOpen(false);
+                    setShowNewGroup(true);
+                  }}
+                  className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
+                >
+                  <span>{t.newGroup}</span>
+                  <Users className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => {
+                    setFabOpen(false);
+                    setShowPeople(true);
+                  }}
+                  className="corben-metal-btn min-h-[46px] px-4 rounded-2xl text-sm font-bold flex items-center justify-between gap-3"
+                >
+                  <span>{t.newChat}</span>
+                  <UserPlus className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-          <button
-            onClick={() => setFabOpen((v) => !v)}
-            className="corben-metal-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
-            aria-label={fabOpen ? t.close : t.newChat}
+            <button
+              onClick={() => setFabOpen((v) => !v)}
+              className="corben-metal-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xl"
+              aria-label={fabOpen ? t.close : t.newChat}
+            >
+              {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
+            </button>
+          </div>
+        )}
+
+        {chatSelectionMode ? (
+          <div
+            role="toolbar"
+            aria-label={isRtl ? 'إجراءات المحادثات المحددة' : 'Selected chat actions'}
+            className="absolute bottom-3 inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92 pb-safe"
           >
-            {fabOpen ? <X className="w-6 h-6" /> : <Pencil className="w-5 h-5" />}
-          </button>
-        </div>
-
-        <nav
-          aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 pb-safe"
-        >
-          {([
-            {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
-            {id: 'calls', icon: FluidCallsIcon, anim: 'corben-anim-ring', label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
-            {id: 'chats', icon: FluidChatsIcon, anim: 'corben-anim-bubble', label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
-            {id: 'settings', icon: FluidSettingsIcon, anim: 'corben-anim-spin', label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
-          ] as const).map(({id, icon: Icon, anim, label, action}) => {
-            const active = bottomTab === id;
-            const pulseKey = tabPulse.id === id ? `${id}-${tabPulse.seq}` : id;
-            const unread = id === 'chats' ? conversations.reduce((sum, item) => sum + item.unreadCount, 0) : 0;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setTabPulse((prev) => ({id, seq: prev.seq + 1}));
-                  action();
-                }}
-                aria-current={active ? 'page' : undefined}
-                className={`corben-action-tap relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
-                  active ? 'corben-nav-active' : 'opacity-65 hover:opacity-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <span key={pulseKey} className={`relative flex items-center justify-center ${tabPulse.id === id && tabPulse.seq > 0 ? anim : ''}`}>
-                  <Icon active={active} className="h-[22px] w-[22px]" />
-                  {unread > 0 && <span className="absolute -end-3 -top-1.5 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white shadow-sm dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
-                </span>
-                <span className="max-w-full truncate leading-[1.35] pb-0.5">{label}</span>
-              </button>
-            );
-          })}
-        </nav>
+            <button
+              type="button"
+              onClick={() => void runChatBulkAction(allSelectedRead ? 'unread' : 'read')}
+              disabled={selectedChatIds.length === 0}
+              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
+            >
+              <FluidReadIcon unread={allSelectedRead} className="h-[21px] w-[21px]" />
+              <span className="max-w-full truncate leading-tight">
+                {allSelectedRead ? (isRtl ? 'غير مقروء' : 'Unread') : (isRtl ? 'مقروء' : 'Read')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void runChatBulkAction(allSelectedPinned ? 'unpin' : 'pin')}
+              disabled={selectedChatIds.length === 0}
+              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
+            >
+              <FluidPinIcon active={allSelectedPinned} className="h-[21px] w-[21px]" />
+              <span className="max-w-full truncate leading-tight">
+                {allSelectedPinned ? (isRtl ? 'إلغاء التثبيت' : 'Unpin') : (isRtl ? 'تثبيت' : 'Pin')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void runChatBulkAction(allSelectedMuted ? 'unmute' : 'mute')}
+              disabled={selectedChatIds.length === 0}
+              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
+            >
+              <FluidMuteIcon muted={!allSelectedMuted} className="h-[21px] w-[21px]" />
+              <span className="max-w-full truncate leading-tight">
+                {allSelectedMuted ? (isRtl ? 'إلغاء الكتم' : 'Unmute') : (isRtl ? 'كتم' : 'Mute')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatDeleteConfirmIds([...selectedChatIds])}
+              disabled={selectedChatIds.length === 0}
+              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-500/10 disabled:opacity-40 dark:text-rose-400"
+            >
+              <FluidTrashIcon className="h-[21px] w-[21px]" />
+              <span className="max-w-full truncate leading-tight">
+                {isRtl ? 'حذف' : 'Delete'}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <nav
+            aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
+            className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 pb-safe"
+          >
+            {([
+              {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
+              {id: 'calls', icon: FluidCallsIcon, anim: 'corben-anim-ring', label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
+              {id: 'chats', icon: FluidChatsIcon, anim: 'corben-anim-bubble', label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
+              {id: 'settings', icon: FluidSettingsIcon, anim: 'corben-anim-spin', label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
+            ] as const).map(({id, icon: Icon, anim, label, action}) => {
+              const active = bottomTab === id;
+              const pulseKey = tabPulse.id === id ? `${id}-${tabPulse.seq}` : id;
+              const unread = id === 'chats' ? conversations.reduce((sum, item) => sum + item.unreadCount, 0) : 0;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setTabPulse((prev) => ({id, seq: prev.seq + 1}));
+                    action();
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`corben-action-tap relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                    active ? 'corben-nav-active' : 'opacity-65 hover:opacity-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <span key={pulseKey} className={`relative flex items-center justify-center ${tabPulse.id === id && tabPulse.seq > 0 ? anim : ''}`}>
+                    <Icon active={active} className="h-[22px] w-[22px]" />
+                    {unread > 0 && <span className="absolute -end-3 -top-1.5 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white shadow-sm dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
+                  </span>
+                  <span className="max-w-full truncate leading-[1.35] pb-0.5">{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
@@ -2149,18 +2521,131 @@ export default function App() {
 
       <ShareModal payload={sharePayload} onClose={() => setSharePayload(null)} t={t} />
 
-      {profileViewer && (
-        <ProfileViewerSheet
-          user={profileViewer}
-          sharedMedia={profileMedia}
-          lang={lang}
-          t={t}
-          onClose={() => setProfileViewer(null)}
-          onMessage={() => { const user = profileViewer; setProfileViewer(null); void startDirectWithUser(user); }}
-          onCall={(type) => { const user = profileViewer; setProfileViewer(null); void startCallWithUser(user, type); }}
-          onBlockChanged={handleBlockChanged}
-        />
-      )}
+      {profileViewer && (() => {
+        const directConv = conversations.find(
+          (c) => c.type === 'direct' && (c.peer?.id === profileViewer.id || c.memberIds.includes(profileViewer.id)),
+        );
+        return (
+          <ProfileViewerSheet
+            user={profileViewer}
+            sharedMedia={profileMedia}
+            lang={lang}
+            t={t}
+            onClose={() => setProfileViewer(null)}
+            onMessage={() => { const user = profileViewer; setProfileViewer(null); void startDirectWithUser(user); }}
+            onCall={(type) => { const user = profileViewer; setProfileViewer(null); void startCallWithUser(user, type); }}
+            onBlockChanged={handleBlockChanged}
+            onDeleteChat={directConv ? () => {
+              setProfileViewer(null);
+              setChatDeleteConfirmIds([directConv.id]);
+            } : undefined}
+          />
+        );
+      })()}
+
+      {chatDeleteConfirmIds && chatDeleteConfirmIds.length > 0 && (() => {
+        const targetConvs = conversations.filter((c) => chatDeleteConfirmIds.includes(c.id));
+        const canDeleteForBoth = targetConvs.length > 0 && targetConvs.every(
+          (c) => c.type === 'direct' || c.adminIds.includes(currentUser.id) || c.createdBy === currentUser.id,
+        );
+        const count = chatDeleteConfirmIds.length;
+        return (
+          <div
+            className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4"
+            onClick={() => setChatDeleteConfirmIds(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isRtl ? 'تأكيد حذف المحادثة' : 'Confirm chat deletion'}
+          >
+            <div
+              className="corben-modal-panel w-full sm:max-w-sm flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden pb-safe"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
+
+              <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-white/10">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
+                    <FluidTrashIcon className="h-[20px] w-[20px]" />
+                  </span>
+                  <div className="min-w-0 text-start">
+                    <h3 className="text-[15px] font-bold truncate">
+                      {isRtl
+                        ? count === 1
+                          ? 'حذف هذه المحادثة؟'
+                          : count === 2
+                            ? 'حذف محادثتين؟'
+                            : `حذف ${count} محادثات؟`
+                        : count === 1
+                          ? 'Delete this chat?'
+                          : `Delete ${count} chats?`}
+                    </h3>
+                    <p className="text-[11px] opacity-65 truncate">
+                      {isRtl ? 'اختر نطاق الحذف' : 'Choose how to delete'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatDeleteConfirmIds(null)}
+                  className="corben-action-tap w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl border border-slate-200/80 bg-white/70 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10 transition"
+                  aria-label={t.close}
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-2.5">
+                {canDeleteForBoth && (
+                  <button
+                    type="button"
+                    onClick={() => void runChatBulkAction('delete_both', chatDeleteConfirmIds)}
+                    className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15">
+                      <FluidTrashAllIcon className="h-[19px] w-[19px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-bold">
+                        {isRtl ? 'حذف للطرفين' : 'Delete for both'}
+                      </span>
+                      <span className="block text-[11px] font-medium opacity-75 truncate">
+                        {isRtl ? 'تُحذف المحادثة وجميع رسائلها نهائيًا للطرفين' : 'Permanently deletes chats and messages for both sides'}
+                      </span>
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void runChatBulkAction('delete_me', chatDeleteConfirmIds)}
+                  className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-white/85 hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-black/5 dark:border-white/10 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/10">
+                    <FluidTrashIcon className="h-[19px] w-[19px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-bold">
+                      {isRtl ? 'حذف لديّ فقط' : 'Delete for me'}
+                    </span>
+                    <span className="block text-[11px] font-medium opacity-70 truncate">
+                      {isRtl ? 'تختفي من قائمة محادثاتك فقط' : 'Removes only from your chats list'}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setChatDeleteConfirmIds(null)}
+                  className="corben-action-tap w-full min-h-[48px] rounded-[22px] bg-[#141d3c]/[0.06] hover:bg-[#141d3c]/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-sm font-bold transition"
+                >
+                  {isRtl ? 'إلغاء' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <ShareTargetModal
         shared={incomingShare}

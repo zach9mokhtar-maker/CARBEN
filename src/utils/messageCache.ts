@@ -194,3 +194,28 @@ export function clearAllLocalMessagesSync(): void {
   }
 }
 
+export async function removeConversationCache(conversationId: string): Promise<void> {
+  if (!conversationId) return;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(`${LOCAL_MSG_PREFIX}${conversationId}`);
+    } catch {
+      // ignore
+    }
+  }
+  const db = await openCacheDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).delete(conversationId);
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // ignore
+  } finally {
+    db.close();
+  }
+}

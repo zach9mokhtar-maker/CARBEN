@@ -61,6 +61,7 @@ export interface Message {
   createdAt: number;
   type?: 'audio';
   deleted?: boolean;
+  deletedForOthers?: boolean;
   editedAt?: number;
   callId?: string;
   callType?: CallType;
@@ -115,6 +116,9 @@ export interface Conversation {
     createdAt: number;
   } | null;
   unreadCount: number;
+  pinned?: boolean;
+  muted?: boolean;
+  markedUnread?: boolean;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
