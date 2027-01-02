@@ -41,7 +41,7 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'لا تزعج',
     labelEn: 'Do not disturb',
     color: '#d64561',
-    iconUrl: '/assets/status/dnd.webp?v=2',
+    iconUrl: '/assets/status/dnd.webp?v=3',
     badgeClass: 'bg-rose-500/10 dark:bg-rose-400/14',
     pillClass: 'bg-rose-600/11 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
     activeClass: 'border-rose-500/40 bg-rose-500/[0.08] text-rose-800 shadow-[0_6px_16px_rgba(214,69,97,0.12)] dark:border-rose-400/35 dark:bg-rose-400/12 dark:text-rose-200',
