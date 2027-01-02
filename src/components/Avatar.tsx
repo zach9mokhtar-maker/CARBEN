@@ -52,7 +52,7 @@ export const Avatar: React.FC<AvatarProps> = ({
             aria-label={online ? 'Online' : 'Offline'}
             className={`absolute bottom-0 end-0 rounded-full ring-[2px] ring-[#edf0f6] dark:ring-[#151c38] ${
               online
-                ? 'bg-[#f97316] shadow-[0_0_0_1px_rgba(249,115,22,0.22)]'
+                ? 'bg-[#ff7a00] shadow-[0_0_0_1px_rgba(255,122,0,0.28)]'
                 : 'bg-[#e6cf7a] dark:bg-[#d8c16f] border border-[#bfa54a]/50 dark:border-transparent'
             }`}
             style={{width: dotSize, height: dotSize}}

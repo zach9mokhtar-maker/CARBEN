@@ -223,6 +223,31 @@ function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
   return Array.from(map.values());
 }
 
+function mergeStoredFriendRequests(base: StoredFriendRequest[], incoming: StoredFriendRequest[]): StoredFriendRequest[] {
+  const map = new Map<string, StoredFriendRequest>();
+  for (const req of base) map.set(req.id, req);
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev) {
+      map.set(next.id, next);
+      continue;
+    }
+    const prevResolved = prev.status !== 'pending';
+    const nextResolved = next.status !== 'pending';
+    if (prevResolved && !nextResolved) {
+      continue;
+    }
+    if (!prevResolved && nextResolved) {
+      map.set(next.id, next);
+      continue;
+    }
+    if ((next.respondedAt || next.createdAt) >= (prev.respondedAt || prev.createdAt)) {
+      map.set(next.id, next);
+    }
+  }
+  return Array.from(map.values());
+}
+
 function mergeStoredMessages(base: StoredMessage[], incoming: StoredMessage[]): StoredMessage[] {
   const map = new Map<string, StoredMessage>();
   for (const msg of base) {
@@ -393,7 +418,7 @@ async function flushSaveToSupabase(): Promise<void> {
           deletedStoryIds,
         ),
         deletedStoryIds,
-        friendRequests: mergeById(latestCloud.friendRequests || [], store.friendRequests || []),
+        friendRequests: mergeStoredFriendRequests(latestCloud.friendRequests || [], store.friendRequests || []),
         uploads: {...latestCloud.uploads, ...store.uploads},
         callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
           (signal) => signal.createdAt > Date.now() - 60_000,
@@ -1436,8 +1461,36 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     res.status(400).json({error: 'Invalid request response payload'});
     return;
   }
-  const request = (store.friendRequests || []).find((r) => r.id === requestId);
-  if (!request || request.status !== 'pending') {
+  let request = (store.friendRequests || []).find((r) => r.id === requestId);
+  if (!request && SUPABASE_URL && SUPABASE_KEY) {
+    const cloud = await fetchLatestCloudStore();
+    if (cloud) {
+      store.users = mergeById(cloud.users, store.users);
+      store.friendRequests = mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []);
+      request = store.friendRequests.find((r) => r.id === requestId);
+    }
+  }
+  if (!request) {
+    res.status(404).json({error: 'Pending friend request not found'});
+    return;
+  }
+  if (request.status === 'accepted' && action === 'accept') {
+    const fromUser = store.users.find((u) => u.id === request!.fromUserId);
+    const toUser = store.users.find((u) => u.id === request!.toUserId);
+    if (fromUser && toUser && (request.toUserId === uid || request.fromUserId === uid)) {
+      if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
+      if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
+      const other = uid === fromUser.id ? toUser : fromUser;
+      const {conversation} = ensureDirectConversation(uid, other);
+      res.json({ok: true, status: 'accepted', conversation: buildConversationDto(conversation, uid)});
+      return;
+    }
+  }
+  if (request.status !== 'pending') {
+    if (action === 'decline' || action === 'cancel') {
+      res.json({ok: true, status: action === 'cancel' ? 'cancelled' : 'declined'});
+      return;
+    }
     res.status(404).json({error: 'Pending friend request not found'});
     return;
   }
@@ -1459,8 +1512,8 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     res.status(403).json({error: 'Only the recipient can respond to this request'});
     return;
   }
-  const fromUser = store.users.find((u) => u.id === request.fromUserId);
-  const toUser = store.users.find((u) => u.id === request.toUserId);
+  const fromUser = store.users.find((u) => u.id === request!.fromUserId);
+  const toUser = store.users.find((u) => u.id === request!.toUserId);
   if (!fromUser || !toUser) {
     res.status(404).json({error: 'User not found'});
     return;

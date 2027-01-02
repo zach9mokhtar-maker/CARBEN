@@ -2449,6 +2449,27 @@ export default function App() {
           void loadFriendRequests();
           void loadConversations();
         }}
+        onRequestAdded={(req) => {
+          setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
+        }}
+        onOptimisticRemoveRequest={(requestId, list) => {
+          let removed: FriendRequest | undefined;
+          if (list === 'incoming') {
+            removed = incomingRequests.find((item) => item.id === requestId);
+            setIncomingRequests((prev) => prev.filter((item) => item.id !== requestId));
+          } else {
+            removed = outgoingRequests.find((item) => item.id === requestId);
+            setOutgoingRequests((prev) => prev.filter((item) => item.id !== requestId));
+          }
+          return removed;
+        }}
+        onRestoreRequest={(req, list) => {
+          if (list === 'incoming') {
+            setIncomingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
+          } else {
+            setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
+          }
+        }}
         onConversationCreated={(conv) => {
           setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
         }}

@@ -87,6 +87,9 @@ interface PeopleModalProps {
   onStartChat: (user: PublicUser) => void;
   onStartCall: (user: PublicUser, type: CallType) => void;
   onFriendsChanged: () => void;
+  onRequestAdded?: (request: FriendRequest) => void;
+  onOptimisticRemoveRequest?: (requestId: string, list: 'incoming' | 'outgoing') => FriendRequest | undefined;
+  onRestoreRequest?: (request: FriendRequest, list: 'incoming' | 'outgoing') => void;
   onConversationCreated?: (conversation: Conversation) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
@@ -100,6 +103,9 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   onClose,
   onStartChat,
   onFriendsChanged,
+  onRequestAdded,
+  onOptimisticRemoveRequest,
+  onRestoreRequest,
   onConversationCreated,
   onOpenProfile,
 }) => {
@@ -109,6 +115,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [busyIds, setBusyIds] = useState<string[]>([]);
   const [actionError, setActionError] = useState('');
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!open) return;
@@ -157,53 +164,96 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   };
 
   const handleSendRequest = async (user: PublicUser) => {
-    if (busyIds.includes(user.id)) return;
+    if (inFlightRef.current.has(user.id)) return;
+    inFlightRef.current.add(user.id);
     setBusy(user.id, true);
     setActionError('');
+
+    const prevStatus = user.friendStatus;
+    const prevIsContact = user.isContact;
+    const prevPendingId = user.pendingRequestId;
+
+    // Instant optimistic UI update
+    setResults((prev) => prev.map((item) => (
+      item.id === user.id
+        ? {...item, friendStatus: 'outgoing', isContact: false}
+        : item
+    )));
+
     try {
       const res = await api.sendFriendRequest(user.id);
+      const isNowFriends = res.status === 'accepted' || res.status === 'friends';
       setResults((prev) => prev.map((item) => (
         item.id === user.id
           ? {
               ...item,
-              friendStatus: res.status === 'accepted' || res.status === 'friends' ? 'friends' : 'outgoing',
-              isContact: res.status === 'accepted' || res.status === 'friends',
+              friendStatus: isNowFriends ? 'friends' : 'outgoing',
+              isContact: isNowFriends,
               pendingRequestId: res.request?.id,
             }
           : item
       )));
+      if (!isNowFriends && res.request && onRequestAdded) {
+        onRequestAdded(res.request);
+      }
       if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
-      onFriendsChanged();
+      if (isNowFriends) onFriendsChanged();
     } catch (err) {
+      // Roll back optimistic state on error
+      setResults((prev) => prev.map((item) => (
+        item.id === user.id
+          ? {...item, friendStatus: prevStatus, isContact: prevIsContact, pendingRequestId: prevPendingId}
+          : item
+      )));
       setActionError(err instanceof Error ? err.message : 'Could not send friend request');
     } finally {
+      inFlightRef.current.delete(user.id);
       setBusy(user.id, false);
     }
   };
 
   const handleRespond = async (requestId: string, action: 'accept' | 'decline' | 'cancel', userId?: string) => {
-    if (busyIds.includes(requestId)) return;
+    if (inFlightRef.current.has(requestId)) return;
+    inFlightRef.current.add(requestId);
     setBusy(requestId, true);
     setActionError('');
+
+    const list: 'incoming' | 'outgoing' = action === 'cancel' ? 'outgoing' : 'incoming';
+    const removedRequest = onOptimisticRemoveRequest?.(requestId, list);
+    const prevResult = userId ? results.find((item) => item.id === userId) : undefined;
+
+    // Instant optimistic UI update
+    if (userId) {
+      setResults((prev) => prev.map((item) => (
+        item.id === userId
+          ? {
+              ...item,
+              friendStatus: action === 'accept' ? 'friends' : 'none',
+              isContact: action === 'accept',
+              pendingRequestId: undefined,
+            }
+          : item
+      )));
+    }
+
     try {
       const res = await api.respondToFriendRequest(requestId, action);
-      if (userId) {
-        setResults((prev) => prev.map((item) => (
-          item.id === userId
-            ? {
-                ...item,
-                friendStatus: action === 'accept' ? 'friends' : 'none',
-                isContact: action === 'accept',
-                pendingRequestId: undefined,
-              }
-            : item
-        )));
-      }
       if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
-      onFriendsChanged();
+      if (action === 'accept' && !res.conversation) {
+        onFriendsChanged();
+      }
     } catch (err) {
+      // Roll back optimistic state on genuine failure
+      if (removedRequest && onRestoreRequest) {
+        onRestoreRequest(removedRequest, list);
+      }
+      if (prevResult && userId) {
+        setResults((prev) => prev.map((item) => (item.id === userId ? prevResult : item)));
+      }
       setActionError(err instanceof Error ? err.message : 'Could not update friend request');
+      onFriendsChanged();
     } finally {
+      inFlightRef.current.delete(requestId);
       setBusy(requestId, false);
     }
   };
@@ -1027,7 +1077,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               <span
                 className={`h-2 w-2 rounded-full ${
                   profile.online
-                    ? 'bg-[#f97316]'
+                    ? 'bg-[#ff7a00]'
                     : 'bg-[#e6cf7a] dark:bg-[#d8c16f] border border-[#bfa54a]/50 dark:border-transparent'
                 }`}
               />
