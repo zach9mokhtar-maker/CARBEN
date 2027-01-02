@@ -211,6 +211,37 @@ function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
   return Array.from(map.values());
 }
 
+function mergeStoredMessages(base: StoredMessage[], incoming: StoredMessage[]): StoredMessage[] {
+  const map = new Map<string, StoredMessage>();
+  for (const msg of base) {
+    map.set(msg.id, msg);
+  }
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev) {
+      map.set(next.id, next);
+      continue;
+    }
+    const isDeleted = Boolean(prev.deleted || next.deleted);
+    const deletedForUserIds = Array.from(
+      new Set([...(prev.deletedForUserIds || []), ...(next.deletedForUserIds || [])]),
+    );
+    const readBy = Array.from(new Set([...(prev.readBy || []), ...(next.readBy || [])]));
+    const usePrevEdit = (prev.editedAt || 0) > (next.editedAt || 0);
+    const winner = usePrevEdit ? prev : next;
+    map.set(next.id, {
+      ...winner,
+      text: isDeleted ? '' : winner.text,
+      attachment: isDeleted ? undefined : winner.attachment,
+      deleted: isDeleted ? true : undefined,
+      deletedForUserIds: deletedForUserIds.length > 0 ? deletedForUserIds : undefined,
+      readBy,
+      editedAt: Math.max(prev.editedAt || 0, next.editedAt || 0) || undefined,
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+}
+
 function mergeDeletedStoryIds(...ids: Array<string[] | undefined>): string[] {
   return [...new Set(ids.flatMap((list) => list || []))];
 }
@@ -303,7 +334,7 @@ async function flushSaveToSupabase(): Promise<void> {
       store = {
         users: mergeById(latestCloud.users, store.users),
         conversations: mergeById(latestCloud.conversations, store.conversations),
-        messages: mergeById(latestCloud.messages, store.messages),
+        messages: mergeStoredMessages(latestCloud.messages, store.messages),
         calls: mergeById(latestCloud.calls, store.calls),
         stories: withoutDeletedStories(
           mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
@@ -626,7 +657,9 @@ function toFriendRequestDto(req: StoredFriendRequest, viewerId: string) {
 }
 
 function buildConversationDto(c: StoredConversation, viewerId: string) {
-  const convMsgs = store.messages.filter((m) => m.conversationId === c.id && !m.deleted);
+  const convMsgs = store.messages.filter(
+    (m) => m.conversationId === c.id && !m.deleted && !m.deletedForUserIds?.includes(viewerId),
+  );
   const lastMessage = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
   const unreadCount = convMsgs.filter((m) => m.senderId !== viewerId && !m.readBy.includes(viewerId)).length;
   const members = c.memberIds
@@ -1854,6 +1887,7 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
     scheduleSave();
     if (!(await persistChanges(res))) return;
+    sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
     res.json({ok: true, scope: 'me'});
     return;
   }
@@ -1862,6 +1896,8 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     return;
   }
   msg.deleted = true;
+  msg.text = '';
+  msg.attachment = undefined;
   scheduleSave();
   if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
@@ -1869,6 +1905,74 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
   res.json({ok: true, scope: 'everyone'});
+});
+
+app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const rawScope = req.body?.scope;
+  const scope: 'me' | 'everyone' = rawScope === 'everyone' ? 'everyone' : 'me';
+  const rawIds = req.body?.messageIds;
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 200) {
+    res.status(400).json({error: 'Provide between 1 and 200 message IDs'});
+    return;
+  }
+  const uniqueIds = Array.from(
+    new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 128)),
+  );
+  if (uniqueIds.length === 0) {
+    res.status(400).json({error: 'No valid message IDs provided'});
+    return;
+  }
+
+  const targetIdSet = new Set(uniqueIds);
+  const targets = store.messages.filter((m) => m.conversationId === conv.id && targetIdSet.has(m.id));
+  if (targets.length === 0) {
+    res.json({ok: true, scope, deletedIds: []});
+    return;
+  }
+
+  const isGroupAdmin = conv.type === 'group' && conv.adminIds.includes(uid);
+  if (scope === 'everyone') {
+    const unauthorized = targets.some((m) => m.senderId !== uid && !isGroupAdmin);
+    if (unauthorized) {
+      res.status(403).json({error: 'Not allowed to delete selected messages for everyone'});
+      return;
+    }
+    const deletedIds: string[] = [];
+    for (const msg of targets) {
+      if (!msg.deleted) {
+        msg.deleted = true;
+        msg.text = '';
+        msg.attachment = undefined;
+      }
+      deletedIds.push(msg.id);
+    }
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    for (const messageId of deletedIds) {
+      broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId});
+    }
+    for (const mid of conv.memberIds) {
+      sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
+    }
+    res.json({ok: true, scope: 'everyone', deletedIds});
+    return;
+  }
+
+  const deletedIds: string[] = [];
+  for (const msg of targets) {
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+    deletedIds.push(msg.id);
+  }
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
+  res.json({ok: true, scope: 'me', deletedIds});
 });
 
 app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {

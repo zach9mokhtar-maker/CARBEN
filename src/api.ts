@@ -203,6 +203,12 @@ export const api = {
       {method: 'DELETE'},
     );
   },
+  bulkDeleteMessages(convId: string, messageIds: string[], scope: 'me' | 'everyone' = 'me') {
+    return apiRequest<{ok: boolean; scope: 'me' | 'everyone'; deletedIds: string[]}>(
+      `/api/conversations/${encodeURIComponent(convId)}/messages/bulk-delete`,
+      {method: 'POST', body: JSON.stringify({messageIds, scope})},
+    );
+  },
   editMessage(convId: string, msgId: string, text: string) {
     return apiRequest<{message: Message}>(
       `/api/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(msgId)}`,

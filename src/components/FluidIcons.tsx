@@ -208,3 +208,203 @@ export const FluidRemoveFriendIcon: React.FC<{className?: string}> = ({className
     />
   </svg>
 );
+
+export const FluidCopyIcon: React.FC<{className?: string}> = ({className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect
+      x="8.2"
+      y="8.2"
+      width="11.6"
+      height="11.6"
+      rx="3.4"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M15.6 8.2V7.2C15.6 5.54 14.26 4.2 12.6 4.2H7.2C5.54 4.2 4.2 5.54 4.2 7.2V12.6C4.2 14.26 5.54 15.6 7.2 15.6H8.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const FluidShareIcon: React.FC<{className?: string}> = ({className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M4.6 13.6V16.8C4.6 18.79 6.21 20.4 8.2 20.4H15.8C17.79 20.4 19.4 18.79 19.4 16.8V13.6"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M12 14.2V4.4"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    <path
+      d="M8.1 8.1L11.29 4.91C11.68 4.52 12.32 4.52 12.71 4.91L15.9 8.1"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const FluidTrashIcon: React.FC<{className?: string}> = ({className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M4.8 7.2H19.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    <path
+      d="M9.1 7.2V5.8C9.1 4.7 10 3.8 11.1 3.8H12.9C14 3.8 14.9 4.7 14.9 5.8V7.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M6.4 7.2L7.25 17.55C7.39 19.25 8.81 20.55 10.52 20.55H13.48C15.19 20.55 16.61 19.25 16.75 17.55L17.6 7.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M10.4 11.2V16.2M13.6 11.2V16.2"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      opacity="0.8"
+    />
+  </svg>
+);
+
+export const FluidTrashAllIcon: React.FC<{className?: string}> = ({className = 'h-[21px] w-[21px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M4.8 7.2H19.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+    <path
+      d="M9.1 7.2V5.8C9.1 4.7 10 3.8 11.1 3.8H12.9C14 3.8 14.9 4.7 14.9 5.8V7.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M6.4 7.2L7.25 17.55C7.39 19.25 8.81 20.55 10.52 20.55H13.48C15.19 20.55 16.61 19.25 16.75 17.55L17.6 7.2"
+      fill="currentColor"
+      fillOpacity="0.16"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M9.8 11.6L14.2 16M14.2 11.6L9.8 16"
+      stroke="currentColor"
+      strokeWidth="1.95"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const FluidSelectAllIcon: React.FC<{active?: boolean; className?: string}> = ({active = false, className = 'h-[17px] w-[17px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle
+      cx="12"
+      cy="12"
+      r="8.4"
+      fill={active ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth={active ? 1.4 : 1.9}
+    />
+    <path
+      d="M8.6 12.2L10.9 14.5L15.6 9.6"
+      stroke={active ? 'var(--corben-bubble-dot, #f5ebca)' : 'currentColor'}
+      strokeWidth="2.05"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const FluidReplyIcon: React.FC<{className?: string; rtl?: boolean}> = ({className = 'h-[19px] w-[19px]', rtl = false}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={`${className} ${rtl ? '-scale-x-100' : ''}`} aria-hidden="true">
+    <path
+      d="M9.4 6.2L4.9 10.7C4.5 11.1 4.5 11.7 4.9 12.1L9.4 16.6"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M5.2 11.4H13.2C16.8 11.4 19.4 13.9 19.4 17.6V18.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+export const FluidPasteIcon: React.FC<{className?: string}> = ({className = 'h-[19px] w-[19px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect
+      x="8.8"
+      y="3.6"
+      width="6.4"
+      height="3.4"
+      rx="1.7"
+      stroke="currentColor"
+      strokeWidth="1.85"
+    />
+    <path
+      d="M8.8 5.3H7.4C5.85 5.3 4.6 6.55 4.6 8.1V17.4C4.6 19.17 6.03 20.6 7.8 20.6H16.2C17.97 20.6 19.4 19.17 19.4 17.4V8.1C19.4 6.55 18.15 5.3 16.6 5.3H15.2"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M8.8 12.2H15.2M8.8 15.8H13.2"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      opacity="0.75"
+    />
+  </svg>
+);
+
+export const FluidEditIcon: React.FC<{className?: string}> = ({className = 'h-[19px] w-[19px]'}) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M14.3 5.2L18.8 9.7L9.8 18.7C9.4 19.1 8.88 19.35 8.32 19.42L4.9 19.8C4.48 19.85 4.15 19.52 4.2 19.1L4.58 15.68C4.65 15.12 4.9 14.6 5.3 14.2L14.3 5.2Z"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M12.6 6.9L17.1 11.4"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      opacity="0.8"
+    />
+  </svg>
+);
+
