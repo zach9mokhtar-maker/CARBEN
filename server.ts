@@ -255,8 +255,8 @@ function mergeStoredFriendRequests(base: StoredFriendRequest[], incoming: Stored
       map.set(next.id, next);
       continue;
     }
-    const prevResolved = prev.status !== 'pending';
-    const nextResolved = next.status !== 'pending';
+    const prevResolved = Boolean(prev.status && prev.status !== 'pending');
+    const nextResolved = Boolean(next.status && next.status !== 'pending');
     if (prevResolved && !nextResolved) {
       continue;
     }
@@ -977,7 +977,8 @@ app.use('/api', async (req, res, next) => {
   const isFastSearch = req.method === 'GET' && req.path === '/users/search';
   const isFriendRoute =
     (req.method === 'GET' && (req.path === '/friends/requests' || req.path === '/friends')) ||
-    (req.method === 'POST' && (req.path === '/friends/request' || req.path === '/friends/respond'));
+    (req.method === 'POST' && (req.path === '/friends/request' || req.path === '/friends/respond' || req.path === '/friends/cancel')) ||
+    (req.method === 'DELETE' && req.path.startsWith('/friends/request/'));
   if (!isFastSearch && !isFriendRoute) {
     if (isReadRequest) {
       await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
@@ -1707,13 +1708,111 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
   });
 });
 
-app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res) => {
+async function handleCancelOutgoingRequest(
+  uid: string,
+  params: {requestId?: string; targetUserId?: string},
+  res: Response,
+) {
   await ensureLoadedFromSupabase(true);
+  const rawId = (params.requestId || '').trim();
+  const rawTarget = (params.targetUserId || '').trim();
+  const inferredTarget = rawTarget || (rawId.startsWith('temp-') ? rawId.replace(/^temp-/, '') : '');
+  const allRequests = store.friendRequests || [];
+
+  const matched = allRequests.filter((r) => {
+    if (r.fromUserId !== uid) return false;
+    if (rawId && r.id === rawId) return true;
+    if (inferredTarget && r.toUserId === inferredTarget && isRequestPending(r)) return true;
+    if (rawId && r.toUserId === rawId && isRequestPending(r)) return true;
+    return false;
+  });
+
+  if (matched.length === 0) {
+    const foreign = rawId ? allRequests.find((r) => r.id === rawId && isRequestPending(r)) : undefined;
+    if (foreign && foreign.fromUserId !== uid) {
+      res.status(403).json({error: 'Only the sender can cancel this request'});
+      return;
+    }
+    res.json({ok: true, status: 'cancelled', ...buildFriendsSnapshot(uid)});
+    return;
+  }
+
+  const now = Date.now();
+  const notifyUserIds = new Set<string>([uid]);
+  let changed = false;
+  for (const item of matched) {
+    if (isRequestPending(item)) {
+      item.status = 'declined';
+      item.respondedAt = now;
+      changed = true;
+    }
+    notifyUserIds.add(item.toUserId);
+  }
+  if (changed) {
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    for (const notifyId of notifyUserIds) {
+      sendToUser(notifyId, {type: 'friends:updated'});
+    }
+  }
+  res.json({ok: true, status: 'cancelled', ...buildFriendsSnapshot(uid)});
+}
+
+app.post('/api/friends/cancel', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+  const requestId =
+    typeof req.body?.requestId === 'string'
+      ? req.body.requestId
+      : typeof req.body?.id === 'string'
+        ? req.body.id
+        : '';
+  const targetUserId =
+    typeof req.body?.targetUserId === 'string'
+      ? req.body.targetUserId
+      : typeof req.body?.toUserId === 'string'
+        ? req.body.toUserId
+        : '';
+  if (!requestId.trim() && !targetUserId.trim()) {
+    res.status(400).json({error: 'Missing requestId or targetUserId'});
+    return;
+  }
+  await handleCancelOutgoingRequest(uid, {requestId, targetUserId}, res);
+});
+
+app.delete('/api/friends/request/:id', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const requestId = String(req.params.id || '');
+  const targetUserId =
+    typeof req.query?.targetUserId === 'string'
+      ? req.query.targetUserId
+      : typeof req.query?.toUserId === 'string'
+        ? req.query.toUserId
+        : typeof req.body?.targetUserId === 'string'
+          ? req.body.targetUserId
+          : typeof req.body?.toUserId === 'string'
+            ? req.body.toUserId
+            : '';
+  await handleCancelOutgoingRequest(uid, {requestId, targetUserId}, res);
+});
+
+app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const requestId =
+    typeof req.body?.requestId === 'string'
+      ? req.body.requestId.trim()
+      : typeof req.body?.id === 'string'
+        ? req.body.id.trim()
+        : '';
   const bodyFromUserId = typeof req.body?.fromUserId === 'string' ? req.body.fromUserId.trim() : '';
-  const bodyToUserId = typeof req.body?.toUserId === 'string' ? req.body.toUserId.trim() : '';
-  const action = req.body?.action;
+  const bodyToUserId =
+    typeof req.body?.toUserId === 'string'
+      ? req.body.toUserId.trim()
+      : typeof req.body?.targetUserId === 'string'
+        ? req.body.targetUserId.trim()
+        : '';
+  const rawAction = req.body?.action;
+  const action = rawAction === 'withdraw' ? 'cancel' : rawAction;
+
   if (
     (!requestId && !bodyFromUserId && !bodyToUserId) ||
     (action !== 'accept' && action !== 'decline' && action !== 'cancel')
@@ -1722,22 +1821,26 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     return;
   }
 
+  if (action === 'cancel') {
+    await handleCancelOutgoingRequest(uid, {requestId, targetUserId: bodyToUserId}, res);
+    return;
+  }
+
+  await ensureLoadedFromSupabase(true);
   const allRequests = store.friendRequests || [];
   let request = requestId ? allRequests.find((r) => r.id === requestId) : undefined;
 
-  if (!request && action === 'cancel' && (bodyToUserId || requestId.startsWith('temp-'))) {
-    const targetId = bodyToUserId || requestId.replace(/^temp-/, '');
-    request = allRequests.find(
-      (r) => isRequestPending(r) && r.fromUserId === uid && r.toUserId === targetId,
-    );
-  }
-  if (!request && (action === 'accept' || action === 'decline') && bodyFromUserId) {
+  if (!request && bodyFromUserId) {
     request =
       allRequests.find((r) => isRequestPending(r) && r.fromUserId === bodyFromUserId && r.toUserId === uid) ||
       allRequests.find((r) => r.fromUserId === bodyFromUserId && r.toUserId === uid);
   }
 
   if (!request) {
+    if (action === 'decline') {
+      res.json({ok: true, status: 'declined', ...buildFriendsSnapshot(uid)});
+      return;
+    }
     res.status(404).json({error: 'Pending friend request not found'});
     return;
   }
@@ -1761,25 +1864,11 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     }
   }
   if (!isRequestPending(request)) {
-    if (action === 'decline' || action === 'cancel') {
-      res.json({ok: true, status: action === 'cancel' ? 'cancelled' : 'declined', ...buildFriendsSnapshot(uid)});
+    if (action === 'decline') {
+      res.json({ok: true, status: 'declined', ...buildFriendsSnapshot(uid)});
       return;
     }
     res.status(404).json({error: 'Pending friend request not found'});
-    return;
-  }
-  if (action === 'cancel') {
-    if (request.fromUserId !== uid) {
-      res.status(403).json({error: 'Only the sender can cancel this request'});
-      return;
-    }
-    request.status = 'declined';
-    request.respondedAt = Date.now();
-    scheduleSave();
-    if (!(await persistChanges(res))) return;
-    sendToUser(uid, {type: 'friends:updated'});
-    sendToUser(request.toUserId, {type: 'friends:updated'});
-    res.json({ok: true, status: 'cancelled', ...buildFriendsSnapshot(uid)});
     return;
   }
   if (request.toUserId !== uid) {

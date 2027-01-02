@@ -2508,6 +2508,7 @@ export default function App() {
           });
         }}
         onOptimisticRemoveRequest={(requestId, list) => {
+          lastFriendMutationAtRef.current = Date.now();
           let removed: FriendRequest | undefined;
           if (list === 'incoming') {
             removed = incomingRequests.find((item) => item.id === requestId);
@@ -2519,6 +2520,7 @@ export default function App() {
           return removed;
         }}
         onRestoreRequest={(req, list) => {
+          lastFriendMutationAtRef.current = Date.now();
           if (list === 'incoming') {
             setIncomingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
           } else {
