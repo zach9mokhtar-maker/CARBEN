@@ -1,6 +1,7 @@
 import React from 'react';
 import {Check, Globe, X} from 'lucide-react';
 import {SUPPORTED_LANGUAGES, type TranslationKeys} from '../i18n';
+import {useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 
 interface LanguageModalProps {
   open: boolean;
@@ -11,15 +12,23 @@ interface LanguageModalProps {
 }
 
 export const LanguageModal: React.FC<LanguageModalProps> = ({open, currentLang, onSelect, onClose, t}) => {
+  const sheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
+
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4"
+      ref={sheetSwipe.backdropRef}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white border border-black/5 dark:border-white/10 shadow-2xl overflow-hidden"
+        ref={sheetSwipe.sheetRef}
+        {...sheetSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white border border-black/5 dark:border-white/10 shadow-2xl overflow-hidden touch-pan-y will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />

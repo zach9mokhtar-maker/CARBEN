@@ -534,7 +534,7 @@ html.dark {
 }
 
 .corben-tg-menu {
-  animation: corben-tg-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: corben-tg-menu-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 

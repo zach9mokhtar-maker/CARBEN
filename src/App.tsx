@@ -11,6 +11,7 @@ import {
   CheckCheck,
   CheckCircle2,
   Menu,
+  MoreVertical,
   Pencil,
   Pin,
   PinOff,
@@ -565,7 +566,10 @@ export default function App() {
     x: number;
     y: number;
     origin: string;
+    anchor?: 'row' | 'header';
   } | null>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
+  const chatMenuBtnRef = useRef<HTMLButtonElement>(null);
   const [isSwipeSelectingChats, setIsSwipeSelectingChats] = useState(false);
   const chatListScrollRef = useRef<HTMLDivElement>(null);
   const chatDragSelectRef = useRef<{
@@ -672,29 +676,46 @@ export default function App() {
     onDismiss: () => setChatDeleteConfirmIds(null),
   });
 
-  const handleMainSwipeTabChange = useCallback((next: 'calls' | 'chats' | 'moments') => {
-    setMainSwipeTab(next);
+  const handleMainSwipeTabChange = useCallback((next: 'calls' | ChatFilter | 'moments') => {
     if (next === 'calls') {
+      setMainSwipeTab('calls');
       setBottomTab('calls');
       setShowCallsHistory(true);
-    } else if (next === 'chats') {
-      setBottomTab('chats');
-      setShowCallsHistory(false);
     } else if (next === 'moments') {
+      setMainSwipeTab('moments');
       setBottomTab('chats');
       setShowCallsHistory(false);
       if (chatListScrollRef.current) {
         chatListScrollRef.current.scrollTo({top: 0, behavior: 'smooth'});
       }
+    } else {
+      setMainSwipeTab('chats');
+      setBottomTab('chats');
+      setShowCallsHistory(false);
+      setFilter(next);
     }
   }, []);
 
-  const mainSwipeTabs = useHorizontalSwipeTabs<'calls' | 'chats' | 'moments', HTMLDivElement>({
-    tabs: ['calls', 'chats', 'moments'],
-    activeTab: showCallsHistory ? 'calls' : mainSwipeTab,
+  const mainSwipeTabs = useHorizontalSwipeTabs<'calls' | ChatFilter | 'moments', HTMLDivElement>({
+    tabs: ['calls', 'all', 'unread', 'direct', 'group', 'moments'],
+    activeTab: showCallsHistory ? 'calls' : mainSwipeTab === 'moments' ? 'moments' : filter,
     onChange: handleMainSwipeTabChange,
     isRtl,
     enabled: !chatSelectionMode && !chatContextMenu && !isSwipeSelectingChats && !showCallsHistory && !showContacts && !showSettings && !showPeople && !drawerOpen && !activeConvId,
+  });
+
+  const filterTabsSwipe = useHorizontalSwipeTabs<ChatFilter, HTMLDivElement>({
+    tabs: ['all', 'unread', 'direct', 'group'],
+    activeTab: filter,
+    onChange: (next) => {
+      setMainSwipeTab('chats');
+      setBottomTab('chats');
+      setShowCallsHistory(false);
+      setFilter(next);
+    },
+    isRtl,
+    enabled: !chatSelectionMode && !chatContextMenu && !showCallsHistory && !drawerOpen,
+    threshold: 40,
   });
 
   // Sync HTML lang, dir, and Tailwind v4 dark class
@@ -2040,6 +2061,7 @@ export default function App() {
       x,
       y,
       origin: `${alignRight ? 'right' : 'left'} ${openedAbove ? 'bottom' : 'top'}`,
+      anchor: 'row',
     });
     try {
       navigator.vibrate?.(10);
@@ -2047,6 +2069,28 @@ export default function App() {
       // ignore unsupported vibration
     }
   }, [isRtl]);
+
+  const toggleChatHeaderMenu = useCallback(() => {
+    if (chatContextMenu) {
+      closeChatContextMenu();
+      return;
+    }
+    const anchorId = selectedChatIdsRef.current[0];
+    if (!anchorId) return;
+    const btnRect = chatMenuBtnRef.current?.getBoundingClientRect();
+    const menuWidth = Math.min(228, window.innerWidth - 24);
+    const x = btnRect
+      ? Math.max(12, Math.min(isRtl ? btnRect.left : btnRect.right - menuWidth, window.innerWidth - menuWidth - 12))
+      : Math.max(12, window.innerWidth - menuWidth - 12);
+    const y = btnRect ? Math.min(btnRect.bottom + 8, window.innerHeight - 240) : 72;
+    setChatContextMenu({
+      conversationId: anchorId,
+      x,
+      y,
+      origin: `${isRtl ? 'left' : 'right'} top`,
+      anchor: 'header',
+    });
+  }, [chatContextMenu, closeChatContextMenu, isRtl]);
 
   const openChatLongPressMenu = useCallback((conv: Conversation, rect: DOMRect) => {
     setFabOpen(false);
@@ -2057,7 +2101,6 @@ export default function App() {
 
   const promoteLongPressToChatDrag = useCallback((convId: string, clientX: number, clientY: number) => {
     clearChatDragArm();
-    setChatContextMenu(null);
     chatDragSelectRef.current = {
       active: true,
       mode: 'select',
@@ -2083,6 +2126,7 @@ export default function App() {
 
   const exitChatSelectionMode = useCallback(() => {
     endChatDragSelect();
+    setChatContextMenu(null);
     setChatSelectionMode(false);
     setSelectedChatIds([]);
   }, [endChatDragSelect]);
@@ -2095,14 +2139,30 @@ export default function App() {
         else if (!chatDeleteConfirmIds) exitChatSelectionMode();
       }
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!chatContextMenu) return;
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (chatMenuRef.current?.contains(target)) return;
+      if (chatMenuBtnRef.current?.contains(target)) return;
+      if (target.closest('[data-select-id]')) return;
+      closeChatContextMenu();
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
   }, [chatContextMenu, chatDeleteConfirmIds, chatSelectionMode, closeChatContextMenu, exitChatSelectionMode]);
 
   const toggleChatSelected = useCallback((convId: string) => {
     setSelectedChatIds((prev) => {
       const next = prev.includes(convId) ? prev.filter((id) => id !== convId) : [...prev, convId];
-      if (next.length === 0) setChatSelectionMode(false);
+      if (next.length === 0) {
+        setChatContextMenu(null);
+        setChatSelectionMode(false);
+      }
       return next;
     });
   }, []);
@@ -2494,7 +2554,7 @@ export default function App() {
                     : selectedChatIds.length === 1 ? 'chat selected' : 'chats selected'}
                 </span>
               </div>
-              <div className="flex items-center justify-end">
+              <div className="flex items-center justify-end gap-1.5">
                 <button
                   type="button"
                   onClick={toggleSelectAllChats}
@@ -2502,6 +2562,21 @@ export default function App() {
                 >
                   <CheckCircle2 size={17} strokeWidth={1.75} className={allFilteredSelected ? 'fill-current/15' : ''} />
                   <span>{allFilteredSelected ? (isRtl ? 'إلغاء الكل' : 'Clear') : (isRtl ? 'الكل' : 'All')}</span>
+                </button>
+                <button
+                  ref={chatMenuBtnRef}
+                  type="button"
+                  disabled={selectedChatIds.length === 0}
+                  onClick={toggleChatHeaderMenu}
+                  aria-label={isRtl ? 'إجراءات المحادثات المحددة' : 'Selected chat actions'}
+                  aria-expanded={Boolean(chatContextMenu)}
+                  className={`corben-action-tap w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition disabled:opacity-40 ${
+                    chatContextMenu
+                      ? 'bg-[#1f2c56] text-white dark:bg-[#f5ebca] dark:text-[#141d3c] shadow-sm'
+                      : 'corben-metal-icon'
+                  }`}
+                >
+                  <MoreVertical className="w-[18px] h-[18px]" strokeWidth={2} />
                 </button>
               </div>
             </header>
@@ -2594,7 +2669,9 @@ export default function App() {
           {/* Segmented Filter Pills matching screenshot 9 & 10 */}
           <div className="px-4 pb-3.5">
             <div
-              className={`p-1 rounded-full grid grid-cols-4 gap-1 ${
+              ref={filterTabsSwipe.containerRef}
+              {...filterTabsSwipe.handlers}
+              className={`p-1 rounded-full grid grid-cols-4 gap-1 will-change-transform ${
                 isDark ? 'corben-filter-track' : 'corben-filter-track-light'
               }`}
             >
@@ -2769,7 +2846,7 @@ export default function App() {
                         selected={conv.id === activeConvId}
                         selectionMode={chatSelectionMode}
                         isChecked={selectedChatIdSet.has(conv.id)}
-                        isMenuHighlighted={chatContextMenu?.conversationId === conv.id}
+                        isMenuHighlighted={chatContextMenu?.anchor !== 'header' && chatContextMenu?.conversationId === conv.id}
                         isDark={isDark}
                         lang={lang}
                         membersLabel={t.members}
@@ -2830,58 +2907,7 @@ export default function App() {
           </div>
         )}
 
-        {chatSelectionMode ? (
-          <div
-            role="toolbar"
-            aria-label={isRtl ? 'إجراءات المحادثات المحددة' : 'Selected chat actions'}
-            className="corben-tg-menu absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92"
-          >
-            <button
-              type="button"
-              onClick={() => void runChatBulkAction('read')}
-              disabled={selectedChatIds.length === 0 || !hasSelectedUnread}
-              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
-            >
-              <CheckCheck size={17} strokeWidth={1.75} />
-              <span className="max-w-full truncate leading-tight">
-                {isRtl ? 'تحديد كمقروء' : 'Mark as Read'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void runChatBulkAction(allSelectedPinned ? 'unpin' : 'pin')}
-              disabled={selectedChatIds.length === 0}
-              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
-            >
-              {allSelectedPinned ? <PinOff size={17} strokeWidth={1.75} /> : <Pin size={17} strokeWidth={1.75} />}
-              <span className="max-w-full truncate leading-tight">
-                {allSelectedPinned ? (isRtl ? 'إلغاء التثبيت' : 'Unpin') : (isRtl ? 'تثبيت' : 'Pin')}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void runChatBulkAction(allSelectedMuted ? 'unmute' : 'mute')}
-              disabled={selectedChatIds.length === 0}
-              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
-            >
-              {allSelectedMuted ? <Bell size={17} strokeWidth={1.75} /> : <BellOff size={17} strokeWidth={1.75} />}
-              <span className="max-w-full truncate leading-tight">
-                {allSelectedMuted ? (isRtl ? 'إلغاء الكتم' : 'Unmute') : (isRtl ? 'كتم' : 'Mute')}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setChatDeleteConfirmIds([...selectedChatIds])}
-              disabled={selectedChatIds.length === 0}
-              className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-500/10 disabled:opacity-40 dark:text-rose-400"
-            >
-              <Trash2 size={17} strokeWidth={1.75} />
-              <span className="max-w-full truncate leading-tight">
-                {isRtl ? 'حذف' : 'Delete'}
-              </span>
-            </button>
-          </div>
-        ) : (
+        {!chatSelectionMode && (
           <nav
             aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
             className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
@@ -3118,6 +3144,7 @@ export default function App() {
       <CallHistoryModal
         open={showCallsHistory}
         lang={lang}
+        isRtl={isRtl}
         t={t}
         onClose={() => {
           setShowCallsHistory(false);
@@ -3166,39 +3193,31 @@ export default function App() {
         );
       })()}
 
-      {chatContextMenu && activeMenuConversation && (
-        <>
-          <button
-            type="button"
-            aria-label={t.close}
-            className="fixed inset-0 z-30 cursor-default touch-none bg-black/18 backdrop-blur-[2px] transition-opacity duration-150"
-            onClick={closeChatContextMenu}
-          />
+      {chatContextMenu && activeMenuConversation && (() => {
+        const targetIds = selectedChatIds.length > 0 ? selectedChatIds : [activeMenuConversation.id];
+        const targetHasUnread = selectedChatIds.length > 0 ? hasSelectedUnread : activeMenuConversation.unreadCount > 0;
+        const targetAllPinned = selectedChatIds.length > 0 ? allSelectedPinned : Boolean(activeMenuConversation.pinned);
+        const targetAllMuted = selectedChatIds.length > 0 ? allSelectedMuted : Boolean(activeMenuConversation.muted);
+        const targetCount = targetIds.length;
+        return (
           <div
+            ref={chatMenuRef}
             role="menu"
-            className="corben-tg-menu fixed z-50 w-[228px] max-w-[calc(100vw-24px)] rounded-[20px] border border-black/[0.08] bg-white/95 p-1.5 text-[#141d3c] shadow-[0_14px_40px_rgba(16,24,52,0.2)] backdrop-blur-xl dark:border-white/[0.12] dark:bg-[#1b2342]/95 dark:text-white"
+            className={`corben-tg-menu fixed z-50 w-[228px] max-w-[calc(100vw-24px)] rounded-[20px] border border-black/[0.08] bg-white/95 p-1.5 text-[#141d3c] shadow-[0_16px_44px_rgba(16,24,52,0.22)] backdrop-blur-xl dark:border-white/[0.12] dark:bg-[#1b2342]/95 dark:text-white ${
+              isSwipeSelectingChats ? 'pointer-events-none opacity-85' : ''
+            }`}
             style={{left: chatContextMenu.x, top: chatContextMenu.y, transformOrigin: chatContextMenu.origin}}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex flex-col gap-0.5">
-              <button
-                role="menuitem"
-                type="button"
-                onClick={() => enterChatSelectionMode(activeMenuConversation.id)}
-                className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
-              >
-                <CheckCircle2 size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
-                <span className="flex-1 text-start truncate">{isRtl ? 'تحديد متعدد' : 'Select Multiple'}</span>
-              </button>
-
-              {activeMenuConversation.unreadCount > 0 && (
+              {targetHasUnread && (
                 <button
                   role="menuitem"
                   type="button"
                   onClick={() => {
-                    const targetId = activeMenuConversation.id;
+                    const ids = [...targetIds];
                     closeChatContextMenu();
-                    void runChatBulkAction('read', [targetId]);
+                    void runChatBulkAction('read', ids);
                   }}
                   className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                 >
@@ -3211,20 +3230,20 @@ export default function App() {
                 role="menuitem"
                 type="button"
                 onClick={() => {
-                  const targetId = activeMenuConversation.id;
-                  const nextAction = activeMenuConversation.pinned ? 'unpin' : 'pin';
+                  const ids = [...targetIds];
+                  const nextAction = targetAllPinned ? 'unpin' : 'pin';
                   closeChatContextMenu();
-                  void runChatBulkAction(nextAction, [targetId]);
+                  void runChatBulkAction(nextAction, ids);
                 }}
                 className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
               >
-                {activeMenuConversation.pinned ? (
+                {targetAllPinned ? (
                   <PinOff size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                 ) : (
                   <Pin size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                 )}
                 <span className="flex-1 text-start truncate">
-                  {activeMenuConversation.pinned
+                  {targetAllPinned
                     ? (isRtl ? 'إلغاء التثبيت' : 'Unpin')
                     : (isRtl ? 'تثبيت' : 'Pin')}
                 </span>
@@ -3234,24 +3253,36 @@ export default function App() {
                 role="menuitem"
                 type="button"
                 onClick={() => {
-                  const targetId = activeMenuConversation.id;
-                  const nextAction = activeMenuConversation.muted ? 'unmute' : 'mute';
+                  const ids = [...targetIds];
+                  const nextAction = targetAllMuted ? 'unmute' : 'mute';
                   closeChatContextMenu();
-                  void runChatBulkAction(nextAction, [targetId]);
+                  void runChatBulkAction(nextAction, ids);
                 }}
                 className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
               >
-                {activeMenuConversation.muted ? (
+                {targetAllMuted ? (
                   <Bell size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                 ) : (
                   <BellOff size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                 )}
                 <span className="flex-1 text-start truncate">
-                  {activeMenuConversation.muted
+                  {targetAllMuted
                     ? (isRtl ? 'إلغاء الكتم' : 'Unmute')
                     : (isRtl ? 'كتم' : 'Mute')}
                 </span>
               </button>
+
+              {targetCount === 1 && (
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => enterChatSelectionMode(activeMenuConversation.id)}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                >
+                  <CheckCircle2 size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'تحديد متعدد' : 'Select Multiple'}</span>
+                </button>
+              )}
 
               <div className="my-1 mx-2 h-px bg-black/[0.07] dark:bg-white/[0.1]" />
 
@@ -3259,19 +3290,23 @@ export default function App() {
                 role="menuitem"
                 type="button"
                 onClick={() => {
-                  const targetId = activeMenuConversation.id;
+                  const ids = [...targetIds];
                   closeChatContextMenu();
-                  setChatDeleteConfirmIds([targetId]);
+                  setChatDeleteConfirmIds(ids);
                 }}
                 className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/[0.09] active:bg-rose-500/[0.15] dark:text-rose-400 dark:hover:bg-rose-500/[0.14]"
               >
                 <Trash2 size={17} strokeWidth={1.75} className="shrink-0" />
-                <span className="flex-1 text-start truncate">{isRtl ? 'حذف' : 'Delete'}</span>
+                <span className="flex-1 text-start truncate">
+                  {targetCount > 1
+                    ? (isRtl ? `حذف (${targetCount})` : `Delete (${targetCount})`)
+                    : (isRtl ? 'حذف' : 'Delete')}
+                </span>
               </button>
             </div>
           </div>
-        </>
-      )}
+        );
+      })()}
 
       {chatDeleteConfirmIds && chatDeleteConfirmIds.length > 0 && (() => {
         const targetConvs = conversations.filter((c) => chatDeleteConfirmIds.includes(c.id));

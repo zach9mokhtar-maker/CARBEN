@@ -5,7 +5,7 @@ import {api, getAuthToken} from '../api';
 import {formatAppDateTime, formatAppTime, type TranslationKeys} from '../i18n';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
-import {useSwipeDownDismiss} from '../hooks/useSwipeGestures';
+import {useHorizontalSwipeTabs, useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 import {safeUrl} from '../utils/share';
 
 interface StoriesBarProps {
@@ -145,6 +145,28 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       setViewersOpen(false);
       setPaused(false);
     },
+  });
+  const composerSheetSwipe = useSwipeDownDismiss<HTMLElement>({
+    enabled: composerOpen && !cameraOpen,
+    onDismiss: () => {
+      stopCamera();
+      setComposerOpen(false);
+    },
+  });
+  const composerTabSwipe = useHorizontalSwipeTabs<PickerTab, HTMLDivElement>({
+    tabs: ['media', 'albums'],
+    activeTab: pickerTab,
+    onChange: (next) => {
+      setPickerTab(next);
+      setStudioOpen(false);
+    },
+    isRtl,
+    enabled: composerOpen && !cameraOpen,
+  });
+  const storyViewerSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: Boolean(viewer && !viewersOpen && !storyMenuOpen),
+    threshold: 92,
+    onDismiss: () => setViewer(null),
   });
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -640,10 +662,22 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
       </div>
 
       {composerOpen && (
-        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#10182f]/55 p-0 backdrop-blur-md transition-opacity duration-200 sm:p-5" onClick={() => { stopCamera(); setComposerOpen(false); }}>
-          <section className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[22px] sm:rounded-[22px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe" onClick={(event) => event.stopPropagation()}>
+        <div
+          ref={composerSheetSwipe.backdropRef}
+          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#10182f]/55 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] sm:p-5"
+          onClick={() => { stopCamera(); setComposerOpen(false); }}
+        >
+          <section
+            ref={composerSheetSwipe.sheetRef}
+            {...composerSheetSwipe.handlers}
+            className="corben-sheet-panel w-full max-w-xl max-h-[94vh] overflow-y-auto corben-scroll rounded-t-[22px] sm:rounded-[22px] border border-white/70 bg-[#edf0f6]/95 text-[#141d3c] shadow-[0_28px_90px_rgba(10,18,42,.38)] dark:border-white/15 dark:bg-[#141d3c]/95 dark:text-white pb-safe touch-pan-y will-change-transform"
+            onClick={(event) => event.stopPropagation()}
+          >
             <div className="mx-auto mt-2.5 h-1.5 w-11 rounded-full bg-[#1f2c56]/15 dark:bg-white/20 sm:hidden" />
-            <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90">
+            <header
+              {...composerTabSwipe.handlers}
+              className="sticky top-0 z-10 flex items-center gap-3 border-b border-[#1f2c56]/10 bg-[#edf0f6]/90 p-3.5 backdrop-blur-xl dark:border-white/10 dark:bg-[#141d3c]/90"
+            >
               <button type="button" onClick={() => { stopCamera(); setComposerOpen(false); }} aria-label={t.close} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/70 shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 dark:border-white/10 dark:bg-white/5"><X className="h-5 w-5" /></button>
               <div className="mx-auto flex rounded-full border border-white/80 bg-white/60 p-1 shadow-inner dark:border-white/10 dark:bg-black/15">
                 {([
@@ -654,7 +688,11 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
               <div className="w-10 shrink-0" />
             </header>
 
-            <div className="space-y-4 p-4 sm:p-5">
+            <div
+              ref={composerTabSwipe.containerRef}
+              {...composerTabSwipe.handlers}
+              className="space-y-4 p-4 sm:p-5 will-change-transform"
+            >
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693] dark:text-slate-400">CORBEN MOMENT</p>
@@ -982,7 +1020,9 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
 
       {selected && viewer && (
         <div
-          className="corben-screen-pane fixed inset-0 z-[80] flex flex-col bg-[#141d3c] text-white"
+          ref={storyViewerSwipe.sheetRef}
+          {...storyViewerSwipe.handlers}
+          className="corben-screen-pane fixed inset-0 z-[80] flex flex-col bg-[#141d3c] text-white will-change-transform"
           onPointerDown={() => setPaused(true)}
           onPointerUp={() => setPaused(false)}
           onPointerCancel={() => setPaused(false)}

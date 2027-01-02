@@ -39,7 +39,7 @@ import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIco
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
-import {useHorizontalSwipeTabs, useSwipeDownDismiss} from '../hooks/useSwipeGestures';
+import {useHorizontalDismiss, useHorizontalSwipeTabs, useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 import type {Attachment, CallLogEntry, CallType, Conversation, FriendRequest, PresenceStatus, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 import {safeUrl} from '../utils/share';
 
@@ -515,7 +515,10 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
           </button>
         </div>
 
-        <div className="px-3 pt-3 pb-2 border-b border-slate-200/70 dark:border-white/10">
+        <div
+          {...peopleTabSwipe.handlers}
+          className="px-3 pt-3 pb-2 border-b border-slate-200/70 dark:border-white/10"
+        >
           <div className="grid grid-cols-3 gap-1 rounded-2xl bg-black/[0.04] p-1 dark:bg-white/[0.06]">
             {([
               {id: 'search', label: isRtl ? 'بحث' : 'Search', count: 0},
@@ -1401,18 +1404,26 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
 interface CallHistoryModalProps {
   open: boolean;
   lang: string;
+  isRtl?: boolean;
   t: TranslationKeys;
   onClose: () => void;
   onCall: (peer: PublicUser, type: CallType) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
 
-export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t, onClose, onCall, onOpenProfile}) => {
+export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, isRtl = false, t, onClose, onCall, onOpenProfile}) => {
   const [calls, setCalls] = useState<CallLogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const callsSheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
     enabled: open,
     onDismiss: onClose,
+  });
+  const callsHorizontalSwipe = useHorizontalDismiss<HTMLDivElement>({
+    isRtl,
+    enabled: open,
+    edgeOnly: false,
+    direction: 'drawer-close',
+    onComplete: onClose,
   });
 
   useEffect(() => {
@@ -1434,11 +1445,36 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t
   if (!open) return null;
 
   return (
-    <div ref={callsSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
+    <div
+      ref={(node) => {
+        callsSheetSwipe.backdropRef.current = node;
+        callsHorizontalSwipe.backdropRef.current = node;
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]"
+      onClick={onClose}
+    >
       <div
-        ref={callsSheetSwipe.sheetRef}
-        {...callsSheetSwipe.handlers}
-        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
+        ref={(node) => {
+          callsSheetSwipe.sheetRef.current = node;
+          callsHorizontalSwipe.panelRef.current = node;
+        }}
+        onTouchStart={(event) => {
+          callsSheetSwipe.handlers.onTouchStart(event);
+          callsHorizontalSwipe.handlers.onTouchStart(event);
+        }}
+        onTouchMove={(event) => {
+          callsSheetSwipe.handlers.onTouchMove(event);
+          callsHorizontalSwipe.handlers.onTouchMove(event);
+        }}
+        onTouchEnd={() => {
+          callsSheetSwipe.handlers.onTouchEnd();
+          callsHorizontalSwipe.handlers.onTouchEnd();
+        }}
+        onTouchCancel={() => {
+          callsSheetSwipe.handlers.onTouchCancel();
+          callsHorizontalSwipe.handlers.onTouchCancel();
+        }}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden touch-pan-y will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -1979,15 +2015,27 @@ export const ShareTargetModal: React.FC<ShareTargetModalProps> = ({
   onClose,
   onSendToConversation,
 }) => {
+  const shareSheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: Boolean(shared),
+    onDismiss: onClose,
+  });
+
   if (!shared) return null;
   const combined = [shared.title, shared.text, shared.url].filter(Boolean).join('\n');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div
+      ref={shareSheetSwipe.backdropRef}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]"
+      onClick={onClose}
+    >
       <div
-        className="w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        ref={shareSheetSwipe.sheetRef}
+        {...shareSheetSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[82vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden touch-pan-y will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-base font-bold">{t.sendSharedContent}</h2>
           <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
