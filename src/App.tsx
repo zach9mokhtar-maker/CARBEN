@@ -4,7 +4,8 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ContactRound, Menu, MessageSquare, Pencil, PhoneCall, Search, Settings2, UserPlus, Users, X} from 'lucide-react';
+import {Menu, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
+import {FluidCallsIcon, FluidChatsIcon, FluidContactsIcon, FluidSettingsIcon} from './components/FluidIcons';
 import {api, getAuthToken, setAuthToken} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
@@ -302,6 +303,7 @@ export default function App() {
   const [showCallsHistory, setShowCallsHistory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [bottomTab, setBottomTab] = useState<'contacts' | 'calls' | 'chats' | 'settings'>('chats');
+  const [tabPulse, setTabPulse] = useState<{id: string; seq: number}>({id: 'chats', seq: 0});
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const [incomingShare, setIncomingShare] = useState<SharePayload | null>(null);
 
@@ -1598,7 +1600,7 @@ export default function App() {
           {filteredConversations.length === 0 && userSearchResults.length === 0 ? (
             <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center px-6 pb-20">
               <div className="corben-metal-icon w-16 h-16 rounded-2xl flex items-center justify-center mb-5">
-                <MessageSquare className="w-7 h-7" strokeWidth={2} />
+                <FluidChatsIcon active className="w-8 h-8" />
               </div>
               <h2 className="text-lg font-bold mb-2">{t.noChatsTitle}</h2>
               <p className="text-xs sm:text-sm opacity-65 max-w-[260px] leading-relaxed mb-6">
@@ -1671,31 +1673,35 @@ export default function App() {
 
         <nav
           aria-label={isRtl ? 'التنقل الرئيسي' : 'Main navigation'}
-          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[390px] items-center justify-around rounded-[24px] border border-white/65 bg-white/75 px-2 py-2 shadow-[0_12px_36px_rgba(20,29,60,0.18)] backdrop-blur-md dark:border-white/15 dark:bg-[#141d3c]/85 pb-safe"
+          className="absolute bottom-3 inset-x-3 z-30 mx-auto flex max-w-[396px] items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88 pb-safe"
         >
           {([
-            {id: 'contacts', icon: ContactRound, label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
-            {id: 'calls', icon: PhoneCall, label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
-            {id: 'chats', icon: MessageSquare, label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
-            {id: 'settings', icon: Settings2, label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
-          ] as const).map(({id, icon: Icon, label, action}) => {
+            {id: 'contacts', icon: FluidContactsIcon, anim: 'corben-anim-pop', label: isRtl ? 'جهات الاتصال' : 'Contacts', action: () => { setBottomTab('contacts'); setShowContacts(true); }},
+            {id: 'calls', icon: FluidCallsIcon, anim: 'corben-anim-ring', label: isRtl ? 'المكالمات' : 'Calls', action: () => { setBottomTab('calls'); setShowCallsHistory(true); }},
+            {id: 'chats', icon: FluidChatsIcon, anim: 'corben-anim-bubble', label: isRtl ? 'المحادثات' : 'Chats', action: () => { setBottomTab('chats'); setActiveConvId(null); }},
+            {id: 'settings', icon: FluidSettingsIcon, anim: 'corben-anim-spin', label: isRtl ? 'الإعدادات' : 'Settings', action: () => { setBottomTab('settings'); setShowSettings(true); }},
+          ] as const).map(({id, icon: Icon, anim, label, action}) => {
             const active = bottomTab === id;
+            const pulseKey = tabPulse.id === id ? `${id}-${tabPulse.seq}` : id;
             const unread = id === 'chats' ? conversations.reduce((sum, item) => sum + item.unreadCount, 0) : 0;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={action}
+                onClick={() => {
+                  setTabPulse((prev) => ({id, seq: prev.seq + 1}));
+                  action();
+                }}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition-[transform,background-color,box-shadow] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
-                  active ? 'corben-metal-btn' : 'opacity-65 hover:opacity-100'
-                } active:scale-[.97]`}
+                className={`corben-action-tap relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[10px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                  active ? 'corben-nav-active' : 'opacity-65 hover:opacity-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                }`}
               >
-                <span className="relative">
-                  <Icon className="h-[19px] w-[19px]" />
-                  {unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
+                <span key={pulseKey} className={`relative flex items-center justify-center ${tabPulse.id === id && tabPulse.seq > 0 ? anim : ''}`}>
+                  <Icon active={active} className="h-[22px] w-[22px]" />
+                  {unread > 0 && <span className="absolute -end-3 -top-1.5 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white shadow-sm dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
                 </span>
-                <span className="max-w-full truncate">{label}</span>
+                <span className="max-w-full truncate leading-none">{label}</span>
               </button>
             );
           })}

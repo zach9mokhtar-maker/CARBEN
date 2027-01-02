@@ -333,3 +333,151 @@ svg.lucide * {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* Fluid Telegram-inspired icon tap animations with subtle CORBEN polish */
+:root {
+  --corben-bubble-dot: #eef2f9;
+}
+
+html.dark {
+  --corben-bubble-dot: #1f2c56;
+}
+
+.corben-nav-active {
+  background: linear-gradient(180deg, #25335e 0%, #162041 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 6px 16px rgba(15, 22, 48, 0.24);
+}
+
+.dark .corben-nav-active {
+  background: linear-gradient(180deg, #fbfcfe 0%, #e7ebf2 55%, #d6dbe5 100%);
+  color: #141d3c;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.95),
+    0 6px 18px rgba(4, 8, 22, 0.38);
+}
+
+@keyframes corben-nav-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(0.84) translateY(1px); }
+  68% { transform: scale(1.13) translateY(-1.5px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+@keyframes corben-nav-ring {
+  0% { transform: scale(1) rotate(0deg); }
+  22% { transform: scale(0.88) rotate(-13deg); }
+  45% { transform: scale(1.1) rotate(12deg); }
+  66% { transform: scale(1.04) rotate(-8deg); }
+  84% { transform: scale(1.02) rotate(5deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes corben-nav-bubble {
+  0% { transform: scale(1); }
+  30% { transform: scale(0.88, 0.8); }
+  62% { transform: scale(1.08, 1.14) translateY(-2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+@keyframes corben-nav-spin {
+  0% { transform: scale(1) rotate(0deg); }
+  35% { transform: scale(0.88) rotate(32deg); }
+  75% { transform: scale(1.06) rotate(98deg); }
+  100% { transform: scale(1) rotate(90deg); }
+}
+
+@keyframes corben-orb-morph {
+  0% { transform: scale(0.72) rotate(-14deg); opacity: 0.45; }
+  65% { transform: scale(1.08) rotate(2deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+
+@keyframes corben-voice-wave {
+  0%, 100% { transform: scaleY(0.45); opacity: 0.55; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+.corben-anim-pop {
+  animation: corben-nav-pop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.corben-anim-ring {
+  animation: corben-nav-ring 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center;
+}
+
+.corben-anim-bubble {
+  animation: corben-nav-bubble 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center bottom;
+}
+
+.corben-anim-spin {
+  animation: corben-nav-spin 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center;
+}
+
+.corben-orb-morph {
+  animation: corben-orb-morph 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.corben-wave-live {
+  animation: corben-voice-wave 950ms ease-in-out infinite;
+  transform-origin: center;
+}
+
+.corben-composer-pill {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(242, 245, 250, 0.94) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 10px 28px rgba(16, 24, 52, 0.11),
+    0 2px 6px rgba(16, 24, 52, 0.05);
+}
+
+.dark .corben-composer-pill {
+  background: linear-gradient(180deg, rgba(35, 45, 82, 0.94) 0%, rgba(24, 32, 62, 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 30px rgba(4, 8, 22, 0.42);
+}
+
+.corben-send-orb {
+  background: linear-gradient(155deg, #2b3a6a 0%, #162041 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.22),
+    0 8px 20px rgba(18, 27, 58, 0.34);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, filter 180ms ease;
+}
+
+.dark .corben-send-orb {
+  background: linear-gradient(155deg, #fcfdff 0%, #dfe5ef 100%);
+  color: #141d3c;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.95),
+    0 8px 22px rgba(4, 8, 22, 0.45);
+}
+
+.corben-send-orb:hover:not(:disabled) {
+  transform: scale(1.05);
+  filter: brightness(1.04);
+}
+
+.corben-send-orb:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+.corben-action-tap {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+
+.corben-action-tap:active:not(:disabled) {
+  transform: scale(0.86);
+}
+

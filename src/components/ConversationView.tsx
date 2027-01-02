@@ -9,21 +9,18 @@ import {
   Download,
   FileText,
   Info,
-  Mic,
   MoreHorizontal,
   Paperclip,
   Pause,
   Play,
   Pencil,
-  Phone,
   Reply,
-  Send,
   Share2,
   Smile,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
+import {FluidCallsIcon, FluidMicIcon, FluidSendIcon, FluidVideoIcon} from './FluidIcons';
 import {api} from '../api';
 import {Avatar} from './Avatar';
 import {formatAppTime, type TranslationKeys} from '../i18n';
@@ -32,20 +29,21 @@ import {safeUrl} from '../utils/share';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const QUICK_EMOJIS = ['😊', '👍', '❤️', '🔥', '🎉', '🙏', '😂', '👏', '✅', '💬'];
-const VOICE_WAVEFORM = [8, 14, 10, 20, 13, 24, 16, 10, 19, 12, 22, 14, 8, 18, 12, 23, 15, 9, 17, 11, 20, 13, 8, 16];
+const VOICE_WAVEFORM = [6, 12, 9, 17, 13, 21, 15, 10, 18, 12, 22, 16, 8, 14, 19, 12, 23, 17, 10, 15, 20, 13, 9, 16, 11, 18, 12, 8];
 
 function formatAudioDuration(seconds: number) {
   const total = Math.max(0, Math.floor(seconds));
   return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
 }
 
-function VoiceMessageBubble({message}: {message: Message}) {
+function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: boolean; meta?: React.ReactNode}) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [actualDuration, setActualDuration] = useState(message.durationSeconds || 0);
   const [playbackUrl, setPlaybackUrl] = useState('');
   const [playbackError, setPlaybackError] = useState('');
+  const [rate, setRate] = useState<1 | 1.5 | 2>(1);
   const sourceUrl = message.attachment!.url;
   const duration = actualDuration || message.durationSeconds || 0;
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
@@ -86,6 +84,10 @@ function VoiceMessageBubble({message}: {message: Message}) {
     };
   }, [sourceUrl]);
 
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = rate;
+  }, [rate]);
+
   const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const audio = audioRef.current;
@@ -93,6 +95,7 @@ function VoiceMessageBubble({message}: {message: Message}) {
     setPlaybackError('');
     if (audio.paused) {
       try {
+        audio.playbackRate = rate;
         await audio.play();
       } catch (error) {
         setPlaybackError(error instanceof Error ? error.message : 'Could not play voice message');
@@ -102,9 +105,24 @@ function VoiceMessageBubble({message}: {message: Message}) {
     }
   };
 
+  const handleSeek = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.stopPropagation();
+    const audio = audioRef.current;
+    if (!audio || !duration) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * duration;
+    setCurrentTime(audio.currentTime);
+  };
+
+  const cycleRate = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    setRate((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1));
+  };
+
   return (
-    <div className="min-w-[220px] max-w-[285px]">
-      <div className="flex items-center gap-2.5 rounded-full bg-white/12 px-2 py-1.5 backdrop-blur-sm dark:bg-black/10">
+    <div className="min-w-[228px] max-w-[292px]" dir="ltr">
+      <div className="flex items-center gap-2.5">
         <audio
           ref={audioRef}
           src={playbackUrl || undefined}
@@ -123,28 +141,76 @@ function VoiceMessageBubble({message}: {message: Message}) {
           type="button"
           onClick={(event) => void togglePlayback(event)}
           disabled={!playbackUrl}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/22 shadow-sm transition hover:bg-white/30 active:scale-95 dark:bg-black/15 dark:hover:bg-black/22 disabled:opacity-50"
+          className={`corben-action-tap flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-sm disabled:opacity-45 ${
+            mine
+              ? 'bg-white text-[#182246] dark:bg-[#182246] dark:text-white'
+              : 'bg-[#1f2c56] text-white dark:bg-white dark:text-[#141d3c]'
+          }`}
           aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         >
-          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
+          <span key={playing ? 'pause' : 'play'} className="corben-orb-morph flex items-center justify-center">
+            {playing ? <Pause className="h-[17px] w-[17px] fill-current" /> : <Play className="h-[17px] w-[17px] translate-x-[1.5px] fill-current" />}
+          </span>
         </button>
-        <div className="relative flex h-8 min-w-0 flex-1 items-center justify-between gap-[2.5px] rounded-full px-1.5" aria-label="Voice message waveform">
-          {VOICE_WAVEFORM.map((height, index) => {
-            const active = index / VOICE_WAVEFORM.length <= progress;
-            return (
+
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label="Voice message progress"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, Math.round(duration))}
+            aria-valuenow={Math.round(currentTime)}
+            onClick={handleSeek}
+            className="relative flex h-7 w-full cursor-pointer items-center justify-between gap-[2.5px] select-none"
+          >
+            {VOICE_WAVEFORM.map((height, index) => {
+              const barRatio = index / VOICE_WAVEFORM.length;
+              const active = barRatio <= progress && progress > 0;
+              return (
+                <span
+                  key={index}
+                  className="w-[2.6px] shrink-0 rounded-full bg-current transition-all duration-150"
+                  style={{
+                    height: Math.max(5, height),
+                    opacity: active ? 1 : playing ? 0.34 : 0.28,
+                  }}
+                />
+              );
+            })}
+            {progress > 0 && (
               <span
-                key={index}
-                className={`w-[3px] shrink-0 rounded-full bg-current transition-opacity duration-150 ${playing && active ? 'animate-pulse' : ''}`}
-                style={{height: Math.max(6, Math.round(height * 0.9)), opacity: active ? 0.95 : 0.3, animationDelay: `${index * 35}ms`}}
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-sm transition-[left] duration-75 ${
+                  mine ? 'bg-[#f5ebca] ring-2 ring-[#1f2c56]/40 dark:bg-[#1f2c56] dark:ring-white/40' : 'bg-[#1f2c56] ring-2 ring-white dark:bg-[#f5ebca] dark:ring-[#232d52]'
+                }`}
+                style={{left: `${progress * 100}%`}}
               />
-            );
-          })}
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[10.5px] leading-none">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold tabular-nums opacity-80">
+                {formatAudioDuration(playing || currentTime > 0 ? currentTime : duration)}
+              </span>
+              {(playing || rate !== 1) && (
+                <button
+                  type="button"
+                  onClick={cycleRate}
+                  className={`corben-action-tap rounded-full px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums ${
+                    mine ? 'bg-white/18 text-white dark:bg-black/12 dark:text-[#141d3c]' : 'bg-black/[0.07] text-[#141d3c] dark:bg-white/12 dark:text-white'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              )}
+            </div>
+            {meta}
+          </div>
         </div>
-        <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-center text-[11px] font-semibold tabular-nums opacity-90 dark:bg-black/12">
-          {formatAudioDuration(currentTime || duration)}
-        </span>
       </div>
-      {playbackError && <p role="alert" className="mt-1 px-2 text-[10px] text-rose-600 dark:text-rose-300">{playbackError}</p>}
+      {playbackError && <p role="alert" className="mt-1 px-1 text-[10px] text-rose-400">{playbackError}</p>}
     </div>
   );
 }
@@ -319,13 +385,25 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
       }
     };
 
+    const hasText = draft.trim().length > 0;
+    const showSendOrb = hasText || isEditing || isRecording;
+
     return (
       <form
-        onSubmit={(event) => void submit(event)}
-        className="shrink-0 relative px-3 sm:px-5 py-2.5 pb-safe bg-white/90 dark:bg-[#1b2342]/95 border-t border-black/8 dark:border-white/10 flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (isRecording) {
+            sendVoiceRecording();
+            return;
+          }
+          if (hasText || isEditing) {
+            void submit();
+          }
+        }}
+        className="shrink-0 relative px-3 sm:px-4 pt-1.5 pb-3 pb-safe bg-gradient-to-t from-[#eef1f7] via-[#eef1f7]/90 to-transparent dark:from-[#131a34] dark:via-[#131a34]/90 dark:to-transparent flex items-end gap-2"
       >
         {showEmoji && (
-          <div className="absolute bottom-full mb-2 start-3 flex items-center gap-1 p-2 rounded-2xl bg-white dark:bg-[#232d52] shadow-xl border border-black/8 dark:border-white/10">
+          <div className="corben-menu-panel absolute bottom-full mb-2 start-3 flex flex-wrap items-center gap-1 p-1.5 rounded-[22px] bg-white/95 dark:bg-[#232d52]/95 shadow-2xl border border-white/80 dark:border-white/10 backdrop-blur-xl">
             {QUICK_EMOJIS.map((emoji) => (
               <button
                 key={emoji}
@@ -334,7 +412,7 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
                   handleDraftChange(draft + emoji);
                   setShowEmoji(false);
                 }}
-                className="w-9 h-9 text-lg rounded-2xl hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
+                className="corben-action-tap w-9 h-9 text-lg rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition flex items-center justify-center"
               >
                 {emoji}
               </button>
@@ -350,81 +428,103 @@ const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, Messa
           accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,.doc,.docx,.xls,.xlsx,.zip,audio/*,video/*"
         />
 
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploading || isEditing || isBlocked || isRecording || isSendingAudio}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
-          aria-label="Attach file"
-        >
-          <Paperclip className={`w-5 h-5 ${uploading ? 'animate-pulse text-[#eb8a34]' : ''}`} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowEmoji((value) => !value)}
-          disabled={isRecording || isSendingAudio}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0 disabled:opacity-45"
-          aria-label="Emoji"
-        >
-          <Smile className="w-5 h-5" />
-        </button>
-
-        {isRecording || isSendingAudio ? (
-          <div className="flex min-h-[46px] flex-1 items-center justify-end gap-2">
-            <span role="timer" className="mr-auto flex items-center gap-2 text-sm font-semibold tabular-nums">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-              {isSendingAudio ? (isRtl ? 'جارٍ الإرسال…' : 'Sending…') : formatAudioDuration(recordingSeconds)}
-            </span>
-            {isRecording && (
-              <>
-                <button type="button" onClick={cancelVoiceRecording} disabled={isSendingAudio} className="min-h-10 rounded-full px-3 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45">
-                  {isRtl ? 'إلغاء' : 'Cancel'}
+        {/* Unified floating glass composer pill — signature CORBEN pearl focus ring */}
+        <div className="corben-composer-pill flex min-h-[48px] min-w-0 flex-1 items-end gap-1 rounded-[26px] px-1.5 py-1 transition-all duration-200 focus-within:ring-2 focus-within:ring-[#1f2c56]/14 dark:focus-within:ring-[#f5ebca]/24">
+          {isRecording || isSendingAudio ? (
+            <div className="flex min-h-[40px] flex-1 items-center gap-2.5 px-2">
+              {isRecording && (
+                <button
+                  type="button"
+                  onClick={cancelVoiceRecording}
+                  disabled={isSendingAudio}
+                  className="corben-action-tap flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-500/12 text-rose-500 hover:bg-rose-500/20 disabled:opacity-40"
+                  aria-label={isRtl ? 'إلغاء' : 'Cancel recording'}
+                >
+                  <Trash2 className="h-4 w-4" />
                 </button>
-                <button type="button" onClick={sendVoiceRecording} disabled={isSendingAudio} className="corben-metal-icon flex min-h-10 items-center gap-1.5 rounded-full px-3 text-xs font-semibold disabled:opacity-45">
-                  <Send className="h-4 w-4" />{isRtl ? 'إرسال' : 'Send'}
-                </button>
-              </>
-            )}
-          </div>
-        ) : (
-          <>
-            <textarea
-              value={draft}
-              onChange={(event) => handleDraftChange(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  void submit();
-                }
-              }}
-              rows={1}
-              placeholder={t.messagePlaceholder}
-              disabled={isBlocked}
-              className="flex-1 max-h-32 min-h-[44px] py-2.5 px-4 rounded-[24px] bg-[#edf0f6] dark:bg-[#131a34] border border-black/5 dark:border-white/10 text-sm outline-none resize-none"
-            />
-            {!isEditing && (
+              )}
+              <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.65)]" />
+              <span role="timer" className="shrink-0 text-sm font-bold tabular-nums text-[#141d3c] dark:text-white">
+                {isSendingAudio ? (isRtl ? 'جارٍ الإرسال…' : 'Sending…') : formatAudioDuration(recordingSeconds)}
+              </span>
+              {isRecording && (
+                <div className="flex min-w-0 flex-1 items-center justify-end gap-[3px] overflow-hidden pr-1" aria-hidden="true">
+                  {Array.from({length: 14}, (_, index) => (
+                    <span
+                      key={index}
+                      className="corben-wave-live w-[2.5px] shrink-0 rounded-full bg-[#1f2c56]/70 dark:bg-[#f5ebca]/80"
+                      style={{height: `${10 + ((index * 7) % 14)}px`, animationDelay: `${index * 60}ms`}}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
               <button
                 type="button"
-                onClick={() => void startVoiceRecording()}
-                disabled={isBlocked || uploading || sending || isSendingAudio}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0 disabled:opacity-45"
-                aria-label={isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message'}
-                title={isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message'}
+                onClick={() => setShowEmoji((value) => !value)}
+                disabled={isBlocked}
+                className="corben-action-tap flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#1f2c56]/65 hover:bg-black/[0.05] hover:text-[#1f2c56] dark:text-slate-300/80 dark:hover:bg-white/[0.08] dark:hover:text-white disabled:opacity-40"
+                aria-label="Emoji"
               >
-                <Mic className="w-5 h-5" />
+                <Smile className="w-[21px] h-[21px]" strokeWidth={1.85} />
               </button>
+
+              <textarea
+                value={draft}
+                onChange={(event) => handleDraftChange(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
+                rows={1}
+                placeholder={t.messagePlaceholder}
+                disabled={isBlocked}
+                className="min-w-0 flex-1 max-h-28 min-h-[40px] py-[9px] px-1.5 bg-transparent text-[14.5px] leading-snug text-[#141d3c] dark:text-white placeholder:text-[#141d3c]/42 dark:placeholder:text-white/45 outline-none resize-none"
+              />
+
+              {!isEditing && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading || isBlocked}
+                  className="corben-action-tap flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#1f2c56]/65 hover:bg-black/[0.05] hover:text-[#1f2c56] dark:text-slate-300/80 dark:hover:bg-white/[0.08] dark:hover:text-white disabled:opacity-40"
+                  aria-label="Attach file"
+                >
+                  <Paperclip className={`w-[20px] h-[20px] ${uploading ? 'animate-pulse text-[#eb8a34]' : ''}`} strokeWidth={1.85} />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Floating signature CORBEN morphing orb: Mic <-> Send/Check */}
+        <button
+          type={showSendOrb ? 'submit' : 'button'}
+          onClick={() => {
+            if (!showSendOrb) void startVoiceRecording();
+          }}
+          disabled={isBlocked || sending || isSendingAudio || (isEditing && !hasText)}
+          className="corben-send-orb relative flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-full disabled:opacity-45"
+          aria-label={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message')}
+          title={isEditing ? 'Save edit' : showSendOrb ? 'Send' : (isRtl ? 'تسجيل رسالة صوتية' : 'Record voice message')}
+        >
+          <span
+            key={isEditing ? 'check' : showSendOrb ? 'send' : 'mic'}
+            className="corben-orb-morph flex items-center justify-center"
+          >
+            {isEditing ? (
+              <Check className="w-[21px] h-[21px]" strokeWidth={2.4} />
+            ) : showSendOrb ? (
+              <FluidSendIcon className="w-[20px] h-[20px]" rtl={isRtl} />
+            ) : (
+              <FluidMicIcon className="w-[21px] h-[21px]" />
             )}
-            <button
-              type="submit"
-              disabled={!draft.trim() || sending || isBlocked}
-              className="corben-metal-icon min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 disabled:opacity-45"
-              aria-label="Send"
-            >
-              {isEditing ? <Check className="w-5 h-5" /> : <Send className={`w-5 h-5 ${isRtl ? '-scale-x-100' : ''}`} />}
-            </button>
-          </>
-        )}
+          </span>
+        </button>
       </form>
     );
   },
@@ -759,20 +859,20 @@ export const ConversationView = React.memo(({
               <button
                 onClick={() => onCall('audio')}
                 disabled={isBlocked}
-                className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+                className="corben-action-tap min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/10 transition"
                 title={t.voiceCall}
                 aria-label={t.voiceCall}
               >
-                <Phone className="w-5 h-5" />
+                <FluidCallsIcon className="w-[21px] h-[21px]" />
               </button>
               <button
                 onClick={() => onCall('video')}
                 disabled={isBlocked}
-                className="min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition"
+                className="corben-action-tap min-w-[42px] min-h-[42px] rounded-full flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/10 transition"
                 title={t.videoCall}
                 aria-label={t.videoCall}
               >
-                <Video className="w-5 h-5" />
+                <FluidVideoIcon className="w-[22px] h-[22px]" />
               </button>
             </>
           )}
@@ -863,14 +963,14 @@ export const ConversationView = React.memo(({
                 onTouchCancel={clearLongPress}
               >
                 <div
-                  className={`max-w-[85%] sm:max-w-[70%] shadow-sm ${
+                  className={`max-w-[85%] sm:max-w-[70%] shadow-[0_3px_12px_rgba(16,24,52,0.08)] ${
                     msg.type === 'audio' && msg.attachment?.kind === 'audio' && !msg.text && !quoted
-                      ? 'rounded-[24px] px-2.5 py-2'
+                      ? 'rounded-[26px] p-2.5 pe-3.5'
                       : 'rounded-[22px] px-4 py-2.5'
                   } ${
                     mine
-                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[6px]' : 'rounded-br-[6px]'}`
-                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[6px]' : 'rounded-bl-[6px]'}`
+                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[7px]' : 'rounded-br-[7px]'}`
+                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[7px]' : 'rounded-bl-[7px]'}`
                   }`}
                   onClick={(event) => {
                     if (isCallLog) return;
@@ -881,7 +981,7 @@ export const ConversationView = React.memo(({
                   {isCallLog ? (
                     <div className="flex min-w-48 items-center gap-3 py-1">
                       <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${mine ? 'bg-white/15 dark:bg-black/10' : 'bg-black/5 dark:bg-white/10'}`}>
-                        {msg.callType === 'video' ? <Video className="h-5 w-5" /> : <Phone className="h-5 w-5" />}
+                        {msg.callType === 'video' ? <FluidVideoIcon active className="h-5 w-5" /> : <FluidCallsIcon active className="h-5 w-5" />}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold">
@@ -920,7 +1020,16 @@ export const ConversationView = React.memo(({
                   )}
 
                   {msg.type === 'audio' && msg.attachment?.kind === 'audio' ? (
-                    <VoiceMessageBubble message={msg} />
+                    <VoiceMessageBubble
+                      message={msg}
+                      mine={mine}
+                      meta={
+                        <span className="flex items-center gap-1 text-[10px] opacity-65 tabular-nums">
+                          <span>{formatAppTime(msg.createdAt, lang)}</span>
+                          {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                        </span>
+                      }
+                    />
                   ) : msg.attachment && (
                     <div className="mb-1.5">
                       {msg.attachment.kind === 'image' ? (
@@ -963,11 +1072,13 @@ export const ConversationView = React.memo(({
                     </>
                   )}
 
-                  <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums`}>
-                    <span>{formatAppTime(msg.createdAt, lang)}</span>
-                    {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
-                    {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
-                  </div>
+                  {!(msg.type === 'audio' && msg.attachment?.kind === 'audio') && (
+                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                      <span>{formatAppTime(msg.createdAt, lang)}</span>
+                      {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
+                      {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                    </div>
+                  )}
                 </div>
 
                 {/* Message quick actions: Reply, Share externally, Delete */}
@@ -1113,25 +1224,28 @@ export const ConversationView = React.memo(({
 
       {/* Reply Bar / Error */}
       {(replyTo || editTarget || error) && (
-        <div className="shrink-0 px-4 py-2 bg-white/90 dark:bg-[#1a2240] border-t border-black/5 dark:border-white/10 flex items-center justify-between gap-2 text-xs">
-          {error ? (
-            <span className="text-rose-600 dark:text-rose-400 font-medium">{error}</span>
-          ) : (
-            <div className="min-w-0 truncate">
-              <span className="font-semibold opacity-70">{editTarget ? (isRtl ? 'تعديل الرسالة: ' : 'Editing: ') : `${t.reply}: `}</span>
-              <span>{editTarget?.text || replyTo?.text || replyTo?.attachment?.name}</span>
-            </div>
-          )}
-          <button
-            onClick={() => {
-              setReplyTo(null);
-              setEditTarget(null);
-              setError(null);
-            }}
-            className="p-1.5 rounded-2xl hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+        <div className="shrink-0 px-3 sm:px-4 pt-1">
+          <div className="corben-composer-pill corben-menu-panel flex items-center justify-between gap-2 rounded-full px-3.5 py-2 text-xs">
+            {error ? (
+              <span className="truncate font-medium text-rose-600 dark:text-rose-300">{error}</span>
+            ) : (
+              <div className="flex min-w-0 items-center gap-2 truncate">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#1f2c56] dark:bg-[#f5ebca]" aria-hidden="true" />
+                <span className="shrink-0 font-bold opacity-75">{editTarget ? (isRtl ? 'تعديل:' : 'Editing:') : `${t.reply}:`}</span>
+                <span className="truncate opacity-90">{editTarget?.text || replyTo?.text || replyTo?.attachment?.name}</span>
+              </div>
+            )}
+            <button
+              onClick={() => {
+                setReplyTo(null);
+                setEditTarget(null);
+                setError(null);
+              }}
+              className="corben-action-tap flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

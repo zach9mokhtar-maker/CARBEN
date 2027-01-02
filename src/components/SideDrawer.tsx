@@ -1,5 +1,6 @@
 import React from 'react';
-import {Globe, LogOut, Moon, Phone, Settings, Share2, Sun, UserPlus, Users, X} from 'lucide-react';
+import {Globe, LogOut, Moon, Share2, Sun, Users, X} from 'lucide-react';
+import {FluidCallsIcon, FluidContactsIcon, FluidSettingsIcon} from './FluidIcons';
 import {Avatar} from './Avatar';
 import {CorbenLogo} from './CorbenLogo';
 import {PWAInstallButton} from './PWAInstallButton';
@@ -46,8 +47,8 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
 
   const items = [
     {icon: <Users className="w-5 h-5" />, label: t.newGroup, onClick: onNewGroup},
-    {icon: <UserPlus className="w-5 h-5" />, label: t.contacts, onClick: onOpenContacts},
-    {icon: <Phone className="w-5 h-5" />, label: t.calls, onClick: onOpenCalls},
+    {icon: <FluidContactsIcon className="w-[21px] h-[21px]" />, label: t.contacts, onClick: onOpenContacts},
+    {icon: <FluidCallsIcon className="w-[21px] h-[21px]" />, label: t.calls, onClick: onOpenCalls},
   ];
 
   return (
@@ -143,7 +144,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               }}
               className="corben-metal-btn w-full min-h-[52px] rounded-2xl px-4 flex items-center gap-3 text-[15px] font-bold"
             >
-              <Settings className="w-5 h-5 opacity-85" />
+              <FluidSettingsIcon className="w-[21px] h-[21px] opacity-85" />
               <span>{t.settings}</span>
             </button>
 
