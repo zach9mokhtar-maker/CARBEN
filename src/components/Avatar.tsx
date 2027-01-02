@@ -29,7 +29,6 @@ export const Avatar: React.FC<AvatarProps> = ({
   const initial = (name || '?').trim().charAt(0).toUpperCase();
   const normalizedStatus = normalizePresenceStatus(presenceStatus);
   const hasCustomOnlineStatus = online && normalizedStatus !== 'available';
-  const dotSize = size >= 90 ? 16 : size >= 58 ? 13 : 11;
   const badgeSize = size >= 90 ? 20 : size >= 58 ? 16 : 14;
   const iconSize = size >= 90 ? 14 : size >= 58 ? 11 : 9;
   return (
@@ -50,10 +49,9 @@ export const Avatar: React.FC<AvatarProps> = ({
         ) : (
           <span
             aria-label={online ? 'Online' : 'Offline'}
-            className={`absolute bottom-0 end-0 rounded-full shadow-xs ring-2 ring-white dark:ring-[#1a2444] ${
-              online ? 'bg-emerald-500' : 'bg-rose-500'
+            className={`absolute bottom-0 end-0 w-[9px] h-[9px] rounded-full ring-[1.5px] ring-[#0c1226] ${
+              online ? 'bg-[#15803d]' : 'bg-[#991b1b]'
             }`}
-            style={{width: dotSize, height: dotSize}}
           />
         )
       )}

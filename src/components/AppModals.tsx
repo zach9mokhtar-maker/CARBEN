@@ -1025,8 +1025,8 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               }`}
             >
               <span
-                className={`h-2 w-2 rounded-full ${
-                  profile.online ? 'bg-emerald-500' : 'bg-rose-500'
+                className={`w-[9px] h-[9px] rounded-full ${
+                  profile.online ? 'bg-[#15803d]' : 'bg-[#991b1b]'
                 }`}
               />
               {status}

@@ -112,7 +112,7 @@ export const OfflinePresenceIcon: React.FC<{size?: number; className?: string}> 
     className={`shrink-0 ${className}`}
     aria-hidden="true"
   >
-    <circle cx="10" cy="10" r="7" fill="#f43f5e" />
+    <circle cx="10" cy="10" r="7" fill="#991b1b" />
   </svg>
 );
 
