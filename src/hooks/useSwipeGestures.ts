@@ -5,7 +5,7 @@ const SPRING_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(
-    target.closest('[data-no-swipe], input, textarea, select, [role="slider"], audio, video'),
+    target.closest('[data-no-swipe], input, textarea, select, [role="slider"], [role="radio"], audio, video'),
   );
 }
 

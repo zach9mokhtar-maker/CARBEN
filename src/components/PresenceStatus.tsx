@@ -164,6 +164,7 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
   return (
     <div
       role="radiogroup"
+      data-no-swipe
       aria-label={isRtl ? 'حالة الملف الشخصي' : 'Profile status'}
       className={compact ? 'grid grid-cols-4 gap-1.5' : 'grid grid-cols-2 gap-2'}
     >
@@ -174,12 +175,16 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
           <button
             key={option.id}
             type="button"
+            data-no-swipe
             role="radio"
             aria-checked={selected}
             aria-label={fullLabel}
             title={fullLabel}
             disabled={disabled}
-            onClick={() => onChange(option.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange(option.id);
+            }}
             className={`corben-action-tap flex min-w-0 w-full overflow-hidden ${
               compact
                 ? 'flex-col items-center justify-center gap-1 rounded-[16px] px-0.5 py-2 text-[9px] min-[390px]:text-[9.5px] leading-[1.15] tracking-[-0.02em]'

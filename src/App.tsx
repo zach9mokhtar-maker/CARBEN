@@ -587,6 +587,7 @@ export default function App() {
       return null;
     }
   });
+  const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(getAuthToken()));
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     try {
       const raw = localStorage.getItem('corben_cached_convs_v1');
@@ -1616,6 +1617,7 @@ export default function App() {
     const savedToken = getAuthToken();
     if (!savedToken) {
       setCurrentUser(null);
+      setAuthChecking(false);
       localStorage.removeItem('corben_cached_user_v1');
       localStorage.removeItem('corben_cached_convs_v1');
       return;
@@ -1639,14 +1641,18 @@ export default function App() {
         setView('app');
       } catch (err) {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('401') || msg.toLowerCase().includes('session') || msg.toLowerCase().includes('auth')) {
+        const status = (err as {status?: number} | null)?.status;
+        if (status === 401) {
           tokenRef.current = null;
           setAuthToken(null);
           setCurrentUser(null);
           localStorage.removeItem('corben_cached_user_v1');
           localStorage.removeItem('corben_cached_convs_v1');
           setView('auth');
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecking(false);
         }
       }
     })();
@@ -1980,6 +1986,7 @@ export default function App() {
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
+    if (!user || typeof user !== 'object' || !user.id) return;
     bumpMutationGeneration();
     profileAvatarRef.current = {userId: user.id, avatarUrl: user.avatarUrl};
     setCurrentUser(user);
@@ -3093,6 +3100,19 @@ export default function App() {
     );
   }
 
+  // Wait for session restore before redirecting to auth if a token is saved without a cached user
+  if (authChecking && !currentUser && getAuthToken()) {
+    return (
+      <div
+        className={`h-[100dvh] min-h-[100dvh] w-full flex flex-col items-center justify-center ${
+          theme === 'dark' ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
+        }`}
+      >
+        <CorbenLogo size={64} className="animate-pulse opacity-90" />
+      </div>
+    );
+  }
+
   // Render Authentication
   if (view === 'auth' || !currentUser) {
     return (
@@ -3615,13 +3635,32 @@ export default function App() {
         onShareApp={handleShareApp}
         onSignOut={handleSignOut}
         onUpdatePresenceStatus={(nextStatus) => {
-          const prevUser = currentUser;
+          const prevStatus = currentUser.presenceStatus;
+          const prevUserId = currentUser.id;
           beginMutation();
-          handleUserUpdated({...prevUser, presenceStatus: nextStatus});
+          handleUserUpdated({...currentUser, presenceStatus: nextStatus});
+          const revertPresence = () => {
+            setCurrentUser((latest) => {
+              if (!latest || latest.id !== prevUserId) return latest;
+              const reverted = {...latest, presenceStatus: prevStatus};
+              try {
+                localStorage.setItem('corben_cached_user_v1', JSON.stringify(reverted));
+              } catch {
+                // ignore
+              }
+              return reverted;
+            });
+          };
           void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
-            handleUserUpdated(user);
+            if (user && typeof user === 'object' && user.id) {
+              handleUserUpdated(user);
+            } else {
+              revertPresence();
+              showChatActionError(isRtl ? 'تعذر تحديث الحالة' : 'Could not update status');
+            }
           }).catch(() => {
-            handleUserUpdated(prevUser);
+            revertPresence();
+            showChatActionError(isRtl ? 'تعذر تحديث الحالة' : 'Could not update status');
           }).finally(() => {
             endMutation();
           });

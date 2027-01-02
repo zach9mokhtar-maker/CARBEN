@@ -123,7 +123,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
           if (res.status === 401 && path === '/api/auth/me') {
             setAuthToken(null);
           }
-          throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
+          const httpError = new Error((data as {error?: string}).error || `HTTP ${res.status}`) as Error & {status?: number};
+          httpError.status = res.status;
+          throw httpError;
         }
         const respVersion =
           data && typeof data === 'object' && typeof (data as {stateVersion?: unknown}).stateVersion === 'number'

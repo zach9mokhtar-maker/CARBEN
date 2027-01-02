@@ -1731,7 +1731,12 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     onUserUpdated({...user, ...patch});
     try {
       const {user: updated} = await api.updateProfile(patch);
-      onUserUpdated(updated);
+      if (updated && typeof updated === 'object' && updated.id) {
+        onUserUpdated(updated);
+      } else {
+        onUserUpdated(prevUser);
+        setSettingsError(isRtl ? 'تعذر تحديث الحالة' : 'Could not update status');
+      }
     } catch (error) {
       onUserUpdated(prevUser);
       setSettingsError(error instanceof Error ? error.message : 'Could not update privacy');
