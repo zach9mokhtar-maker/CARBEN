@@ -321,7 +321,11 @@ export const api = {
       body: JSON.stringify({targetUserId}),
     });
   },
-  respondToFriendRequest(requestId: string, action: 'accept' | 'decline' | 'cancel') {
+  respondToFriendRequest(
+    requestId: string,
+    action: 'accept' | 'decline' | 'cancel',
+    extra?: {fromUserId?: string; toUserId?: string},
+  ) {
     return apiRequest<{
       ok: boolean;
       status: 'accepted' | 'declined' | 'cancelled';
@@ -331,7 +335,7 @@ export const api = {
       friends?: PublicUser[];
     }>('/api/friends/respond', {
       method: 'POST',
-      body: JSON.stringify({requestId, action}),
+      body: JSON.stringify({requestId, action, ...(extra?.fromUserId ? {fromUserId: extra.fromUserId} : {}), ...(extra?.toUserId ? {toUserId: extra.toUserId} : {})}),
     });
   },
   syncPhoneContacts(contacts: Array<{name?: string; phone: string}>) {

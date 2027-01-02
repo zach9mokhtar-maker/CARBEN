@@ -975,9 +975,10 @@ app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const isReadRequest = req.method === 'GET' || req.method === 'HEAD';
   const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
-  const isFriendMutation =
-    req.method === 'POST' && (req.path === '/api/friends/request' || req.path === '/api/friends/respond');
-  if (!isFastSearch && !isFriendMutation) {
+  const isFriendRoute =
+    (req.method === 'GET' && (req.path === '/api/friends/requests' || req.path === '/api/friends')) ||
+    (req.method === 'POST' && (req.path === '/api/friends/request' || req.path === '/api/friends/respond'));
+  if (!isFastSearch && !isFriendRoute) {
     if (isReadRequest) {
       await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
     } else {
@@ -1402,12 +1403,16 @@ app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => 
   const qDigits = qNormalized.replace(/\D/g, '');
   const scope = req.query.scope === 'discover' ? 'discover' : 'known';
 
-  // Use lightweight JSONB projection from Supabase (users + friendRequests only)
-  // so search never downloads heavy message histories or uploads.
-  const snapshot = await fetchSearchSnapshotFromSupabase(false);
-  if (snapshot && !isDirty && !saveInProgress) {
-    store.users = mergeStoredUsers(snapshot.users, store.users);
-    store.friendRequests = mergeStoredFriendRequests(snapshot.friendRequests, store.friendRequests || []);
+  // Always fetch fresh lightweight user + friendRequests projection directly from Supabase
+  // (bypassing TTL cache) so newly registered users are searchable immediately without loading messages/uploads.
+  const snapshot = await fetchSearchSnapshotFromSupabase(true);
+  if (snapshot) {
+    if (!isDirty && !saveInProgress) {
+      store.users = mergeStoredUsers(snapshot.users, store.users);
+      store.friendRequests = mergeStoredFriendRequests(snapshot.friendRequests, store.friendRequests || []);
+    }
+  } else {
+    await ensureLoadedFromSupabase(true);
   }
 
   const me = store.users.find((u) => u.id === req.userId);
@@ -1563,15 +1568,19 @@ app.post('/api/contacts/sync', authMiddleware, async (req: AuthedRequest, res) =
   });
 });
 
+function isRequestPending(r: StoredFriendRequest): boolean {
+  return !r.status || r.status === 'pending';
+}
+
 function buildFriendsSnapshot(uid: string) {
   const requests = store.friendRequests || [];
   const incomingRequests = requests
-    .filter((r) => r.status === 'pending' && r.toUserId === uid)
+    .filter((r) => isRequestPending(r) && r.toUserId === uid)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((r) => toFriendRequestDto(r, uid))
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
   const outgoingRequests = requests
-    .filter((r) => r.status === 'pending' && r.fromUserId === uid)
+    .filter((r) => isRequestPending(r) && r.fromUserId === uid)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((r) => toFriendRequestDto(r, uid))
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
@@ -1595,10 +1604,30 @@ function buildFriendsSnapshot(uid: string) {
   return {incomingRequests, outgoingRequests, friends};
 }
 
-app.get('/api/friends/requests', authMiddleware, (req: AuthedRequest, res) => {
+app.get('/api/friends', authMiddleware, async (req: AuthedRequest, res) => {
+  await ensureLoadedFromSupabase(true);
   const uid = req.userId!;
-  const {incomingRequests, outgoingRequests} = buildFriendsSnapshot(uid);
-  res.json({incoming: incomingRequests, outgoing: outgoingRequests, pendingCount: incomingRequests.length});
+  const snapshot = buildFriendsSnapshot(uid);
+  res.json({
+    ...snapshot,
+    incoming: snapshot.incomingRequests,
+    outgoing: snapshot.outgoingRequests,
+    pendingCount: snapshot.incomingRequests.length,
+  });
+});
+
+app.get('/api/friends/requests', authMiddleware, async (req: AuthedRequest, res) => {
+  await ensureLoadedFromSupabase(true);
+  const uid = req.userId!;
+  const {incomingRequests, outgoingRequests, friends} = buildFriendsSnapshot(uid);
+  res.json({
+    incoming: incomingRequests,
+    outgoing: outgoingRequests,
+    incomingRequests,
+    outgoingRequests,
+    friends,
+    pendingCount: incomingRequests.length,
+  });
 });
 
 app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res) => {
@@ -1630,7 +1659,7 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
   if (!store.friendRequests) store.friendRequests = [];
 
   const reversePending = store.friendRequests.find(
-    (r) => r.status === 'pending' && r.fromUserId === targetUserId && r.toUserId === uid,
+    (r) => isRequestPending(r) && r.fromUserId === targetUserId && r.toUserId === uid,
   );
   if (reversePending) {
     reversePending.status = 'accepted';
@@ -1654,7 +1683,7 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
   }
 
   const existingOutgoing = store.friendRequests.find(
-    (r) => r.status === 'pending' && r.fromUserId === uid && r.toUserId === targetUserId,
+    (r) => isRequestPending(r) && r.fromUserId === uid && r.toUserId === targetUserId,
   );
   if (existingOutgoing) {
     res.json({status: 'pending', request: toFriendRequestDto(existingOutgoing, uid), ...buildFriendsSnapshot(uid)});
@@ -1685,20 +1714,41 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
 app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res) => {
   await ensureLoadedFromSupabase(true);
   const uid = req.userId!;
-  const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
+  const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+  const bodyFromUserId = typeof req.body?.fromUserId === 'string' ? req.body.fromUserId.trim() : '';
+  const bodyToUserId = typeof req.body?.toUserId === 'string' ? req.body.toUserId.trim() : '';
   const action = req.body?.action;
-  if (!requestId || (action !== 'accept' && action !== 'decline' && action !== 'cancel')) {
+  if (
+    (!requestId && !bodyFromUserId && !bodyToUserId) ||
+    (action !== 'accept' && action !== 'decline' && action !== 'cancel')
+  ) {
     res.status(400).json({error: 'Invalid request response payload'});
     return;
   }
-  const request = (store.friendRequests || []).find((r) => r.id === requestId);
+
+  const allRequests = store.friendRequests || [];
+  let request = requestId ? allRequests.find((r) => r.id === requestId) : undefined;
+
+  // Fallback flexible matching by sender/recipient pair (handles temp IDs or serverless races)
+  if (!request && action === 'cancel' && (bodyToUserId || requestId.startsWith('temp-'))) {
+    const targetId = bodyToUserId || requestId.replace(/^temp-/, '');
+    request = allRequests.find(
+      (r) => isRequestPending(r) && r.fromUserId === uid && r.toUserId === targetId,
+    );
+  }
+  if (!request && (action === 'accept' || action === 'decline') && bodyFromUserId) {
+    request =
+      allRequests.find((r) => isRequestPending(r) && r.fromUserId === bodyFromUserId && r.toUserId === uid) ||
+      allRequests.find((r) => r.fromUserId === bodyFromUserId && r.toUserId === uid);
+  }
+
   if (!request) {
     res.status(404).json({error: 'Pending friend request not found'});
     return;
   }
   if (request.status === 'accepted' && action === 'accept') {
-    const fromUser = store.users.find((u) => u.id === request.fromUserId);
-    const toUser = store.users.find((u) => u.id === request.toUserId);
+    const fromUser = store.users.find((u) => u.id === request!.fromUserId);
+    const toUser = store.users.find((u) => u.id === request!.toUserId);
     if (fromUser && toUser && (request.toUserId === uid || request.fromUserId === uid)) {
       if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
       if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
@@ -1715,7 +1765,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
       return;
     }
   }
-  if (request.status !== 'pending') {
+  if (!isRequestPending(request)) {
     if (action === 'decline' || action === 'cancel') {
       res.json({ok: true, status: action === 'cancel' ? 'cancelled' : 'declined', ...buildFriendsSnapshot(uid)});
       return;

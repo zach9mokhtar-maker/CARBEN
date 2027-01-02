@@ -448,7 +448,12 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
     }
 
     try {
-      const res = await api.respondToFriendRequest(requestId, action);
+      const targetMeta = userId
+        ? action === 'cancel'
+          ? {toUserId: userId}
+          : {fromUserId: userId}
+        : undefined;
+      const res = await api.respondToFriendRequest(requestId, action, targetMeta);
       if (res.incomingRequests || res.outgoingRequests || res.friends) {
         onFriendSnapshotUpdated?.(res);
       }
