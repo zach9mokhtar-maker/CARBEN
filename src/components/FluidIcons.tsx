@@ -5,26 +5,34 @@ interface FluidIconProps {
   className?: string;
 }
 
-export const FluidContactsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-[21px] w-[21px]'}) => (
-  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-    <circle
-      cx="12"
-      cy="8.2"
-      r="4.1"
+export const FluidContactsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-5 w-5'}) => (
+  <svg
+    viewBox="0 0 24 24"
+    width="20"
+    height="20"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={active ? 1.75 : 1.6}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <rect
+      x="3.5"
+      y="3"
+      width="17"
+      height="18"
+      rx="5"
       fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={active ? 1.4 : 1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      fillOpacity={active ? 0.14 : 0}
     />
+    <circle cx="12" cy="9.5" r="2.6" fill={active ? 'currentColor' : 'none'} />
     <path
-      d="M4.6 19.3C5.3 15.6 8.3 13.8 12 13.8C15.7 13.8 18.7 15.6 19.4 19.3C19.6 20.1 19 20.8 18.1 20.8H5.9C5 20.8 4.4 20.1 4.6 19.3Z"
+      d="M7.5 17.2c.9-2.2 3.1-3.2 4.5-3.2s3.6 1 4.5 3.2"
       fill={active ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={active ? 1.4 : 1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
     />
+    <path d="M6.5 7.5h1M6.5 12h1M6.5 16.5h1" opacity="0.65" />
   </svg>
 );
 
@@ -121,9 +129,16 @@ export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, classN
     className={className}
     aria-hidden="true"
   >
-    <rect x="2.5" y="6" width="13.5" height="12" rx="4" fill={active ? 'currentColor' : 'none'} />
+    <rect x="2.5" y="5.5" width="13.5" height="13" rx="4.5" fill={active ? 'currentColor' : 'none'} />
+    <circle
+      cx="9.25"
+      cy="12"
+      r="2.2"
+      fill={active ? 'var(--corben-bubble-dot, #f5ebca)' : 'none'}
+      stroke={active ? 'none' : 'currentColor'}
+    />
     <path
-      d="M16 10.2l3.8-2.3c.8-.5 1.7.1 1.7 1v6.2c0 .9-.9 1.5-1.7 1L16 13.8"
+      d="M16 10.2l3.7-2.2c.9-.5 1.8.1 1.8 1.1v5.8c0 1-.9 1.6-1.8 1.1L16 13.8"
       fill={active ? 'currentColor' : 'none'}
     />
   </svg>
