@@ -3496,6 +3496,7 @@ export default function App() {
             currentUser={currentUser}
             lang={lang}
             isRtl={isRtl}
+            isDark={isDark}
             t={t}
             onStoriesChanged={handleStoriesChanged}
             onStoryDeleted={handleStoryDeleted}
