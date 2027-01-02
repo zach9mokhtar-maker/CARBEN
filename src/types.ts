@@ -30,6 +30,7 @@ export interface PublicUser {
   showLastSeen?: boolean;
   showOnline?: boolean;
   showPhoneNumber?: boolean;
+  onlyFriendsCanMessage?: boolean;
   presenceStatus?: PresenceStatus;
 }
 

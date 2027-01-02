@@ -108,6 +108,57 @@ function getPooledVoiceAudioElement(poolKey: string, url?: string): HTMLAudioEle
   return el;
 }
 
+function sniffAudioMime(buffer: ArrayBuffer, declaredMime?: string): string {
+  const bytes = new Uint8Array(buffer);
+  if (
+    bytes.length >= 8 &&
+    bytes[4] === 0x66 && // f
+    bytes[5] === 0x74 && // t
+    bytes[6] === 0x79 && // y
+    bytes[7] === 0x70    // p
+  ) {
+    return 'audio/mp4';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return 'audio/webm';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x4f && // O
+    bytes[1] === 0x67 && // g
+    bytes[2] === 0x67 && // g
+    bytes[3] === 0x53    // S
+  ) {
+    return 'audio/ogg';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46    // F
+  ) {
+    return 'audio/wav';
+  }
+  if (
+    bytes.length >= 3 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+      (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))
+  ) {
+    return 'audio/mpeg';
+  }
+  const clean = (declaredMime || '').split(';', 1)[0].trim().toLowerCase();
+  if (clean === 'audio/x-m4a') return 'audio/mp4';
+  if (clean.startsWith('audio/')) return clean;
+  return 'audio/mp4';
+}
+
 function preloadVoiceBlobUrl(
   poolKey: string,
   keys: Array<string | undefined>,
@@ -134,19 +185,20 @@ function preloadVoiceBlobUrl(
           cacheLocalAudioBuffer(keys, buf);
           const comma = sourceUrl.indexOf(',');
           const header = comma > 5 ? sourceUrl.slice(5, comma) : '';
-          const mime = (header.split(';', 1)[0] || mimeType || 'audio/mp4').trim().toLowerCase();
+          const declared = header.split(';', 1)[0] || mimeType;
+          const mime = sniffAudioMime(buf, declared);
           blobUrl = URL.createObjectURL(new Blob([buf], {type: mime}));
         }
       } else {
         const safe = safeUrl(sourceUrl);
         if (safe) {
-          const res = await fetch(safe);
-          if (res.ok) {
-            const buf = await res.arrayBuffer();
+          const blob = await fetch(safe).then((r) => (r.ok ? r.blob() : null));
+          if (blob && blob.size > 0) {
+            const buf = await blob.arrayBuffer();
             if (buf.byteLength > 0) {
               cacheLocalAudioBuffer(keys, buf);
-              const contentType = res.headers.get('content-type') || mimeType || 'audio/mp4';
-              blobUrl = URL.createObjectURL(new Blob([buf], {type: contentType}));
+              const sniffed = sniffAudioMime(buf, blob.type || mimeType);
+              blobUrl = URL.createObjectURL(new Blob([buf], {type: sniffed}));
             }
           }
         }
@@ -228,9 +280,10 @@ function dataUrlToBlobUrl(dataUrl: string, fallbackMime?: string): string | null
     const comma = dataUrl.indexOf(',');
     if (comma < 0) return null;
     const header = dataUrl.slice(5, comma);
-    const mime = (header.split(';', 1)[0] || fallbackMime || 'audio/webm').trim().toLowerCase();
+    const declared = header.split(';', 1)[0] || fallbackMime || 'audio/mp4';
     const buf = dataUrlToArrayBuffer(dataUrl);
     if (!buf) return null;
+    const mime = sniffAudioMime(buf, declared);
     return URL.createObjectURL(new Blob([buf], {type: mime}));
   } catch {
     return null;
@@ -697,7 +750,63 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
           setPlaying(true);
         }
       })
-      .catch(() => {
+      .catch(async () => {
+        if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
+        // Retry by fetching into a fresh local Blob URL with sniffed MIME type, then explicit audio/mp4 fallback for iOS Safari
+        try {
+          let rawBuf: ArrayBuffer | null = cacheKeys.map((k) => (k ? localAudioArrayBufferCache.get(k) : undefined)).find(Boolean) || null;
+          let fetchedMime = attachment.mimeType;
+          if (!rawBuf) {
+            if (sourceUrl.startsWith('data:audio/')) {
+              rawBuf = dataUrlToArrayBuffer(sourceUrl);
+              const comma = sourceUrl.indexOf(',');
+              if (comma > 5) fetchedMime = sourceUrl.slice(5, comma).split(';', 1)[0] || fetchedMime;
+            } else {
+              const safe = safeUrl(sourceUrl);
+              if (safe) {
+                const fetchedBlob = await fetch(safe).then((r) => (r.ok ? r.blob() : null));
+                if (fetchedBlob && fetchedBlob.size > 0) {
+                  fetchedMime = fetchedBlob.type || fetchedMime;
+                  rawBuf = await fetchedBlob.arrayBuffer();
+                }
+              }
+            }
+          }
+          if (rawBuf && rawBuf.byteLength > 0 && !unmountedRef.current && activeVoiceStopFn === pauseThisBubble) {
+            cacheLocalAudioBuffer(cacheKeys, rawBuf);
+            const primaryMime = sniffAudioMime(rawBuf, fetchedMime);
+            const candidateMimes = primaryMime === 'audio/mp4' ? ['audio/mp4'] : [primaryMime, 'audio/mp4'];
+            for (const candidateMime of candidateMimes) {
+              if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
+              const retryBlobUrl = URL.createObjectURL(new Blob([rawBuf], {type: candidateMime}));
+              const el = getPooledVoiceAudioElement(poolKey, retryBlobUrl);
+              attachAudioListeners(el);
+              el.muted = false;
+              el.volume = 1;
+              el.playbackRate = rateRef.current;
+              if (startOffset > 0 && Number.isFinite(startOffset)) {
+                try {
+                  el.currentTime = startOffset;
+                } catch {
+                  // ignore
+                }
+              }
+              try {
+                await el.play();
+                cacheLocalMediaUrl(cacheKeys, retryBlobUrl);
+                usingFallbackRef.current = true;
+                playingRef.current = true;
+                setPlaying(true);
+                return;
+              } catch {
+                URL.revokeObjectURL(retryBlobUrl);
+              }
+            }
+          }
+        } catch {
+          // continue to Web Audio fallback
+        }
+
         if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
         playingRef.current = false;
         setPlaying(false);
@@ -2054,18 +2163,35 @@ export const ConversationView = React.memo(({
       setError(t.fileTooLarge);
       return false;
     }
-    const normalizedMimeType = mimeType.split(';', 1)[0].toLowerCase();
+    const rawArrayBuffer = await blob.arrayBuffer().catch(() => null);
+    const declaredMime = (blob.type || mimeType || '').split(';', 1)[0].trim().toLowerCase();
+    const normalizedMimeType = rawArrayBuffer
+      ? sniffAudioMime(rawArrayBuffer, declaredMime)
+      : (declaredMime === 'audio/x-m4a' ? 'audio/mp4' : declaredMime || 'audio/mp4');
     if (!normalizedMimeType.startsWith('audio/')) {
       setError('Voice recordings must use an audio MIME type');
       return false;
     }
 
+    const typedBlob = rawArrayBuffer
+      ? new Blob([rawArrayBuffer], {type: normalizedMimeType})
+      : (blob.type === normalizedMimeType ? blob : new Blob([blob], {type: normalizedMimeType}));
+
     setError(null);
-    const name = normalizedMimeType === 'audio/mp4' ? 'voice-message.m4a' : 'voice-message.webm';
+    const name = normalizedMimeType === 'audio/mp4'
+      ? 'voice-message.m4a'
+      : normalizedMimeType === 'audio/ogg'
+        ? 'voice-message.ogg'
+        : normalizedMimeType === 'audio/mpeg'
+          ? 'voice-message.mp3'
+          : 'voice-message.webm';
     const optimisticId = crypto.randomUUID();
     const replyId = replyTo?.id;
-    const optimisticObjectUrl = URL.createObjectURL(blob);
+    const optimisticObjectUrl = URL.createObjectURL(typedBlob);
     cacheLocalMediaUrl([optimisticId, optimisticObjectUrl], optimisticObjectUrl);
+    if (rawArrayBuffer) {
+      cacheLocalAudioBuffer([optimisticId, optimisticObjectUrl], rawArrayBuffer);
+    }
 
     const optimisticMessage: Message = {
       id: optimisticId,
@@ -2076,7 +2202,7 @@ export const ConversationView = React.memo(({
         id: optimisticId,
         name,
         mimeType: normalizedMimeType,
-        size: blob.size,
+        size: typedBlob.size,
         url: optimisticObjectUrl,
         kind: 'audio',
       },
@@ -2095,13 +2221,7 @@ export const ConversationView = React.memo(({
 
     void (async () => {
       try {
-        const [rawArrayBuffer, base64] = await Promise.all([
-          blob.arrayBuffer().catch(() => null),
-          blobToBase64(blob),
-        ]);
-        if (rawArrayBuffer) {
-          cacheLocalAudioBuffer([optimisticId, optimisticObjectUrl], rawArrayBuffer);
-        }
+        const base64 = await blobToBase64(typedBlob);
         const audioDataUrl = `data:${normalizedMimeType};base64,${base64}`;
         const {message} = await api.sendMessage(conversation.id, {
           audioDataUrl,

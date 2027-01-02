@@ -120,6 +120,8 @@ const PeopleSearchRow = memo<{
 }>(({user: u, isBusy, isRtl, t, onOpenProfile, onStartChat, onClose, onSendRequest, onRespond}) => {
   const status = u.friendStatus || (u.isContact ? 'friends' : 'none');
   const pendingLabel = isRtl ? 'تم الإرسال' : t.pending;
+  const canMessageDirectly = status === 'friends' || u.onlyFriendsCanMessage !== true;
+  const messageLabel = isRtl ? 'محادثة' : 'Message';
   return (
     <div className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -131,7 +133,7 @@ const PeopleSearchRow = memo<{
           <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}</div>
         </div>
       </div>
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
         {status === 'friends' ? (
           <button
             type="button"
@@ -142,17 +144,39 @@ const PeopleSearchRow = memo<{
             <span>{t.startChat}</span>
           </button>
         ) : status === 'outgoing' ? (
-          <span className="h-9 px-3.5 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
-            <Clock className="w-3.5 h-3.5 shrink-0" />
-            <span>{pendingLabel}</span>
-          </span>
+          <>
+            {canMessageDirectly && (
+              <button
+                type="button"
+                onClick={() => { onStartChat(u); onClose(); }}
+                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+              >
+                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
+                <span>{messageLabel}</span>
+              </button>
+            )}
+            <span className="h-9 px-3 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>{pendingLabel}</span>
+            </span>
+          </>
         ) : status === 'incoming' && u.pendingRequestId ? (
           <>
+            {canMessageDirectly && (
+              <button
+                type="button"
+                onClick={() => { onStartChat(u); onClose(); }}
+                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+                aria-label={messageLabel}
+              >
+                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
+              </button>
+            )}
             <button
               type="button"
               disabled={isBusy}
               onClick={() => onRespond(u.pendingRequestId!, 'accept', u.id)}
-              className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
+              className="corben-nav-active corben-action-tap h-9 px-3 rounded-2xl text-xs font-bold disabled:opacity-50"
             >
               {t.acceptRequest}
             </button>
@@ -166,15 +190,27 @@ const PeopleSearchRow = memo<{
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => onSendRequest(u)}
-            className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
-          >
-            <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
-            <span>{t.addFriend}</span>
-          </button>
+          <>
+            {canMessageDirectly && (
+              <button
+                type="button"
+                onClick={() => { onStartChat(u); onClose(); }}
+                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+              >
+                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
+                <span>{messageLabel}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onSendRequest(u)}
+              className="corben-nav-active corben-action-tap h-9 px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
+            >
+              <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
+              <span>{t.addFriend}</span>
+            </button>
+          </>
         )}
       </div>
     </div>
@@ -1701,7 +1737,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     localStorage.setItem(key, String(value));
   };
 
-  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean; showPhoneNumber?: boolean; presenceStatus?: PresenceStatus}) => {
+  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean; showPhoneNumber?: boolean; onlyFriendsCanMessage?: boolean; presenceStatus?: PresenceStatus}) => {
     const prevUser = user;
     setPrivacyBusy(true);
     setSettingsError('');
@@ -1902,6 +1938,8 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
               <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Eye className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار حالة الاتصال' : 'Show online status'}</span>{toggle(user.showOnline !== false, () => void updatePrivacy({showOnline: user.showOnline === false}), 'Show online status')}</div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><Phone className="h-4 w-4 opacity-65" />{isRtl ? 'إظهار رقم الهاتف للآخرين' : 'Show phone number to others'}</span>{toggle(user.showPhoneNumber === true, () => void updatePrivacy({showPhoneNumber: user.showPhoneNumber !== true}), isRtl ? 'إظهار رقم الهاتف للآخرين' : 'Show phone number to others')}</div>
+              <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
+              <div className={`${itemClass} justify-between`}><span className="flex items-center gap-3 text-sm font-medium"><ShieldCheck className="h-4 w-4 opacity-65" />{isRtl ? 'السماح بالرسائل من الأصدقاء فقط' : 'Only friends can message me'}</span>{toggle(user.onlyFriendsCanMessage === true, () => void updatePrivacy({onlyFriendsCanMessage: user.onlyFriendsCanMessage !== true}), isRtl ? 'السماح بالرسائل من الأصدقاء فقط' : 'Only friends can message me')}</div>
               <div className="border-t border-[#1f2c56]/[0.08] dark:border-white/10" />
               <div className="space-y-2.5 px-4 py-3.5">
                 <p className="flex items-center gap-2 text-sm font-semibold"><KeyRound className="h-4 w-4 opacity-65" />{isRtl ? 'تغيير كلمة المرور' : 'Change password'}</p>

@@ -42,6 +42,9 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {ext: '.xlsx', inlineSafe: false},
   'audio/mpeg': {ext: '.mp3', inlineSafe: false},
   'audio/mp4': {ext: '.m4a', inlineSafe: true},
+  'audio/x-m4a': {ext: '.m4a', inlineSafe: true},
+  'audio/aac': {ext: '.aac', inlineSafe: true},
+  'audio/3gpp': {ext: '.3gp', inlineSafe: true},
   'audio/webm': {ext: '.webm', inlineSafe: true},
   'audio/ogg': {ext: '.ogg', inlineSafe: false},
   'audio/wav': {ext: '.wav', inlineSafe: false},
@@ -92,6 +95,7 @@ interface StoredUser {
   showLastSeen?: boolean;
   showOnline?: boolean;
   showPhoneNumber?: boolean;
+  onlyFriendsCanMessage?: boolean;
   presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
@@ -781,6 +785,7 @@ function sanitizeUser(u: StoredUser, viewerId?: string) {
     showLastSeen: u.showLastSeen !== false,
     showOnline: u.showOnline !== false,
     showPhoneNumber,
+    onlyFriendsCanMessage: u.onlyFriendsCanMessage === true,
     presenceStatus: u.presenceStatus || 'available',
   };
 }
@@ -1351,6 +1356,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
   if (typeof req.body?.showPhoneNumber === 'boolean') user.showPhoneNumber = req.body.showPhoneNumber;
+  if (typeof req.body?.onlyFriendsCanMessage === 'boolean') user.onlyFriendsCanMessage = req.body.onlyFriendsCanMessage;
   const rawPresenceStatus = req.body?.presenceStatus;
   if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
     user.presenceStatus = rawPresenceStatus;
@@ -1368,7 +1374,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   if (typeof language === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(language)) {
     user.language = language;
   }
-  scheduleSave();
+  scheduleSave(true);
   if (!(await persistChanges(res))) return;
   broadcastPresence(user.id);
   res.json({user: toPublicUser(user, user.id)});
@@ -2185,7 +2191,7 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
   res.json({ok: true, action, updatedIds, skippedIds});
 });
 
-app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {targetUserId} = req.body || {};
   if (typeof targetUserId !== 'string' || targetUserId === uid) {
@@ -2209,13 +2215,25 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
     (c) => !c.deleted && c.type === 'group' && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
   );
   const isKnown = getVisibleKnownIds(user).has(targetUserId);
-  if (!existing && !isKnown && !sharesGroup) {
-    res.status(403).json({error: 'Send a friend request first to start a private chat.'});
+  if (!existing && !isKnown && !sharesGroup && target.onlyFriendsCanMessage === true) {
+    const isAr = (user.language || 'ar').startsWith('ar');
+    res.status(403).json({
+      error: isAr
+        ? 'هذا المستخدم يسمح بالرسائل من الأصدقاء فقط. أرسل طلب صداقة أولاً.'
+        : 'This user only accepts messages from friends. Send a friend request first.',
+    });
     return;
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
   if (created) {
     scheduleSave(true);
+    try {
+      await flushSaveToSupabase();
+    } catch (error) {
+      console.error('Could not persist direct conversation:', error);
+      res.status(503).json({error: 'Could not start conversation. Please retry.'});
+      return;
+    }
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
     sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, targetUserId)});
   }
@@ -2433,10 +2451,9 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     const dataUrlMatch = typeof audioDataUrl === 'string'
       ? audioDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i)
       : null;
-    const mimeType = dataUrlMatch?.[1].toLowerCase();
+    const rawDeclaredMime = dataUrlMatch?.[1].toLowerCase();
     const audioBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
-    const allowed = mimeType ? ALLOWED_UPLOAD_TYPES[mimeType] : undefined;
-    if (!dataUrlMatch || !mimeType?.startsWith('audio/') || !allowed || !audioBytes ||
+    if (!dataUrlMatch || !rawDeclaredMime?.startsWith('audio/') || !audioBytes ||
         audioBytes.length === 0 || audioBytes.toString('base64') !== dataUrlMatch[2] || attachmentId !== undefined) {
       res.status(400).json({error: 'Invalid audio attachment'});
       return;
@@ -2445,12 +2462,31 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
       res.status(413).json({error: 'Audio attachment must be 5 MB or smaller'});
       return;
     }
+    // Preserve true recorded MIME type by inspecting magic bytes so iOS MP4 audio never gets labeled as audio/webm
+    let sniffedMime = rawDeclaredMime === 'audio/x-m4a' ? 'audio/mp4' : rawDeclaredMime;
+    if (audioBytes.length >= 8 && audioBytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+      sniffedMime = 'audio/mp4';
+    } else if (audioBytes.length >= 4 && audioBytes[0] === 0x1a && audioBytes[1] === 0x45 && audioBytes[2] === 0xdf && audioBytes[3] === 0xa3) {
+      sniffedMime = 'audio/webm';
+    } else if (audioBytes.length >= 4 && audioBytes.subarray(0, 4).toString('ascii') === 'OggS') {
+      sniffedMime = 'audio/ogg';
+    } else if (audioBytes.length >= 4 && audioBytes.subarray(0, 4).toString('ascii') === 'RIFF') {
+      sniffedMime = 'audio/wav';
+    }
+    const allowed = ALLOWED_UPLOAD_TYPES[sniffedMime];
+    if (!allowed) {
+      res.status(400).json({error: 'Invalid audio attachment'});
+      return;
+    }
+    const normalizedDataUrl = sniffedMime === rawDeclaredMime
+      ? audioDataUrl
+      : `data:${sniffedMime};base64,${dataUrlMatch[2]}`;
     attachment = {
       id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
       name: `voice-message${allowed.ext}`,
-      mimeType,
+      mimeType: sniffedMime,
       size: audioBytes.length,
-      url: audioDataUrl,
+      url: normalizedDataUrl,
       kind: 'audio',
     };
   }
@@ -2814,6 +2850,7 @@ app.get('/api/uploads/:id', (req, res) => {
   }
   const allowed = ALLOWED_UPLOAD_TYPES[meta.mimeType];
   res.setHeader('Content-Type', meta.mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader(
     'Content-Disposition',

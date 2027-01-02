@@ -136,6 +136,7 @@ function samePublicUser(left: PublicUser, right: PublicUser): boolean {
     left.isContact === right.isContact && left.contactName === right.contactName &&
     left.isSyncedContact === right.isSyncedContact && left.showLastSeen === right.showLastSeen &&
     left.showOnline === right.showOnline && left.showPhoneNumber === right.showPhoneNumber &&
+    left.onlyFriendsCanMessage === right.onlyFriendsCanMessage &&
     left.presenceStatus === right.presenceStatus;
 }
 
