@@ -175,6 +175,14 @@ const AR_STRINGS = {
   fileTooLarge: 'حجم الملف يتجاوز الحد الأقصى (5 ميجابايت).',
   sendSharedContent: 'إرسال المحتوى المشارك إلى محادثة',
   selectChatToShare: 'اختر المحادثة لإرسال المحتوى إليها',
+  viewedBy: 'مشاهدة',
+  noViewersYet: 'لا توجد مشاهدات بعد',
+  done: 'تم',
+  replyToStatus: 'الرد على الحالة...',
+  sending: 'جارٍ الإرسال...',
+  lastSeen: 'آخر ظهور',
+  videoTooLarge: 'الفيديو أكبر من 50 ميجابايت.',
+  storyMediaTooLarge: 'اختر صورة حتى 5 ميجابايت أو فيديو MP4/WebM/MOV حتى 50 ميجابايت.',
 };
 
 export type TranslationKeys = typeof AR_STRINGS;
@@ -294,6 +302,14 @@ const EN_STRINGS: TranslationKeys = {
   fileTooLarge: 'File exceeds the 5 MB limit.',
   sendSharedContent: 'Send shared content to a chat',
   selectChatToShare: 'Choose a chat to send to',
+  viewedBy: 'Viewed by',
+  noViewersYet: 'No viewers yet',
+  done: 'Done',
+  replyToStatus: 'Reply to status…',
+  sending: 'Sending…',
+  lastSeen: 'Last seen',
+  videoTooLarge: 'Video exceeds the 50 MB limit.',
+  storyMediaTooLarge: 'Choose an image up to 5 MB or an MP4/WebM/MOV video up to 50 MB.',
 };
 
 const FR_OVERRIDES: Partial<TranslationKeys> = {
@@ -320,6 +336,14 @@ const FR_OVERRIDES: Partial<TranslationKeys> = {
   messagePlaceholder: 'Écrire un message...',
   noChatsTitle: 'Aucune conversation',
   findPeople: 'Trouver des personnes',
+  viewedBy: 'Vu par',
+  noViewersYet: 'Aucune vue pour le moment',
+  done: 'Terminé',
+  replyToStatus: 'Répondre au statut…',
+  sending: 'Envoi…',
+  lastSeen: 'Vu dernièrement',
+  videoTooLarge: 'La vidéo dépasse la limite de 50 Mo.',
+  storyMediaTooLarge: 'Choisissez une image jusqu’à 5 Mo ou une vidéo MP4/WebM/MOV jusqu’à 50 Mo.',
 };
 
 const ES_OVERRIDES: Partial<TranslationKeys> = {
@@ -346,6 +370,14 @@ const ES_OVERRIDES: Partial<TranslationKeys> = {
   messagePlaceholder: 'Escribe un mensaje...',
   noChatsTitle: 'Aún no hay chats',
   findPeople: 'Buscar personas',
+  viewedBy: 'Visto por',
+  noViewersYet: 'Aún sin visualizaciones',
+  done: 'Listo',
+  replyToStatus: 'Responder al estado…',
+  sending: 'Enviando…',
+  lastSeen: 'Última vez',
+  videoTooLarge: 'El video supera el límite de 50 MB.',
+  storyMediaTooLarge: 'Elige una imagen de hasta 5 MB o un video MP4/WebM/MOV de hasta 50 MB.',
 };
 
 const TR_OVERRIDES: Partial<TranslationKeys> = {
@@ -372,6 +404,14 @@ const TR_OVERRIDES: Partial<TranslationKeys> = {
   messagePlaceholder: 'Mesaj yazın...',
   noChatsTitle: 'Henüz sohbet yok',
   findPeople: 'Kişi Bul',
+  viewedBy: 'Görüntüleyenler',
+  noViewersYet: 'Henüz görüntüleyen yok',
+  done: 'Tamam',
+  replyToStatus: 'Duruma yanıt ver…',
+  sending: 'Gönderiliyor…',
+  lastSeen: 'Son görülme',
+  videoTooLarge: 'Video 50 MB sınırını aşıyor.',
+  storyMediaTooLarge: 'En fazla 5 MB görsel veya 50 MB MP4/WebM/MOV video seçin.',
 };
 
 const DE_OVERRIDES: Partial<TranslationKeys> = {
@@ -398,7 +438,88 @@ const DE_OVERRIDES: Partial<TranslationKeys> = {
   messagePlaceholder: 'Nachricht schreiben...',
   noChatsTitle: 'Noch keine Chats',
   findPeople: 'Personen suchen',
+  viewedBy: 'Gesehen von',
+  noViewersYet: 'Noch keine Aufrufe',
+  done: 'Fertig',
+  replyToStatus: 'Auf Status antworten…',
+  sending: 'Wird gesendet…',
+  lastSeen: 'Zuletzt gesehen',
+  videoTooLarge: 'Video überschreitet das Limit von 50 MB.',
+  storyMediaTooLarge: 'Wähle ein Bild bis 5 MB oder ein MP4/WebM/MOV-Video bis 50 MB.',
 };
+
+const LOCALE_BY_LANG: Record<string, string> = {
+  ar: 'ar-EG',
+  en: 'en-US',
+  fr: 'fr-FR',
+  es: 'es-ES',
+  de: 'de-DE',
+  tr: 'tr-TR',
+  fa: 'fa-IR',
+  ur: 'ur-PK',
+  ru: 'ru-RU',
+  zh: 'zh-CN',
+  ja: 'ja-JP',
+  ko: 'ko-KR',
+  it: 'it-IT',
+  pt: 'pt-BR',
+  nl: 'nl-NL',
+  hi: 'hi-IN',
+  id: 'id-ID',
+  ms: 'ms-MY',
+  he: 'he-IL',
+};
+
+const VIEWED_BY_BY_LANG: Record<string, string> = {
+  ar: 'مشاهدة',
+  en: 'Viewed by',
+  fr: 'Vu par',
+  es: 'Visto por',
+  de: 'Gesehen von',
+  tr: 'Görüntüleyenler',
+  fa: 'مشاهده شده توسط',
+  ur: 'دیکھا گیا',
+  ru: 'Просмотрено',
+  zh: '已查看',
+  ja: '閲覧者',
+  ko: '조회함',
+  it: 'Visto da',
+  pt: 'Visualizado por',
+  nl: 'Bekeken door',
+  hi: 'देखा गया',
+  id: 'Dilihat oleh',
+  ms: 'Dilihat oleh',
+  he: 'נצפה על ידי',
+};
+
+export function getLocale(code: string): string {
+  return LOCALE_BY_LANG[code] || 'en-US';
+}
+
+export function formatAppTime(ts: number, lang: string): string {
+  const locale = getLocale(lang);
+  return new Date(ts).toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function formatAppDateTime(
+  ts: number,
+  lang: string,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  const locale = getLocale(lang);
+  return new Date(ts).toLocaleString(
+    locale,
+    options || {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      hour12: true,
+    },
+  );
+}
 
 export function getLanguageOption(code: string): LanguageOption {
   return SUPPORTED_LANGUAGES.find((l) => l.code === code) || SUPPORTED_LANGUAGES[0];
@@ -437,5 +558,9 @@ export function getStrings(code: string): TranslationKeys {
           : ['fa', 'ur', 'he'].includes(code)
             ? AR_STRINGS
             : EN_STRINGS;
-  return {...strings, tagline: taglineByLanguage[code] || strings.tagline};
+  return {
+    ...strings,
+    tagline: taglineByLanguage[code] || strings.tagline,
+    viewedBy: VIEWED_BY_BY_LANG[code] || strings.viewedBy,
+  };
 }

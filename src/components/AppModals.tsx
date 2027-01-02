@@ -32,7 +32,7 @@ import {
 import {api} from '../api';
 import {Avatar} from './Avatar';
 import {PWAInstallButton} from './PWAInstallButton';
-import type {TranslationKeys} from '../i18n';
+import {formatAppDateTime, type TranslationKeys} from '../i18n';
 import type {Attachment, CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 import {safeUrl} from '../utils/share';
 
@@ -666,6 +666,8 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
 interface ProfileViewerSheetProps {
   user: PublicUser;
   sharedMedia: Attachment[];
+  lang: string;
+  t: TranslationKeys;
   onClose: () => void;
   onMessage: () => void;
   onCall: (type: CallType) => void;
@@ -675,6 +677,8 @@ interface ProfileViewerSheetProps {
 export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
   user,
   sharedMedia,
+  lang,
+  t,
   onClose,
   onMessage,
   onCall,
@@ -719,10 +723,10 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
   };
 
   const status = profile.online
-    ? 'Online'
+    ? t.online
     : profile.lastSeen
-      ? `Last seen ${new Date(profile.lastSeen).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}`
-      : 'Offline';
+      ? `${t.lastSeen} ${formatAppDateTime(profile.lastSeen, lang, {dateStyle: 'medium', timeStyle: 'short', hour12: true})}`
+      : t.offline;
 
   return (
     <div className="fixed inset-0 z-[90] flex items-end justify-center bg-[#10182f]/45 p-0 backdrop-blur-md sm:items-center sm:p-4" onClick={onClose}>
@@ -774,13 +778,14 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
 /* -------------------- Call History Modal -------------------- */
 interface CallHistoryModalProps {
   open: boolean;
+  lang: string;
   t: TranslationKeys;
   onClose: () => void;
   onCall: (peer: PublicUser, type: CallType) => void;
   onOpenProfile: (user: PublicUser) => void;
 }
 
-export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onClose, onCall, onOpenProfile}) => {
+export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t, onClose, onCall, onOpenProfile}) => {
   const [calls, setCalls] = useState<CallLogEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -835,7 +840,7 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, t, onCl
                       ) : (
                         <PhoneOutgoing className="w-3.5 h-3.5 text-sky-500" />
                       )}
-                      <span>{new Date(c.startedAt).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})}</span>
+                      <span>{formatAppDateTime(c.startedAt, lang, {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true})}</span>
                       {c.durationSec > 0 && <span>· {c.durationSec}s</span>}
                     </div>
                   </div>

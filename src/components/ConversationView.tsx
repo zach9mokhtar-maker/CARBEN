@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import {api} from '../api';
 import {Avatar} from './Avatar';
-import type {TranslationKeys} from '../i18n';
+import {formatAppTime, type TranslationKeys} from '../i18n';
 import type {CallType, Conversation, Message, PublicUser, SharePayload} from '../types';
 import {safeUrl} from '../utils/share';
 
@@ -435,6 +435,7 @@ interface ConversationViewProps {
   messages: Message[];
   currentUser: PublicUser;
   typingUserIds: string[];
+  lang: string;
   isRtl: boolean;
   t: TranslationKeys;
   onBack: () => void;
@@ -448,10 +449,6 @@ interface ConversationViewProps {
   onOptimisticMessageDiscard: (conversationId: string, messageId: string) => void;
   onMessageUpdated: (msg: Message) => void;
   onDeleteMessage: (msgId: string, scope: 'me' | 'everyone') => void;
-}
-
-function formatTime(ts: number) {
-  return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 }
 
 function formatCallDuration(seconds: number) {
@@ -470,6 +467,7 @@ export const ConversationView = React.memo(({
   messages,
   currentUser,
   typingUserIds,
+  lang,
   isRtl,
   t,
   onBack,
@@ -962,7 +960,7 @@ export const ConversationView = React.memo(({
                   )}
 
                   <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums`}>
-                    <span>{formatTime(msg.createdAt)}</span>
+                    <span>{formatAppTime(msg.createdAt, lang)}</span>
                     {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
                     {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
                   </div>

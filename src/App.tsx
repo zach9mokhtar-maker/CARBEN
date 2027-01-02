@@ -6,7 +6,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ContactRound, Menu, MessageSquare, Pencil, PhoneCall, Search, Settings2, UserPlus, Users, X} from 'lucide-react';
 import {api, getAuthToken, setAuthToken} from './api';
-import {getLanguageOption, getStrings} from './i18n';
+import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
   ActiveCallState,
   CallType,
@@ -169,6 +169,7 @@ const ConversationListItem = React.memo(({
   conversation,
   selected,
   isDark,
+  lang,
   membersLabel,
   unreadCount,
   onSelect,
@@ -177,6 +178,7 @@ const ConversationListItem = React.memo(({
   conversation: Conversation;
   selected: boolean;
   isDark: boolean;
+  lang: string;
   membersLabel: string;
   unreadCount: number;
   onSelect: (conversation: Conversation) => void;
@@ -220,7 +222,7 @@ const ConversationListItem = React.memo(({
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
           <span className="font-bold text-[15px] truncate">{conversation.name}</span>
-          {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{new Date(conversation.lastMessage.createdAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span>}
+          {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>}
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">
           <span className="truncate text-xs opacity-65">{lastPreview}</span>
@@ -1364,12 +1366,19 @@ export default function App() {
       : [...previous, story].sort((left, right) => left.createdAt - right.createdAt));
     void loadStories();
   }, [loadStories]);
-  const handleLanguageChanged = useCallback(async (nextLang: string) => {
+  const applyLanguage = useCallback((nextLang: string) => {
+    const nextOption = getLanguageOption(nextLang);
+    document.documentElement.lang = nextOption.code;
+    document.documentElement.dir = nextOption.dir;
+    localStorage.setItem('corben_lang', nextLang);
     setLang(nextLang);
+  }, []);
+  const handleLanguageChanged = useCallback(async (nextLang: string) => {
+    applyLanguage(nextLang);
     if (!currentUser) return;
     const {user} = await api.updateProfile({language: nextLang});
     handleUserUpdated(user);
-  }, [currentUser, handleUserUpdated]);
+  }, [applyLanguage, currentUser, handleUserUpdated]);
   const handleStoryReply = useCallback((conversation: Conversation) => {
     setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
     void openConversation(conversation);
@@ -1405,7 +1414,7 @@ export default function App() {
         <LanguageModal
           open={showLanguage}
           currentLang={lang}
-          onSelect={setLang}
+          onSelect={applyLanguage}
           onClose={() => setShowLanguage(false)}
           t={t}
         />
@@ -1430,7 +1439,7 @@ export default function App() {
         <LanguageModal
           open={showLanguage}
           currentLang={lang}
-          onSelect={setLang}
+          onSelect={applyLanguage}
           onClose={() => setShowLanguage(false)}
           t={t}
         />
@@ -1560,7 +1569,9 @@ export default function App() {
           <StoriesBar
             stories={stories}
             currentUser={currentUser}
+            lang={lang}
             isRtl={isRtl}
+            t={t}
             onStoriesChanged={handleStoriesChanged}
             onStoryDeleted={handleStoryDeleted}
             onStoryDeleteFailed={handleStoryDeleteFailed}
@@ -1610,6 +1621,7 @@ export default function App() {
                     conversation={conv}
                     selected={conv.id === activeConvId}
                     isDark={isDark}
+                    lang={lang}
                     membersLabel={t.members}
                     unreadCount={conv.unreadCount}
                     onSelect={openConversation}
@@ -1698,6 +1710,7 @@ export default function App() {
             messages={messagesByConv[activeConv.id] || []}
             currentUser={currentUser}
             typingUserIds={typingByConv[activeConv.id] || []}
+            lang={lang}
             isRtl={isRtl}
             t={t}
             onBack={handleBackConversation}
@@ -1746,7 +1759,7 @@ export default function App() {
       <LanguageModal
         open={showLanguage}
         currentLang={lang}
-        onSelect={setLang}
+        onSelect={applyLanguage}
         onClose={() => setShowLanguage(false)}
         t={t}
       />
@@ -1806,6 +1819,7 @@ export default function App() {
 
       <CallHistoryModal
         open={showCallsHistory}
+        lang={lang}
         t={t}
         onClose={() => setShowCallsHistory(false)}
         onCall={(peer, type) => void startCallWithUser(peer, type)}
@@ -1832,6 +1846,8 @@ export default function App() {
         <ProfileViewerSheet
           user={profileViewer}
           sharedMedia={profileMedia}
+          lang={lang}
+          t={t}
           onClose={() => setProfileViewer(null)}
           onMessage={() => { const user = profileViewer; setProfileViewer(null); void startDirectWithUser(user); }}
           onCall={(type) => { const user = profileViewer; setProfileViewer(null); void startCallWithUser(user, type); }}

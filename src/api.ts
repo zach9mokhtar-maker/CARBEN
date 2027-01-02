@@ -248,5 +248,35 @@ export const api = {
       body: JSON.stringify({userId, text}),
     });
   },
+  createStoryUploadUrl(name: string, mimeType: string, size: number) {
+    return apiRequest<{
+      id: string;
+      uploadUrl: string;
+      publicUrl: string;
+      token?: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      storagePath: string;
+    }>('/api/stories/upload-url', {
+      method: 'POST',
+      body: JSON.stringify({name, mimeType, size}),
+    });
+  },
+  async uploadStoryVideoDirect(file: File): Promise<{id: string; url: string}> {
+    const mimeType = file.type || 'video/mp4';
+    const {id, uploadUrl, publicUrl} = await api.createStoryUploadUrl(file.name, mimeType, file.size);
+    const putRes = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': mimeType,
+      },
+      body: file,
+    });
+    if (!putRes.ok) {
+      throw new Error(`Video upload failed (HTTP ${putRes.status})`);
+    }
+    return {id, url: publicUrl};
+  },
 
 };

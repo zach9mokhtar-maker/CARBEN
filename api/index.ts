@@ -21,6 +21,8 @@ const DATA_DIR = path.resolve('/tmp', 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB exact limit
+const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct Supabase upload limit
+const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'stories';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, {recursive: true});
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, {recursive: true});
@@ -45,6 +47,7 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'audio/wav': {ext: '.wav', inlineSafe: false},
   'video/mp4': {ext: '.mp4', inlineSafe: false},
   'video/webm': {ext: '.webm', inlineSafe: false},
+  'video/quicktime': {ext: '.mov', inlineSafe: false},
 };
 
 type AuthMethod = 'phone' | 'email';
@@ -154,7 +157,7 @@ interface StoreData {
   calls: StoredCall[];
   stories?: StoredStory[];
   deletedStoryIds?: string[];
-  uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string}>;
+  uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string; url?: string; storagePath?: string}>;
   callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
 }
 
@@ -1491,6 +1494,13 @@ app.get('/api/uploads/:id', (req, res) => {
     res.status(404).json({error: 'File not found'});
     return;
   }
+  if (meta.url && SUPABASE_URL) {
+    const supabaseBase = SUPABASE_URL.replace(/\/+$/, '');
+    if (meta.url.startsWith(`${supabaseBase}/storage/v1/`)) {
+      res.redirect(302, meta.url);
+      return;
+    }
+  }
   const fullPath = path.resolve(UPLOADS_DIR, meta.fileName);
   if (!fullPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(fullPath)) {
     res.status(404).json({error: 'File missing'});
@@ -1557,6 +1567,92 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   res.json({stories});
 });
 
+app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {name, mimeType, size} = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || typeof mimeType !== 'string' || typeof size !== 'number' || !Number.isFinite(size)) {
+    res.status(400).json({error: 'Invalid story video upload payload'});
+    return;
+  }
+  const allowed = ALLOWED_UPLOAD_TYPES[mimeType];
+  if (!allowed || !mimeType.startsWith('video/')) {
+    res.status(400).json({error: 'Unsupported story video type'});
+    return;
+  }
+  const byteSize = Math.floor(size);
+  if (byteSize <= 0) {
+    res.status(400).json({error: 'Invalid video size'});
+    return;
+  }
+  if (byteSize > MAX_STORY_VIDEO_BYTES) {
+    res.status(413).json({error: 'Story video must be 50 MB or smaller'});
+    return;
+  }
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    res.status(503).json({error: 'Direct video storage is not configured on the server'});
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const safeName = sanitizeFileName(name);
+  const objectPath = `videos/${uid}/${id}${allowed.ext}`;
+  const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const encodedBucket = encodeURIComponent(SUPABASE_STORAGE_BUCKET);
+
+  try {
+    const signRes = await fetch(`${baseUrl}/storage/v1/object/upload/sign/${encodedBucket}/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    if (!signRes.ok) {
+      const errText = await signRes.text().catch(() => '');
+      console.error('Supabase signed upload URL error:', signRes.status, errText);
+      res.status(502).json({error: 'Could not prepare direct video upload'});
+      return;
+    }
+    const signData = (await signRes.json().catch(() => ({}))) as {url?: string; token?: string};
+    if (typeof signData.url !== 'string' || !signData.url) {
+      res.status(502).json({error: 'Invalid signed upload URL returned by storage'});
+      return;
+    }
+    const uploadUrl = signData.url.startsWith('http://') || signData.url.startsWith('https://')
+      ? signData.url
+      : `${baseUrl}/storage/v1${signData.url.startsWith('/') ? '' : '/'}${signData.url}`;
+    const publicUrl = `${baseUrl}/storage/v1/object/public/${encodedBucket}/${objectPath}`;
+
+    store.uploads[id] = {
+      name: safeName,
+      mimeType,
+      size: byteSize,
+      ownerId: uid,
+      fileName: `${id}${allowed.ext}`,
+      url: publicUrl,
+      storagePath: objectPath,
+    };
+    scheduleSave();
+    await flushSaveToSupabase();
+
+    res.status(201).json({
+      id,
+      uploadUrl,
+      token: signData.token,
+      publicUrl,
+      name: safeName,
+      mimeType,
+      size: byteSize,
+      storagePath: objectPath,
+    });
+  } catch (err) {
+    console.error('Could not create story upload URL:', err);
+    res.status(503).json({error: 'Could not persist story video upload metadata. Please retry.'});
+  }
+});
+
 app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9-]{36}$/i.test(req.body.clientId)
@@ -1601,9 +1697,21 @@ app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
       kind: 'image',
     };
   } else if (attachmentId) {
+    if (!store.uploads[attachmentId]) {
+      try {
+        await ensureLoaded();
+      } catch (error) {
+        console.error('Could not refresh upload metadata:', error);
+      }
+    }
     const meta = store.uploads[attachmentId];
     if (!meta || meta.ownerId !== uid || !(meta.mimeType.startsWith('image/') || meta.mimeType.startsWith('video/'))) {
       res.status(400).json({error: 'Story photo or video is invalid'});
+      return;
+    }
+    const maxBytes = meta.mimeType.startsWith('video/') ? MAX_STORY_VIDEO_BYTES : MAX_UPLOAD_BYTES;
+    if (meta.size > maxBytes) {
+      res.status(413).json({error: meta.mimeType.startsWith('video/') ? 'Story video must be 50 MB or smaller' : 'File must be 5 MB or smaller'});
       return;
     }
     const kind = meta.mimeType.startsWith('video/') ? 'video' : 'image';
@@ -1612,7 +1720,7 @@ app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
       name: meta.name,
       mimeType: meta.mimeType,
       size: meta.size,
-      url: `/api/uploads/${attachmentId}`,
+      url: meta.url || `/api/uploads/${attachmentId}`,
       kind,
     };
   }
