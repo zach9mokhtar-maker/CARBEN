@@ -6,11 +6,13 @@ import {
   CheckCheck,
   CheckCircle2,
   Copy,
+  CornerUpLeft,
   Download,
   FileText,
   Info,
   Paperclip,
   Pause,
+  Pencil,
   Play,
   Share2,
   Smile,
@@ -19,10 +21,7 @@ import {
 } from 'lucide-react';
 import {
   FluidCallsIcon,
-  FluidCopyIcon,
-  FluidEditIcon,
   FluidMicIcon,
-  FluidReplyIcon,
   FluidSendIcon,
   FluidShareIcon,
   FluidTrashAllIcon,
@@ -36,6 +35,7 @@ import {Avatar} from './Avatar';
 import {formatAppTime, type TranslationKeys} from '../i18n';
 import type {CallType, Conversation, Message, PublicUser, SharePayload} from '../types';
 import {safeUrl} from '../utils/share';
+import {useHorizontalDismiss, useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_CHAT_IMAGE_DIMENSION = 1280;
@@ -1404,9 +1404,24 @@ export const ConversationView = React.memo(({
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredMsgIdRef = useRef<string | null>(null);
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressClickUntilRef = useRef(0);
+
+  const swipeBack = useHorizontalDismiss<HTMLDivElement>({
+    isRtl,
+    enabled: !selectionMode && !contextMenu && !bulkDeleteConfirmOpen && !lightboxUrl,
+    edgeOnly: true,
+    edgeWidth: 44,
+    direction: 'back',
+    onComplete: onBack,
+  });
+
+  const bulkDeleteSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: bulkDeleteConfirmOpen,
+    onDismiss: () => setBulkDeleteConfirmOpen(false),
+  });
   const dragSelectRef = useRef<{
     active: boolean;
     mode: 'select' | 'deselect';
@@ -1582,11 +1597,53 @@ export const ConversationView = React.memo(({
     clearDragArm();
     dragArmOriginRef.current = {id: messageId, x: clientX, y: clientY};
     dragSelectRef.current.lastClientY = clientY;
-    dragArmTimerRef.current = setTimeout(() => {
-      dragArmTimerRef.current = null;
-      startDragSelect(messageId);
-    }, 120);
-  }, [clearDragArm, startDragSelect]);
+  }, [clearDragArm]);
+
+  const promoteLongPressToDrag = useCallback((messageId: string, clientX: number, clientY: number) => {
+    clearDragArm();
+    setContextMenu(null);
+    setContextDeleteExpanded(false);
+    dragSelectRef.current = {
+      active: true,
+      mode: 'select',
+      lastId: messageId,
+      lastClientY: clientY,
+    };
+    suppressClickUntilRef.current = Date.now() + 450;
+    setIsSwipeSelecting(true);
+    applySelectionRange(messageId, 'select', messageId);
+    if (autoScrollRafRef.current === null) {
+      autoScrollRafRef.current = requestAnimationFrame(runAutoScroll);
+    }
+    updateDragSelect(clientX, clientY);
+  }, [applySelectionRange, clearDragArm, runAutoScroll, updateDragSelect]);
+
+  // Attach a non-passive touchmove listener while in selection mode so dragging
+  // across ANY part of any message bubble locks vertical scroll on frame 1.
+  useEffect(() => {
+    if (!selectionMode) return;
+    const scroller = messagesScrollRef.current;
+    if (!scroller) return;
+    const onNativeTouchMove = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      if (!touch) return;
+      if (dragSelectRef.current.active) {
+        event.preventDefault();
+        updateDragSelect(touch.clientX, touch.clientY);
+        return;
+      }
+      const origin = dragArmOriginRef.current;
+      if (origin && Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 8) {
+        event.preventDefault();
+        startDragSelect(origin.id);
+        updateDragSelect(touch.clientX, touch.clientY);
+      }
+    };
+    scroller.addEventListener('touchmove', onNativeTouchMove, {passive: false});
+    return () => {
+      scroller.removeEventListener('touchmove', onNativeTouchMove);
+    };
+  }, [selectionMode, startDragSelect, updateDragSelect]);
 
   useEffect(() => {
     if (!isSwipeSelecting) return;
@@ -2001,6 +2058,13 @@ export const ConversationView = React.memo(({
       // ignore if vibration is unsupported
     }
   };
+  const openMessageLongPressMenu = (message: Message, rect: {left: number; right: number; top: number; bottom: number}) => {
+    setReplyTo(null);
+    setEditTarget(null);
+    setSelectionMode(true);
+    setSelectedIds((prev) => (prev.includes(message.id) ? prev : [...prev, message.id]));
+    openMessageMenu(message, rect);
+  };
   const deleteFromMenu = (message: Message, scope: 'me' | 'other' | 'everyone') => {
     closeMessageMenu();
     setError(null);
@@ -2018,6 +2082,7 @@ export const ConversationView = React.memo(({
   const clearLongPress = () => {
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = null;
+    longPressFiredMsgIdRef.current = null;
   };
 
   const statusLine = someoneTyping
@@ -2030,7 +2095,11 @@ export const ConversationView = React.memo(({
   const isBlocked = Boolean(conversation.blockedByMe || conversation.blockedByPeer);
 
   return (
-    <div className="flex flex-col h-full w-full bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white">
+    <div
+      ref={swipeBack.panelRef}
+      {...swipeBack.handlers}
+      className="flex flex-col h-full w-full bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white touch-pan-y will-change-transform shadow-[-10px_0_32px_rgba(16,24,52,0.08)] dark:shadow-[-10px_0_32px_rgba(0,0,0,0.28)]"
+    >
       {/* Header (switches symmetrically to Selection Bar in multi-select mode) */}
       {selectionMode ? (
         <header className="corben-menu-panel shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 sm:px-5 min-h-[68px] pt-safe border-b border-black/8 dark:border-white/10 bg-white/92 dark:bg-[#1b2342]/96 backdrop-blur-md">
@@ -2195,8 +2264,17 @@ export const ConversationView = React.memo(({
       <div
         ref={messagesScrollRef}
         onPointerMove={(event) => {
-          if (!selectionMode || !dragSelectRef.current.active) return;
-          updateDragSelect(event.clientX, event.clientY);
+          if (!selectionMode) return;
+          if (dragSelectRef.current.active) {
+            updateDragSelect(event.clientX, event.clientY);
+          } else if (
+            event.pointerType === 'mouse' &&
+            dragArmOriginRef.current &&
+            Math.hypot(event.clientX - dragArmOriginRef.current.x, event.clientY - dragArmOriginRef.current.y) > 8
+          ) {
+            startDragSelect(dragArmOriginRef.current.id);
+            updateDragSelect(event.clientX, event.clientY);
+          }
         }}
         onPointerUp={() => {
           if (selectionMode) endDragSelect();
@@ -2251,7 +2329,7 @@ export const ConversationView = React.memo(({
             const readByOther = msg.readBy.some((id) => id !== currentUser.id);
 
             const isSelected = selectionMode && selectedIdSet.has(msg.id);
-            const isContextHighlighted = !selectionMode && contextMenu?.message.id === msg.id;
+            const isContextHighlighted = contextMenu?.message.id === msg.id;
             const isNewMessage = newMessageIdSet.has(msg.id);
             const isCompactTextOnly = Boolean(msg.text) && !isCallLog && !msg.attachment && !quoted;
 
@@ -2298,7 +2376,7 @@ export const ConversationView = React.memo(({
                     top: event.clientY,
                     bottom: event.clientY,
                   };
-                  openMessageMenu(msg, rect);
+                  openMessageLongPressMenu(msg, rect);
                 }}
                 onTouchStart={(event) => {
                   if (isCallLog) return;
@@ -2322,25 +2400,35 @@ export const ConversationView = React.memo(({
                   longPressTimerRef.current = setTimeout(
                     () => {
                       suppressNextClickRef.current = true;
-                      openMessageMenu(msg, rect);
+                      longPressFiredMsgIdRef.current = msg.id;
+                      openMessageLongPressMenu(msg, rect);
                       setTimeout(() => {
                         suppressNextClickRef.current = false;
                       }, 450);
                     },
-                    360,
+                    280,
                   );
                 }}
                 onTouchMove={(event) => {
                   const touch = event.touches[0];
                   if (!touch) return;
+                  if (longPressFiredMsgIdRef.current === msg.id && touchOriginRef.current) {
+                    if (Math.hypot(touch.clientX - touchOriginRef.current.x, touch.clientY - touchOriginRef.current.y) > 8) {
+                      longPressFiredMsgIdRef.current = null;
+                      touchOriginRef.current = null;
+                      promoteLongPressToDrag(msg.id, touch.clientX, touch.clientY);
+                    }
+                    return;
+                  }
                   if (selectionMode) {
                     if (dragSelectRef.current.active) {
                       updateDragSelect(touch.clientX, touch.clientY);
                     } else if (
                       dragArmOriginRef.current &&
-                      Math.hypot(touch.clientX - dragArmOriginRef.current.x, touch.clientY - dragArmOriginRef.current.y) > 9
+                      Math.hypot(touch.clientX - dragArmOriginRef.current.x, touch.clientY - dragArmOriginRef.current.y) > 8
                     ) {
-                      clearDragArm();
+                      startDragSelect(dragArmOriginRef.current.id);
+                      updateDragSelect(touch.clientX, touch.clientY);
                     }
                     return;
                   }
@@ -2581,7 +2669,7 @@ export const ConversationView = React.memo(({
                   }}
                   className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                 >
-                  <FluidReplyIcon rtl={isRtl} className="h-5 w-5 shrink-0 opacity-85" />
+                  <CornerUpLeft size={17} strokeWidth={1.75} className={`shrink-0 opacity-85 ${isRtl ? '-scale-x-100' : ''}`} />
                   <span className="flex-1 text-start truncate">{isRtl ? 'رد' : 'Reply'}</span>
                 </button>
 
@@ -2597,7 +2685,7 @@ export const ConversationView = React.memo(({
                     }}
                     className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                   >
-                    <FluidEditIcon className="h-5 w-5 shrink-0 opacity-85" />
+                    <Pencil size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                     <span className="flex-1 text-start truncate">{isRtl ? 'تعديل' : 'Edit'}</span>
                   </button>
                 )}
@@ -2631,7 +2719,7 @@ export const ConversationView = React.memo(({
                     }}
                     className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                   >
-                    <FluidCopyIcon className="h-5 w-5 shrink-0 opacity-85" />
+                    <Copy size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                     <span className="flex-1 text-start truncate">{isRtl ? 'نسخ' : 'Copy'}</span>
                   </button>
                 )}
@@ -2657,7 +2745,7 @@ export const ConversationView = React.memo(({
                   }}
                   className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                 >
-                  <FluidShareIcon className="h-5 w-5 shrink-0 opacity-85" />
+                  <Share2 size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                   <span className="flex-1 text-start truncate">{isRtl ? 'مشاركة' : 'Share'}</span>
                 </button>
 
@@ -2687,7 +2775,7 @@ export const ConversationView = React.memo(({
                   }}
                   className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/[0.09] active:bg-rose-500/[0.15] dark:text-rose-400 dark:hover:bg-rose-500/[0.14]"
                 >
-                  <FluidTrashIcon className="h-5 w-5 shrink-0" />
+                  <Trash2 size={17} strokeWidth={1.75} className="shrink-0" />
                   <span className="flex-1 text-start truncate">{isRtl ? 'حذف' : 'Delete'}</span>
                 </button>
               </div>
@@ -2872,6 +2960,7 @@ export const ConversationView = React.memo(({
       {/* Multi-Select Delete Confirmation Sheet */}
       {bulkDeleteConfirmOpen && selectedMessages.length > 0 && (
         <div
+          ref={bulkDeleteSwipe.backdropRef}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setBulkDeleteConfirmOpen(false)}
           role="dialog"
@@ -2879,7 +2968,9 @@ export const ConversationView = React.memo(({
           aria-label={isRtl ? 'تأكيد حذف الرسائل' : 'Confirm message deletion'}
         >
           <div
-            className="corben-modal-panel w-full sm:max-w-sm flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden pb-safe"
+            ref={bulkDeleteSwipe.sheetRef}
+            {...bulkDeleteSwipe.handlers}
+            className="corben-modal-panel w-full sm:max-w-sm flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden pb-safe touch-pan-y will-change-transform"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />

@@ -39,6 +39,7 @@ import {FluidAdditionsIcon, FluidCallsIcon, FluidChatsIcon, FluidRemoveFriendIco
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
+import {useHorizontalSwipeTabs, useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 import type {Attachment, CallLogEntry, CallType, Conversation, FriendRequest, PresenceStatus, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 import {safeUrl} from '../utils/share';
 
@@ -279,6 +280,17 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   const searchControllerRef = useRef<AbortController | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
+  const peopleSheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
+  const peopleTabSwipe = useHorizontalSwipeTabs<'search' | 'incoming' | 'outgoing'>({
+    tabs: ['search', 'incoming', 'outgoing'] as const,
+    activeTab: tab,
+    onChange: setTab,
+    isRtl,
+    enabled: open,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -478,9 +490,11 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div ref={peopleSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        ref={peopleSheetSwipe.sheetRef}
+        {...peopleSheetSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -551,7 +565,11 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto corben-scroll p-3 space-y-2">
+        <div
+          ref={peopleTabSwipe.containerRef}
+          {...peopleTabSwipe.handlers}
+          className="corben-list-scroll flex-1 overflow-y-auto corben-scroll p-3 space-y-2 will-change-transform"
+        >
           {tab === 'search' && (
             !query.trim() ? (
               <div className="py-10 text-center text-sm opacity-65 px-4">{t.discoverHint}</div>
@@ -640,6 +658,10 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, o
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const groupSheetSwipe = useSwipeDownDismiss<HTMLFormElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -672,10 +694,12 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({open, t, onClose, o
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div ref={groupSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
       <form
+        ref={groupSheetSwipe.sheetRef}
+        {...groupSheetSwipe.handlers}
         onSubmit={handleCreate}
-        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -770,6 +794,10 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
 }) => {
   const [availableUsers, setAvailableUsers] = useState<PublicUser[]>([]);
   const [adding, setAdding] = useState(false);
+  const groupInfoSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: Boolean(conversation && conversation.type === 'group'),
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
     if (!conversation) return;
@@ -803,11 +831,14 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div ref={groupInfoSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        ref={groupInfoSwipe.sheetRef}
+        {...groupInfoSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-lg font-bold truncate">{conversation.name}</h2>
           <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
@@ -932,6 +963,10 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState('');
+  const contactsSheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
   const storyStateByUser = useMemo(() => {
     const state = new Map<string, {unseen: boolean}>();
     for (const story of stories) {
@@ -976,9 +1011,11 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div ref={contactsSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
       <div
-        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        ref={contactsSheetSwipe.sheetRef}
+        {...contactsSheetSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
@@ -1130,6 +1167,10 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
   const [blockedByThem, setBlockedByThem] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const profileSheetSwipe = useSwipeDownDismiss<HTMLElement>({
+    enabled: true,
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
     let active = true;
@@ -1171,12 +1212,14 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
       : t.offline;
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-[#0d1428]/50 p-0 backdrop-blur-md transition-opacity duration-200 sm:items-center sm:p-4" onClick={onClose}>
+    <div ref={profileSheetSwipe.backdropRef} className="fixed inset-0 z-[90] flex items-end justify-center bg-[#0d1428]/50 p-0 backdrop-blur-md transition-opacity duration-200 will-change-[opacity] sm:items-center sm:p-4" onClick={onClose}>
       <section
+        ref={profileSheetSwipe.sheetRef}
+        {...profileSheetSwipe.handlers}
         role="dialog"
         aria-modal="true"
         aria-label={`${profile.displayName}'s profile`}
-        className="corben-sheet-panel relative w-full max-h-[90vh] overflow-y-auto corben-scroll rounded-t-[28px] border border-white/65 bg-[#edf0f6]/96 p-5 pb-safe text-[#141d3c] shadow-[0_24px_80px_rgba(8,14,32,0.42)] dark:border-white/12 dark:bg-[#171f3e]/96 dark:text-white sm:max-w-[400px] sm:rounded-[28px]"
+        className="corben-sheet-panel relative w-full max-h-[90vh] overflow-y-auto corben-scroll rounded-t-[28px] border border-white/65 bg-[#edf0f6]/96 p-5 pb-safe text-[#141d3c] shadow-[0_24px_80px_rgba(8,14,32,0.42)] will-change-transform dark:border-white/12 dark:bg-[#171f3e]/96 dark:text-white sm:max-w-[400px] sm:rounded-[28px]"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Subtle drag handle */}
@@ -1367,6 +1410,10 @@ interface CallHistoryModalProps {
 export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t, onClose, onCall, onOpenProfile}) => {
   const [calls, setCalls] = useState<CallLogEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const callsSheetSwipe = useSwipeDownDismiss<HTMLDivElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -1387,11 +1434,14 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4" onClick={onClose}>
+    <div ref={callsSheetSwipe.backdropRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4 will-change-[opacity]" onClick={onClose}>
       <div
-        className="w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden"
+        ref={callsSheetSwipe.sheetRef}
+        {...callsSheetSwipe.handlers}
+        className="corben-modal-panel w-full sm:max-w-md max-h-[84vh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden will-change-transform"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
           <h2 className="text-lg font-bold">{t.calls}</h2>
           <button onClick={onClose} className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">
@@ -1480,6 +1530,10 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   const [avatarPreview, setAvatarPreview] = useState('');
   const [processingAvatar, setProcessingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const settingsSheetSwipe = useSwipeDownDismiss<HTMLFormElement>({
+    enabled: open,
+    onDismiss: onClose,
+  });
   const [saving, setSaving] = useState(false);
   const [sounds, setSounds] = useState(() => localStorage.getItem('corben_calls_sound') !== 'false');
   const [browserAlerts, setBrowserAlerts] = useState(() => localStorage.getItem('corben_browser_alerts') === 'true');
@@ -1697,14 +1751,17 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
   );
 
   return (
-    <div aria-hidden={!open} className={`fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 transition-opacity duration-[160ms] sm:items-center sm:p-4 ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={onClose}>
+    <div ref={settingsSheetSwipe.backdropRef} aria-hidden={!open} className={`fixed inset-0 z-50 flex items-end justify-center bg-[#10182f]/40 p-0 transition-opacity duration-[160ms] will-change-[opacity] sm:items-center sm:p-4 ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`} onClick={onClose}>
       <form
+        ref={settingsSheetSwipe.sheetRef}
+        {...settingsSheetSwipe.handlers}
         onSubmit={handleSave}
         inert={!open}
         className="w-full max-h-[94vh] overflow-hidden rounded-t-[22px] border border-white/60 bg-[#edf0f6]/95 text-[#141d3c] shadow-2xl dark:border-white/10 dark:bg-[#141d3c]/95 dark:text-white sm:max-w-lg sm:rounded-[22px]"
         style={{transform: visible ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 18px, 0) scale(0.985)', opacity: visible ? 1 : 0, transition: 'transform 160ms ease, opacity 160ms ease', willChange: 'transform, opacity'}}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
         <div className="flex items-center justify-between border-b border-[#1f2c56]/10 px-5 py-4 dark:border-white/10">
           <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693]">CORBEN</p><h2 className="mt-0.5 text-lg font-bold">{t.settings}</h2></div>
           <button type="button" onClick={onClose} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-2xl hover:bg-black/5 dark:hover:bg-white/10">

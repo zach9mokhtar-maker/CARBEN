@@ -5,6 +5,7 @@ import {api, getAuthToken} from '../api';
 import {formatAppDateTime, formatAppTime, type TranslationKeys} from '../i18n';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
+import {useSwipeDownDismiss} from '../hooks/useSwipeGestures';
 import {safeUrl} from '../utils/share';
 
 interface StoriesBarProps {
@@ -138,6 +139,13 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
   const [reply, setReply] = useState('');
   const [viewersOpen, setViewersOpen] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
+  const viewersSheetSwipe = useSwipeDownDismiss<HTMLElement>({
+    enabled: viewersOpen,
+    onDismiss: () => {
+      setViewersOpen(false);
+      setPaused(false);
+    },
+  });
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -603,7 +611,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
 
   return (
     <>
-      <div className="corben-list-scroll flex gap-4 overflow-x-auto corben-scroll px-4 py-4 border-b border-black/5 dark:border-white/10">
+      <div data-no-swipe className="corben-list-scroll flex gap-4 overflow-x-auto corben-scroll px-4 py-4 border-b border-black/5 dark:border-white/10">
         <div className="relative w-[72px] shrink-0 flex flex-col items-center gap-1.5">
           <button type="button" onClick={() => ownStories && showStory(ownStories, 0)} aria-label={isRtl ? 'عرض Moment' : 'View my Moment'} className={`relative rounded-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-[1.04] active:scale-[0.95] ${ownStories ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : ''}`}>
             <span className={`block rounded-full ${ownStories ? 'bg-[#edf0f6] p-[2px] dark:bg-[#151c38]' : ''}`}>
@@ -1045,8 +1053,8 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
           </div>
 
           {viewersOpen && (
-            <div className="absolute inset-0 z-20 flex items-end bg-black/55 backdrop-blur-[2px] transition-opacity duration-200" onClick={() => { setViewersOpen(false); setPaused(false); }}>
-              <section data-story-control className="corben-sheet-panel w-full max-h-[65vh] rounded-t-[22px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 pb-safe overflow-y-auto corben-scroll shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <div ref={viewersSheetSwipe.backdropRef} className="absolute inset-0 z-20 flex items-end bg-black/55 backdrop-blur-[2px] transition-opacity duration-200 will-change-[opacity]" onClick={() => { setViewersOpen(false); setPaused(false); }}>
+              <section ref={viewersSheetSwipe.sheetRef} {...viewersSheetSwipe.handlers} data-story-control className="corben-sheet-panel w-full max-h-[65vh] rounded-t-[22px] bg-white dark:bg-[#171d38] text-[#141d3c] dark:text-white p-5 pb-safe overflow-y-auto corben-scroll shadow-2xl will-change-transform" onClick={(event) => event.stopPropagation()}>
                 <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mb-4" />
                 <div className="flex items-center justify-center gap-2 mb-4" aria-label={`${t.viewedBy} ${selected.viewerCount}`}>
                   <Eye className="w-5 h-5 text-slate-400" />

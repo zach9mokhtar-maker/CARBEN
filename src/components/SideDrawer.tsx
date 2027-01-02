@@ -5,6 +5,7 @@ import {Avatar} from './Avatar';
 import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {CorbenLogo} from './CorbenLogo';
 import {PWAInstallButton} from './PWAInstallButton';
+import {useHorizontalDismiss} from '../hooks/useSwipeGestures';
 import {getLanguageOption, type TranslationKeys} from '../i18n';
 import type {PresenceStatus, PublicUser, ThemeMode} from '../types';
 
@@ -43,10 +44,17 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onSignOut,
   onUpdatePresenceStatus,
 }) => {
-  if (!open) return null;
-
   const langOption = getLanguageOption(lang);
   const isRtl = langOption.dir === 'rtl';
+  const drawerSwipe = useHorizontalDismiss<HTMLElement>({
+    isRtl,
+    enabled: open,
+    edgeOnly: false,
+    direction: 'drawer-close',
+    onComplete: onClose,
+  });
+
+  if (!open) return null;
 
   const items = [
     {icon: <Users className="w-5 h-5" />, label: t.newGroup, onClick: onNewGroup},
@@ -57,15 +65,21 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex" onClick={onClose}>
       {/* Subtle blurred backdrop */}
-      <div className="fixed inset-0 bg-black/45 backdrop-blur-[3px]" />
+      <div
+        ref={drawerSwipe.backdropRef}
+        className="fixed inset-0 bg-black/45 backdrop-blur-[3px] will-change-[opacity]"
+      />
 
       {/* Drawer Panel matching screenshot 11 */}
       <aside
-        className={`relative z-10 h-full w-[min(344px,88vw)] flex flex-col justify-between shadow-2xl border-e border-white/10 ${
+        ref={drawerSwipe.panelRef}
+        {...drawerSwipe.handlers}
+        className={`relative z-10 h-full w-[min(344px,88vw)] flex flex-col justify-between shadow-2xl border-e border-white/10 will-change-transform ${
           theme === 'dark' ? 'bg-[#1c2444] text-white' : 'bg-[#eef1f7] text-[#141d3c]'
         }`}
         style={{
-          animation: `${isRtl ? 'slideInRight' : 'slideInLeft'} 200ms cubic-bezier(0.16, 1, 0.3, 1)`,
+          animation: `${isRtl ? 'slideInRight' : 'slideInLeft'} 200ms cubic-bezier(0.22, 1, 0.36, 1)`,
+          touchAction: 'pan-y',
         }}
         onClick={(e) => e.stopPropagation()}
       >
