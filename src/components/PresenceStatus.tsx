@@ -89,21 +89,20 @@ export const PresenceStatusIcon: React.FC<PresenceStatusIconProps> = ({
         height={size}
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.6"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         className={`shrink-0 text-[#d64561] dark:text-rose-300 pointer-events-none select-none ${className}`}
         aria-hidden="true"
       >
-        {/* Minimalist composed head */}
-        <circle cx="12" cy="6.5" r="3.5" />
-        <circle cx="10.8" cy="6" r="0.4" fill="currentColor" stroke="none" />
-        <circle cx="13.2" cy="6" r="0.4" fill="currentColor" stroke="none" />
-        <path d="M10.8 7.8h2.4" />
-        {/* Flat hand slicing horizontally across the neck (Jonah Hill "cut it out" pose) */}
-        <path d="M6.5 14.5h8.2c.8 0 1.3-.5 1.3-1.1 0-.6-.5-1.1-1.3-1.1H11.5l1.1-1.6c.3-.5.1-1.1-.4-1.4-.5-.3-1.1-.1-1.4.4l-2.3 2.8c-.5.5-1 .7-1.7.7H5.5v2.6h1c.7 0 1.4.2 2.1.2h5.2c.6 0 1-.4 1-1s-.4-1-1-1" />
-        {/* Subtle horizontal motion slash lines */}
-        <path d="M4.5 16.8h4M15.5 16.8h4" opacity="0.55" />
+        {/* Calm unbothered head */}
+        <circle cx="12" cy="7.5" r="4" />
+        {/* Flat closed/unamused eyes & straight mouth */}
+        <path d="M10.3 7.2h1.2M12.5 7.2h1.2M10.8 9.2h2.4" />
+        {/* Crisp horizontal "cut it out" hand blade slicing across the neck */}
+        <path d="M4.5 15h11.5l-1.8-1.8M16 15l-1.8 1.8" />
+        {/* Clean collar/shoulders below the cut line */}
+        <path d="M7.5 19.5c1.2-1.2 7.8-1.2 9 0" opacity="0.6" />
       </svg>
     );
   }
