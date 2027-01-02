@@ -1899,7 +1899,7 @@ export const ConversationView = React.memo(({
                 title={t.videoCall}
                 aria-label={t.videoCall}
               >
-                <FluidVideoIcon className="w-[22px] h-[22px]" />
+                <FluidVideoIcon className="w-5 h-5" />
               </button>
             </>
           )}
@@ -1941,7 +1941,7 @@ export const ConversationView = React.memo(({
 
       {/* Messages Feed */}
       <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4">
-        <div className="min-h-full space-y-2.5">
+        <div className="min-h-full space-y-1.5">
         {messages.length === 0 ? (
           !isMessagesLoaded && Boolean(conversation.lastMessage) ? null : (
             <div className="h-full flex flex-col items-center justify-center text-center opacity-60 px-6">
@@ -2053,14 +2053,14 @@ export const ConversationView = React.memo(({
                 )}
                 <div className={`flex min-w-0 flex-1 flex-col ${mine ? 'items-end' : 'items-start'}`}>
                 <div
-                  className={`max-w-[85%] sm:max-w-[70%] shadow-[0_3px_12px_rgba(16,24,52,0.08)] transition-all duration-150 ${
+                  className={`max-w-[72%] shadow-[0_2px_8px_rgba(16,24,52,0.07)] transition-all duration-150 ${
                     msg.type === 'audio' && msg.attachment?.kind === 'audio' && !msg.text && !quoted
-                      ? 'rounded-[26px] p-2.5 pe-3.5'
-                      : 'rounded-[22px] px-4 py-2.5'
+                      ? 'rounded-[18px] p-2 pe-3'
+                      : 'rounded-[18px] px-3 py-1.5'
                   } ${
                     mine
-                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[7px]' : 'rounded-br-[7px]'}`
-                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[7px]' : 'rounded-bl-[7px]'}`
+                      ? `bg-[#1f2c56] text-white dark:bg-[#e8edf6] dark:text-[#141d3c] ${isRtl ? 'rounded-bl-[5px]' : 'rounded-br-[5px]'}`
+                      : `bg-white text-[#141d3c] dark:bg-[#232d52] dark:text-white ${isRtl ? 'rounded-br-[5px]' : 'rounded-bl-[5px]'}`
                   } ${
                     isContextHighlighted
                       ? 'relative z-40 ring-2 ring-[#1f2c56]/35 dark:ring-[#f5ebca]/50 scale-[1.015] shadow-xl'
@@ -2124,14 +2124,14 @@ export const ConversationView = React.memo(({
                       message={msg}
                       mine={mine}
                       meta={
-                        <span className="flex flex-wrap items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                        <span className="flex flex-wrap items-center justify-end gap-0.5 text-[10px] leading-none opacity-65 tabular-nums">
                           {mine && msg.deletedForOthers && (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
                               {isRtl ? 'حُذفت لدى الطرف الآخر' : 'Removed for recipient'}
                             </span>
                           )}
                           <span>{formatAppTime(msg.createdAt, lang)}</span>
-                          {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                          {mine && (readByOther ? <CheckCheck className="w-3 h-3" /> : <Check className="w-3 h-3" />)}
                         </span>
                       }
                     />
@@ -2174,12 +2174,12 @@ export const ConversationView = React.memo(({
                     </div>
                   )}
 
-                  {msg.text && <p style={{fontSize: 'var(--corben-message-font-size, 14.5px)'}} className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>}
+                  {msg.text && <p className="text-[13.5px] leading-[1.4] whitespace-pre-wrap break-words">{msg.text}</p>}
                     </>
                   )}
 
                   {!(msg.type === 'audio' && msg.attachment?.kind === 'audio') && (
-                    <div className="mt-1 flex flex-wrap items-center justify-end gap-1 text-[10px] opacity-65 tabular-nums">
+                    <div className="mt-0.5 flex flex-wrap items-center justify-end gap-0.5 text-[10px] leading-none opacity-65 tabular-nums">
                       {mine && msg.deletedForOthers && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[9.5px] font-medium opacity-90">
                           {isRtl ? 'حُذفت لدى الطرف الآخر' : 'Removed for recipient'}
@@ -2187,7 +2187,7 @@ export const ConversationView = React.memo(({
                       )}
                       <span>{formatAppTime(msg.createdAt, lang)}</span>
                       {msg.editedAt && <span>{isRtl ? 'تم التعديل' : 'edited'}</span>}
-                      {mine && (readByOther ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />)}
+                      {mine && (readByOther ? <CheckCheck className="w-3 h-3" /> : <Check className="w-3 h-3" />)}
                     </div>
                   )}
                 </div>
