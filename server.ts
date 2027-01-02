@@ -1,4 +1,6 @@
+import nodemailer from 'nodemailer';
 import express from 'express';
+
 import http from 'http';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -14,10 +16,13 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = path.resolve('/tmp', 'data');
+
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB exact limit
+const MAX_STORY_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB direct Supabase upload limit
+const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'stories';
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, {recursive: true});
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, {recursive: true});
@@ -36,16 +41,20 @@ const ALLOWED_UPLOAD_TYPES: Record<string, {ext: string; inlineSafe: boolean}> =
   'application/vnd.ms-excel': {ext: '.xls', inlineSafe: false},
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {ext: '.xlsx', inlineSafe: false},
   'audio/mpeg': {ext: '.mp3', inlineSafe: false},
-  'audio/mp4': {ext: '.m4a', inlineSafe: false},
-  'audio/webm': {ext: '.webm', inlineSafe: false},
+  'audio/mp4': {ext: '.m4a', inlineSafe: true},
+  'audio/webm': {ext: '.webm', inlineSafe: true},
+  'audio/ogg': {ext: '.ogg', inlineSafe: false},
+  'audio/wav': {ext: '.wav', inlineSafe: false},
   'video/mp4': {ext: '.mp4', inlineSafe: false},
   'video/webm': {ext: '.webm', inlineSafe: false},
+  'video/quicktime': {ext: '.mov', inlineSafe: false},
 };
 
 type AuthMethod = 'phone' | 'email';
 type ConversationType = 'direct' | 'group';
 type CallType = 'audio' | 'video';
 type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
+type CallLogStatus = 'completed' | 'missed' | 'declined';
 
 interface StoredUser {
   id: string;
@@ -53,14 +62,19 @@ interface StoredUser {
   authMethod: AuthMethod;
   phoneCode?: string;
   displayName: string;
+  username?: string;
   bio: string;
   avatarColor: string;
+  avatarUrl?: string;
   language: string;
   passwordSalt: string;
   passwordHash: string;
   createdAt: number;
   lastSeen: number;
   contactIds: string[];
+  blockedIds?: string[];
+  showLastSeen?: boolean;
+  showOnline?: boolean;
   presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
@@ -82,7 +96,32 @@ interface StoredMessage {
   replyToId?: string;
   readBy: string[];
   createdAt: number;
+  type?: 'audio';
   deleted?: boolean;
+  editedAt?: number;
+  deletedForUserIds?: string[];
+  callId?: string;
+  callType?: CallType;
+  callStatus?: CallLogStatus;
+  durationSeconds?: number;
+}
+
+interface StoredStory {
+  id: string;
+  clientId?: string;
+  userId: string;
+  ownerId?: string;
+  text: string;
+  attachment?: StoredAttachment;
+  audioAttachment?: StoredAttachment;
+  createdAt: number;
+  expiresAt: number;
+  viewerIds: string[];
+  viewerTimestamps?: Record<string, number>;
+  background?: string;
+  fontStyle?: 'sans' | 'serif';
+  scale?: number;
+  fit?: 'contain' | 'cover';
 }
 
 interface StoredConversation {
@@ -111,61 +150,201 @@ interface StoredCall {
   durationSec: number;
 }
 
+
 interface StoreData {
   users: StoredUser[];
   conversations: StoredConversation[];
   messages: StoredMessage[];
   calls: StoredCall[];
-  uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string}>;
+  stories?: StoredStory[];
+  deletedStoryIds?: string[];
+  uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string; url?: string; storagePath?: string}>;
+  callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
 }
+
 
 interface AuthedRequest extends Request {
   userId?: string;
 }
 
 const DEFAULT_STORE: StoreData = {
+
   users: [],
   conversations: [],
   messages: [],
   calls: [],
+  stories: [],
+  deletedStoryIds: [],
   uploads: {},
 };
 
-function loadStore(): StoreData {
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
+
+let store: StoreData = structuredClone(DEFAULT_STORE);
+let isDirty = false;
+let saveInProgress: Promise<void> | null = null;
+
+function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of base) map.set(item.id, item);
+  for (const item of incoming) map.set(item.id, item);
+  return Array.from(map.values());
+}
+
+function mergeDeletedStoryIds(...ids: Array<string[] | undefined>): string[] {
+  return [...new Set(ids.flatMap((list) => list || []))];
+}
+
+function withoutDeletedStories(stories: StoredStory[], deletedStoryIds: string[]): StoredStory[] {
+  const deleted = new Set(deletedStoryIds);
+  return stories.filter((story) => !deleted.has(String(story.id)));
+}
+
+async function fetchLatestCloudStore(): Promise<StoreData | null> {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
-    if (fs.existsSync(STORE_PATH)) {
-      const raw = fs.readFileSync(STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<StoreData>;
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=data`, {
+      cache: 'no-store',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+      },
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{data: Partial<StoreData>}>;
+    if (rows.length > 0 && rows[0].data) {
+      const parsed = rows[0].data;
       return {
         users: Array.isArray(parsed.users) ? parsed.users : [],
         conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         calls: Array.isArray(parsed.calls) ? parsed.calls : [],
+        stories: Array.isArray(parsed.stories) ? parsed.stories : [],
+        deletedStoryIds: Array.isArray(parsed.deletedStoryIds)
+          ? parsed.deletedStoryIds.filter((id): id is string => typeof id === 'string')
+          : [],
         uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
+        callSignals: Array.isArray(parsed.callSignals) ? parsed.callSignals : [],
       };
     }
+    return structuredClone(DEFAULT_STORE);
   } catch (err) {
-    console.error('Failed to read store.json, starting fresh:', err);
+    console.error('Supabase fetch error:', err);
+    return null;
   }
-  return structuredClone(DEFAULT_STORE);
 }
 
-let store: StoreData = loadStore();
+async function syncFromSupabase() {
+  if (isDirty || saveInProgress) return;
+  const cloud = await fetchLatestCloudStore();
+  if (cloud && !isDirty && !saveInProgress) {
+    const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+    store = {
+      ...cloud,
+      deletedStoryIds,
+      stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
+    };
+  }
+}
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+async function ensureLoaded(): Promise<void> {
+  await flushSaveToSupabase();
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  const cloud = await fetchLatestCloudStore();
+  if (!cloud) throw new Error('Could not load the latest story state');
+  const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+  store = {
+    ...cloud,
+    deletedStoryIds,
+    stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
+  };
+}
+
 function scheduleSave() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try {
-      const tmp = `${STORE_PATH}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(store), 'utf8');
-      fs.renameSync(tmp, STORE_PATH);
-    } catch (err) {
-      console.error('Failed to persist store.json:', err);
-    }
-  }, 150);
+  isDirty = true;
 }
+
+async function flushSaveToSupabase(): Promise<void> {
+  if (saveInProgress) {
+    await saveInProgress;
+    if (isDirty) await flushSaveToSupabase();
+    return;
+  }
+  if (!isDirty || !SUPABASE_URL || !SUPABASE_KEY) return;
+  isDirty = false;
+
+  saveInProgress = (async () => {
+    const latestCloud = await fetchLatestCloudStore();
+    if (latestCloud) {
+      const deletedStoryIds = mergeDeletedStoryIds(latestCloud.deletedStoryIds, store.deletedStoryIds);
+      store = {
+        users: mergeById(latestCloud.users, store.users),
+        conversations: mergeById(latestCloud.conversations, store.conversations),
+        messages: mergeById(latestCloud.messages, store.messages),
+        calls: mergeById(latestCloud.calls, store.calls),
+        stories: withoutDeletedStories(
+          mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+          deletedStoryIds,
+        ),
+        deletedStoryIds,
+        uploads: {...latestCloud.uploads, ...store.uploads},
+        callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
+          (signal) => signal.createdAt > Date.now() - 60_000,
+        ),
+      };
+    }
+
+    let lastError: Error | null = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/app_store`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify({id: 'main', data: store}),
+        });
+        if (res.ok) return;
+        lastError = new Error(`Supabase save failed with HTTP ${res.status}`);
+        console.error(`Supabase save attempt ${attempt} failed:`, lastError.message);
+      } catch (err) {
+        console.error(`Supabase save attempt ${attempt} failed:`, err);
+        lastError = err instanceof Error ? err : new Error('Supabase save failed');
+      }
+    }
+    isDirty = true;
+    throw lastError || new Error('Supabase save failed');
+  })();
+
+  try {
+    await saveInProgress;
+  } finally {
+    saveInProgress = null;
+  }
+  if (isDirty) await flushSaveToSupabase();
+}
+
+async function persistChanges(res: Response): Promise<boolean> {
+  try {
+    await flushSaveToSupabase();
+    return true;
+  } catch (err) {
+    console.error('Could not persist request changes:', err);
+    res.status(503).json({error: 'Could not persist changes. Please retry.'});
+    return false;
+  }
+}
+
+        
+
+
+
 
 function hashPassword(password: string, salt?: string): {salt: string; hash: string} {
   const actualSalt = salt || crypto.randomBytes(16).toString('hex');
@@ -233,7 +412,8 @@ const userBySocket = new Map<WebSocket, string>();
 
 function isUserOnline(userId: string): boolean {
   const set = socketsByUser.get(userId);
-  return !!set && set.size > 0;
+  const user = store.users.find((item) => item.id === userId);
+  return (!!set && set.size > 0) || Boolean(user && Date.now() - user.lastSeen <= 15_000);
 }
 
 function sendToUser(userId: string, event: unknown) {
@@ -261,14 +441,24 @@ function toPublicUser(u: StoredUser) {
     identifier: u.identifier,
     authMethod: u.authMethod,
     displayName: u.displayName,
+    username: u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`,
     bio: u.bio,
     avatarColor: u.avatarColor,
+    avatarUrl: u.avatarUrl,
     language: u.language,
-    online: isUserOnline(u.id),
-    lastSeen: u.lastSeen,
+    online: u.showOnline !== false && isUserOnline(u.id),
+    lastSeen: u.showLastSeen === false ? 0 : u.lastSeen,
     createdAt: u.createdAt,
+    showLastSeen: u.showLastSeen !== false,
+    showOnline: u.showOnline !== false,
     presenceStatus: u.presenceStatus || 'available',
   };
+}
+
+function usersBlockEachOther(firstId: string, secondId: string): boolean {
+  const first = store.users.find((item) => item.id === firstId);
+  const second = store.users.find((item) => item.id === secondId);
+  return Boolean(first?.blockedIds?.includes(secondId) || second?.blockedIds?.includes(firstId));
 }
 
 function buildConversationDto(c: StoredConversation, viewerId: string) {
@@ -280,6 +470,8 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     .filter((u): u is StoredUser => Boolean(u))
     .map(toPublicUser);
   const peer = c.type === 'direct' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
+  const viewer = store.users.find((item) => item.id === viewerId);
+  const peerRecord = peer ? store.users.find((item) => item.id === peer.id) : null;
 
   return {
     id: c.id,
@@ -291,6 +483,8 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
     adminIds: c.adminIds,
     members,
     peer,
+    blockedByMe: Boolean(peer && (viewer?.blockedIds || []).includes(peer.id)),
+    blockedByPeer: Boolean(peer && (peerRecord?.blockedIds || []).includes(viewerId)),
     lastMessage: lastMessage
       ? {
           id: lastMessage.id,
@@ -308,12 +502,70 @@ function buildConversationDto(c: StoredConversation, viewerId: string) {
   };
 }
 
+function addCallLogMessage(call: StoredCall, status: CallLogStatus, actorId: string): StoredMessage | null {
+  const conversation = store.conversations.find((item) => item.id === call.conversationId);
+  if (!conversation || conversation.type !== 'direct' || !conversation.memberIds.includes(call.callerId) ||
+      !conversation.memberIds.includes(call.calleeId) || store.messages.some((item) => item.callId === call.id)) {
+    return null;
+  }
+  const durationSeconds = status === 'completed' && call.answeredAt && call.endedAt
+    ? Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000))
+    : 0;
+  const minutes = Math.floor(durationSeconds / 60).toString().padStart(2, '0');
+  const seconds = (durationSeconds % 60).toString().padStart(2, '0');
+  const message: StoredMessage = {
+    id: `call-${call.id}`,
+    conversationId: conversation.id,
+    senderId: call.callerId,
+    text: `${call.type === 'video' ? 'Video' : 'Audio'} call · ${status} · ${minutes}:${seconds}`,
+    readBy: [actorId],
+    createdAt: call.endedAt || Date.now(),
+    callId: call.id,
+    callType: call.type,
+    callStatus: status,
+    durationSeconds,
+  };
+  store.messages.push(message);
+  conversation.updatedAt = message.createdAt;
+  return message;
+}
+
+function broadcastCallLogMessage(message: StoredMessage) {
+  const conversation = store.conversations.find((item) => item.id === message.conversationId);
+  if (!conversation) return;
+  broadcastToUsers(conversation.memberIds, {type: 'message:created', message});
+  for (const memberId of conversation.memberIds) {
+    sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, memberId)});
+  }
+}
+
 function sanitizeFileName(raw: string): string {
   const base = path.basename(raw || 'file').replace(/[^\w.\-\u0600-\u06FF ]+/g, '_').trim();
   return base.slice(0, 120) || 'file';
 }
 
 const app = express();
+app.use('/api', async (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  await syncFromSupabase();
+
+  const originalJson = res.json.bind(res);
+  res.json = ((body?: unknown) => {
+    if (!isDirty || res.statusCode >= 400) return originalJson(body);
+    flushSaveToSupabase()
+      .then(() => originalJson(body))
+      .catch((err: unknown) => {
+        console.error('Could not persist response changes:', err);
+        res.status(503);
+        originalJson({error: 'Could not persist changes. Please retry.'});
+      });
+    return res;
+  }) as typeof res.json;
+
+  next();
+});
+
+
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({limit: '8mb'}));
@@ -334,6 +586,10 @@ function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!user) {
     res.status(401).json({error: 'Account not found'});
     return;
+  }
+  if (Date.now() - user.lastSeen > 5_000) {
+    user.lastSeen = Date.now();
+    scheduleSave();
   }
   req.userId = user.id;
   next();
@@ -361,8 +617,87 @@ app.post('/api/auth/check-identifier', (req, res) => {
   res.json({exists, normalizedIdentifier: norm});
 });
 
+const otpStore = new Map<string, {hash: string; expiresAt: number; attempts: number}>();
+
+function hashOtp(identifier: string, code: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(`${identifier}:${code}`).digest('hex');
+}
+
+app.post('/api/auth/send-otp', async (req, res) => {
+  const {identifier, authMethod, phoneCode, language} = req.body || {};
+  if (typeof identifier !== 'string' || (authMethod !== 'email' && authMethod !== 'phone')) {
+    res.status(400).json({error: 'Invalid input'});
+    return;
+  }
+  const norm = normalizeIdentifier(identifier, authMethod, typeof phoneCode === 'string' ? phoneCode : undefined);
+  const valid = authMethod === 'email' ? isValidEmail(norm) : isValidPhone(norm);
+  if (!valid) {
+    res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
+    return;
+  }
+  if (store.users.some((u) => u.identifier === norm)) {
+    res.status(409).json({error: 'Account already exists'});
+    return;
+  }
+
+  if (authMethod === 'phone') {
+    res.json({ok: true, delivery: 'pending_sms'});
+    return;
+  }
+
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
+  if (!gmailUser || !gmailPass) {
+    res.status(500).json({error: 'Gmail service (GMAIL_USER / GMAIL_APP_PASSWORD) is not configured on server'});
+    return;
+  }
+
+  const code = String(crypto.randomInt(100000, 999999));
+  otpStore.set(norm, {
+    hash: hashOtp(norm, code),
+    expiresAt: Date.now() + 10 * 60 * 1000,
+    attempts: 0,
+  });
+
+  const isAr = language === 'ar';
+  const subject = isAr ? `كود التحقق الخاص بك في CORBEN: ${code}` : `Your CORBEN verification code: ${code}`;
+  const html = isAr
+    ? `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+        <h2 style="color:#172041;margin-bottom:8px">مرحباً بك في CORBEN</h2>
+        <p style="color:#475569;font-size:15px">استخدم كود التحقق التالي لإكمال إنشاء حسابك (صالح لمدة 10 دقائق):</p>
+        <div style="background:#f1f5f9;padding:16px;border-radius:12px;text-align:center;font-size:28px;font-weight:bold;letter-spacing:8px;color:#172041;margin:20px 0">${code}</div>
+        <p style="color:#94a3b8;font-size:12px">إذا لم تطلب هذا الكود، يمكنك تجاهل هذه الرسالة بأمان.</p>
+      </div>`
+    : `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px">
+        <h2 style="color:#172041;margin-bottom:8px">Welcome to CORBEN</h2>
+        <p style="color:#475569;font-size:15px">Use the following verification code to complete your registration (valid for 10 minutes):</p>
+        <div style="background:#f1f5f9;padding:16px;border-radius:12px;text-align:center;font-size:28px;font-weight:bold;letter-spacing:8px;color:#172041;margin:20px 0">${code}</div>
+        <p style="color:#94a3b8;font-size:12px">If you did not request this code, you can safely ignore this email.</p>
+      </div>`;
+
+  try {
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: gmailUser,
+        pass: gmailPass,
+      },
+    });
+    await transporter.sendMail({
+      from: `"CORBEN" <${gmailUser}>`,
+      to: norm,
+      subject,
+      html,
+    });
+    res.json({ok: true, delivery: 'email'});
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'SMTP error';
+    res.status(502).json({error: `Email delivery failed: ${detail}`});
+  }
+});
 app.post('/api/auth/register', (req, res) => {
-  const {identifier, authMethod, phoneCode, password, displayName, language} = req.body || {};
+
+  const {identifier, authMethod, phoneCode, password, displayName, language, otp} = req.body || {};
   if (
     typeof identifier !== 'string' ||
     typeof password !== 'string' ||
@@ -377,6 +712,27 @@ app.post('/api/auth/register', (req, res) => {
     res.status(400).json({error: authMethod === 'email' ? 'Invalid email address' : 'Invalid phone number'});
     return;
   }
+
+  if (authMethod === 'email') {
+    const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
+    const record = otpStore.get(norm);
+    if (!record || record.expiresAt < Date.now()) {
+      res.status(400).json({error: language === 'ar' ? 'انتهت صلاحية كود التحقق، يرجى طلب كود جديد.' : 'Verification code expired. Please request a new one.'});
+      return;
+    }
+    if (record.attempts >= 5) {
+      otpStore.delete(norm);
+      res.status(429).json({error: language === 'ar' ? 'تم تجاوز عدد المحاولات المسموحة.' : 'Too many attempts. Request a new code.'});
+      return;
+    }
+    if (hashOtp(norm, cleanOtp) !== record.hash) {
+      record.attempts += 1;
+      res.status(400).json({error: language === 'ar' ? 'كود التحقق غير صحيح.' : 'Invalid verification code.'});
+      return;
+    }
+    otpStore.delete(norm);
+  }
+
   if (password.length < 6 || password.length > 128) {
     res.status(400).json({error: 'Password must be between 6 and 128 characters'});
     return;
@@ -392,12 +748,17 @@ app.post('/api/auth/register', (req, res) => {
   }
 
   const {salt, hash} = hashPassword(password);
+  let username = `user${crypto.randomBytes(4).toString('hex')}`;
+  while (store.users.some((item) => item.username?.toLowerCase() === username)) {
+    username = `user${crypto.randomBytes(4).toString('hex')}`;
+  }
   const user: StoredUser = {
     id: crypto.randomUUID(),
     identifier: norm,
     authMethod,
     phoneCode: authMethod === 'phone' && typeof phoneCode === 'string' ? phoneCode : undefined,
     displayName: cleanName,
+    username,
     bio: '',
     avatarColor: AVATAR_PALETTE[store.users.length % AVATAR_PALETTE.length],
     language: typeof language === 'string' ? language.slice(0, 10) : 'ar',
@@ -442,9 +803,57 @@ app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
   res.json({user: toPublicUser(user), contactIds: user.contactIds});
 });
 
-app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
+app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) => {
   const user = store.users.find((u) => u.id === req.userId)!;
-  const {displayName, bio, avatarColor, language} = req.body || {};
+  const {displayName, username, bio, avatarColor, language} = req.body || {};
+  const avatarUrl = req.body?.avatarUrl ?? req.body?.avatar;
+  if (typeof username === 'string') {
+    const cleanUsername = username.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+      res.status(400).json({error: 'Username must be 3–24 characters: a-z, 0-9, or _'});
+      return;
+    }
+    if (store.users.some((item) => item.id !== user.id && toPublicUser(item).username.toLowerCase() === cleanUsername)) {
+      res.status(409).json({error: 'That username is already taken'});
+      return;
+    }
+  }
+  let nextAvatarUrl = user.avatarUrl;
+  if (typeof avatarUrl === 'string') {
+    if (avatarUrl === '') {
+      nextAvatarUrl = undefined;
+    } else {
+      const avatarId = avatarUrl.match(/^\/api\/uploads\/([a-f0-9-]+)$/i)?.[1];
+      const upload = avatarId ? store.uploads[avatarId] : undefined;
+      const dataUrlMatch = avatarUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i);
+      const dataUrlBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
+      const isValidDataUrl = Boolean(avatarUrl.length <= 500_000 && dataUrlMatch && dataUrlBytes &&
+        dataUrlBytes.toString('base64') === dataUrlMatch[2]);
+      let isHttpUrl = false;
+      try {
+        const parsedUrl = new URL(avatarUrl);
+        isHttpUrl = parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:';
+      } catch {
+        isHttpUrl = false;
+      }
+      if (isValidDataUrl || isHttpUrl) {
+        nextAvatarUrl = avatarUrl;
+      } else if (upload?.ownerId === user.id && upload.mimeType.startsWith('image/')) {
+        nextAvatarUrl = `/api/uploads/${avatarId}`;
+      } else {
+        res.status(400).json({error: 'Profile photo must be an image uploaded by you'});
+        return;
+      }
+    }
+  }
+  if (typeof username === 'string') user.username = username.trim().replace(/^@/, '').toLowerCase();
+  user.avatarUrl = nextAvatarUrl;
+  if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
+  if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
+  const rawPresenceStatus = req.body?.presenceStatus;
+  if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
+    user.presenceStatus = rawPresenceStatus;
+  }
   if (typeof displayName === 'string') {
     const clean = displayName.trim().slice(0, 60);
     if (clean.length >= 2) user.displayName = clean;
@@ -458,25 +867,107 @@ app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
   if (typeof language === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(language)) {
     user.language = language;
   }
-  const rawPresenceStatus = req.body?.presenceStatus;
-  if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
-    user.presenceStatus = rawPresenceStatus;
-  }
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   broadcastPresence(user.id);
   res.json({user: toPublicUser(user)});
 });
 
+app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (!verifyPassword(currentPassword, user.passwordSalt, user.passwordHash)) {
+    res.status(403).json({error: 'Current password is incorrect'});
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({error: 'New password must be between 8 and 128 characters'});
+    return;
+  }
+  const next = hashPassword(newPassword);
+  user.passwordSalt = next.salt;
+  user.passwordHash = next.hash;
+  scheduleSave();
+  res.json({ok: true});
+});
+
+app.get('/api/blocked', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const blocked = (user.blockedIds || [])
+    .map((id) => store.users.find((item) => item.id === id))
+    .filter((item): item is StoredUser => Boolean(item))
+    .map(toPublicUser);
+  res.json({users: blocked});
+});
+
+app.post('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const targetId = String(req.params.userId);
+  if (targetId === user.id || !store.users.some((item) => item.id === targetId)) {
+    res.status(400).json({error: 'Invalid user to block'});
+    return;
+  }
+  user.blockedIds = Array.from(new Set([...(user.blockedIds || []), targetId]));
+  scheduleSave();
+  res.json({ok: true});
+});
+
+app.delete('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  user.blockedIds = (user.blockedIds || []).filter((id) => id !== String(req.params.userId));
+  scheduleSave();
+  res.json({ok: true});
+});
+
 // Users & Contacts
+app.get('/api/user/:id/profile', authMiddleware, (req: AuthedRequest, res) => {
+  const target = store.users.find((item) => item.id === String(req.params.id));
+  if (!target) {
+    res.status(404).json({error: 'User not found'});
+    return;
+  }
+  const viewer = store.users.find((item) => item.id === req.userId)!;
+  res.json({
+    user: toPublicUser(target),
+    blockedByMe: (viewer.blockedIds || []).includes(target.id),
+    blockedByThem: (target.blockedIds || []).includes(viewer.id),
+  });
+});
+
+app.post('/api/users/:id/block', authMiddleware, async (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  const target = store.users.find((item) => item.id === String(req.params.id));
+  if (!target || target.id === user.id) {
+    res.status(400).json({error: 'Invalid user to block'});
+    return;
+  }
+  user.blockedIds = Array.from(new Set([...(user.blockedIds || []), target.id]));
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  res.json({ok: true});
+});
+
+app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, res) => {
+  const user = store.users.find((item) => item.id === req.userId)!;
+  user.blockedIds = (user.blockedIds || []).filter((id) => id !== String(req.params.id));
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  res.json({ok: true});
+});
+
 app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const me = store.users.find((u) => u.id === req.userId)!;
+  const blockedIds = new Set([...(me.blockedIds || [])]);
   const matches = store.users
     .filter((u) => u.id !== me.id)
+    .filter((u) => !blockedIds.has(u.id) && !(u.blockedIds || []).includes(me.id))
     .filter((u) => {
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
+        (u.username || `user${u.id.replace(/-/g, '').slice(0, 12)}`).toLowerCase().includes(q.replace(/^@/, '')) ||
         u.identifier.toLowerCase().includes(q) ||
         u.identifier.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '__never__')
       );
@@ -494,6 +985,7 @@ app.get('/api/contacts', authMiddleware, (req: AuthedRequest, res) => {
   const contacts = me.contactIds
     .map((id) => store.users.find((u) => u.id === id))
     .filter((u): u is StoredUser => Boolean(u))
+    .filter((u) => !(me.blockedIds || []).includes(u.id) && !(u.blockedIds || []).includes(me.id))
     .map((u) => ({...toPublicUser(u), isContact: true}));
   res.json({contacts});
 });
@@ -508,6 +1000,10 @@ app.post('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res) =
   const target = store.users.find((u) => u.id === targetId);
   if (!target) {
     res.status(404).json({error: 'User not found'});
+    return;
+  }
+  if ((me.blockedIds || []).includes(target.id) || (target.blockedIds || []).includes(me.id)) {
+    res.status(403).json({error: 'This user is blocked'});
     return;
   }
   if (!me.contactIds.includes(targetId)) {
@@ -528,6 +1024,7 @@ app.delete('/api/contacts/:contactId', authMiddleware, (req: AuthedRequest, res)
 // Conversations
 app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const user = store.users.find((item) => item.id === uid)!;
   const items = store.conversations
     .filter((c) => c.memberIds.includes(uid))
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -545,6 +1042,11 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
   const target = store.users.find((u) => u.id === targetUserId);
   if (!target) {
     res.status(404).json({error: 'User not found'});
+    return;
+  }
+  const user = store.users.find((item) => item.id === uid)!;
+  if ((user.blockedIds || []).includes(target.id) || (target.blockedIds || []).includes(uid)) {
+    res.status(403).json({error: 'This user is blocked'});
     return;
   }
   let existing = store.conversations.find(
@@ -724,21 +1226,85 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
   }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
   const items = store.messages
-    .filter((m) => m.conversationId === conv.id && !m.deleted)
+      .filter((m) => m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid))
+
     .slice(-limit);
   res.json({messages: items});
 });
 
-app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
-  const {text, attachmentId, replyToId} = req.body || {};
+  const sender = store.users.find((item) => item.id === uid);
+  const blockedMember = conv.memberIds.some((id) => {
+    if (id === uid) return false;
+    const peer = store.users.find((item) => item.id === id);
+    return sender?.blockedIds?.includes(id) || peer?.blockedIds?.includes(uid);
+  });
+  if (blockedMember) {
+    res.status(403).json({error: 'This conversation is unavailable'});
+    return;
+  }
+  const {text, attachmentId, audioDataUrl, replyToId, clientId, type, durationSeconds} = req.body || {};
+  if (clientId !== undefined && (typeof clientId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId))) {
+    res.status(400).json({error: 'Invalid message ID'});
+    return;
+  }
+  const existingMessage = typeof clientId === 'string'
+    ? store.messages.find((message) => message.id === clientId)
+    : undefined;
+  if (existingMessage) {
+    if (existingMessage.conversationId !== conv.id || existingMessage.senderId !== uid) {
+      res.status(409).json({error: 'Message ID is already in use'});
+      return;
+    }
+    res.json({message: existingMessage});
+    return;
+  }
+  if (type !== undefined && type !== 'audio') {
+    res.status(400).json({error: 'Unsupported message type'});
+    return;
+  }
+  if (type === 'audio' && (!Number.isSafeInteger(durationSeconds) || durationSeconds < 0)) {
+    res.status(400).json({error: 'Invalid audio duration'});
+    return;
+  }
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 4000) : '';
   let attachment: StoredAttachment | undefined;
+
+  if (audioDataUrl !== undefined) {
+    if (type !== 'audio') {
+      res.status(400).json({error: 'Data URL attachments must be audio messages'});
+      return;
+    }
+    const dataUrlMatch = typeof audioDataUrl === 'string'
+      ? audioDataUrl.match(/^data:(audio\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/i)
+      : null;
+    const mimeType = dataUrlMatch?.[1].toLowerCase();
+    const audioBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[2], 'base64') : null;
+    const allowed = mimeType ? ALLOWED_UPLOAD_TYPES[mimeType] : undefined;
+    if (!dataUrlMatch || !mimeType?.startsWith('audio/') || !allowed || !audioBytes ||
+        audioBytes.length === 0 || audioBytes.toString('base64') !== dataUrlMatch[2] || attachmentId !== undefined) {
+      res.status(400).json({error: 'Invalid audio attachment'});
+      return;
+    }
+    if (audioBytes.length > MAX_UPLOAD_BYTES) {
+      res.status(413).json({error: 'Audio attachment must be 5 MB or smaller'});
+      return;
+    }
+    attachment = {
+      id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
+      name: `voice-message${allowed.ext}`,
+      mimeType,
+      size: audioBytes.length,
+      url: audioDataUrl,
+      kind: 'audio',
+    };
+  }
 
   if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
     const meta = store.uploads[attachmentId];
@@ -767,9 +1333,13 @@ app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest,
     res.status(400).json({error: 'Message cannot be empty'});
     return;
   }
+  if (type === 'audio' && attachment?.kind !== 'audio') {
+    res.status(400).json({error: 'Audio messages require an audio attachment'});
+    return;
+  }
 
   const msg: StoredMessage = {
-    id: crypto.randomUUID(),
+    id: typeof clientId === 'string' ? clientId : crypto.randomUUID(),
     conversationId: conv.id,
     senderId: uid,
     text: cleanText,
@@ -777,11 +1347,20 @@ app.post('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest,
     replyToId: typeof replyToId === 'string' ? replyToId : undefined,
     readBy: [uid],
     createdAt: Date.now(),
+    type: type === 'audio' ? 'audio' : undefined,
+    durationSeconds: type === 'audio' ? durationSeconds : undefined,
   };
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
   scheduleSave();
 
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist message:', error);
+    res.status(503).json({error: 'Could not persist message. Please retry.'});
+    return;
+  }
   broadcastToUsers(conv.memberIds, {type: 'message:created', message: msg});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -813,8 +1392,9 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
   res.json({ok: true});
 });
 
-app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: AuthedRequest, res) => {
+app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
+  const scope = req.query.scope === 'me' ? 'me' : 'everyone';
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
   if (!conv || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
@@ -825,18 +1405,56 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, (req: A
     res.status(404).json({error: 'Message not found'});
     return;
   }
+  if (scope === 'me') {
+    msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    res.json({ok: true, scope: 'me'});
+    return;
+  }
   if (msg.senderId !== uid && !conv.adminIds.includes(uid)) {
-    res.status(403).json({error: 'Not allowed to delete this message'});
+    res.status(403).json({error: 'Not allowed to delete for everyone'});
     return;
   }
   msg.deleted = true;
   scheduleSave();
+  if (!(await persistChanges(res))) return;
   broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
-  res.json({ok: true});
+  res.json({ok: true, scope: 'everyone'});
 });
+
+app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const conv = store.conversations.find((c) => c.id === String(req.params.id));
+  if (!conv || !conv.memberIds.includes(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const msg = store.messages.find((m) => m.id === String(req.params.messageId) && m.conversationId === conv.id);
+  if (!msg || msg.deleted) {
+    res.status(404).json({error: 'Message not found'});
+    return;
+  }
+  if (msg.senderId !== uid) {
+    res.status(403).json({error: 'Only the sender can edit this message'});
+    return;
+  }
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 4000) : '';
+  if (!text) {
+    res.status(400).json({error: 'Message cannot be empty'});
+    return;
+  }
+  msg.text = text;
+  msg.editedAt = Date.now();
+  scheduleSave();
+  if (!(await persistChanges(res))) return;
+  broadcastToUsers(conv.memberIds, {type: 'message:updated', message: msg});
+  res.json({message: msg});
+});
+
 
 // Secure Uploads (<= 5MB)
 app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
@@ -883,6 +1501,13 @@ app.get('/api/uploads/:id', (req, res) => {
     res.status(404).json({error: 'File not found'});
     return;
   }
+  if (meta.url && SUPABASE_URL) {
+    const supabaseBase = SUPABASE_URL.replace(/\/+$/, '');
+    if (meta.url.startsWith(`${supabaseBase}/storage/v1/`)) {
+      res.redirect(302, meta.url);
+      return;
+    }
+  }
   const fullPath = path.resolve(UPLOADS_DIR, meta.fileName);
   if (!fullPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(fullPath)) {
     res.status(404).json({error: 'File missing'});
@@ -896,6 +1521,551 @@ app.get('/api/uploads/:id', (req, res) => {
     `${allowed?.inlineSafe ? 'inline' : 'attachment'}; filename="${meta.name.replace(/"/g, '')}"`,
   );
   res.sendFile(fullPath);
+});
+
+function toStoryDto(story: StoredStory, viewerId: string) {
+  const user = store.users.find((item) => item.id === story.userId);
+  if (!user) return null;
+  const viewerIds = (story.viewerIds || []).filter((id) => id !== story.userId);
+  return {
+    id: story.id,
+    clientId: story.clientId,
+    userId: story.userId,
+    user: toPublicUser(user),
+    text: story.text,
+    attachment: story.attachment,
+    audioAttachment: story.audioAttachment,
+    createdAt: story.createdAt,
+    expiresAt: story.expiresAt,
+    viewerCount: viewerIds.length,
+    background: story.background,
+    fontStyle: story.fontStyle,
+    scale: story.scale,
+    fit: story.fit,
+    viewedByMe: viewerIds.includes(viewerId),
+    viewers: story.userId === viewerId
+      ? viewerIds
+          .map((id) => {
+            const viewer = store.users.find((item) => item.id === id);
+            return viewer
+              ? {userId: id, user: toPublicUser(viewer), viewedAt: story.viewerTimestamps?.[id] || story.createdAt}
+              : null;
+          })
+          .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+          .sort((a, b) => b.viewedAt - a.viewedAt)
+      : undefined,
+  };
+}
+
+app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const user = store.users.find((item) => item.id === uid)!;
+  const cutoff = Date.now();
+  const active = (store.stories || []).filter((story) => story.expiresAt > cutoff);
+  if (active.length !== (store.stories || []).length) {
+    store.stories = active;
+    scheduleSave();
+  }
+  const stories = active
+    .filter((story) => story.userId === uid || (user.contactIds.includes(story.userId) && !(user.blockedIds || []).includes(story.userId) && !(store.users.find((item) => item.id === story.userId)?.blockedIds || []).includes(uid)))
+    .map((story) => toStoryDto(story, uid))
+    .filter((story): story is NonNullable<typeof story> => Boolean(story))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  res.json({stories});
+});
+
+app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {name, mimeType, size} = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || typeof mimeType !== 'string' || typeof size !== 'number' || !Number.isFinite(size)) {
+    res.status(400).json({error: 'Invalid story video upload payload'});
+    return;
+  }
+  const allowed = ALLOWED_UPLOAD_TYPES[mimeType];
+  if (!allowed || !mimeType.startsWith('video/')) {
+    res.status(400).json({error: 'Unsupported story video type'});
+    return;
+  }
+  const byteSize = Math.floor(size);
+  if (byteSize <= 0) {
+    res.status(400).json({error: 'Invalid video size'});
+    return;
+  }
+  if (byteSize > MAX_STORY_VIDEO_BYTES) {
+    res.status(413).json({error: 'Story video must be 50 MB or smaller'});
+    return;
+  }
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    res.status(503).json({error: 'Direct video storage is not configured on the server'});
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const safeName = sanitizeFileName(name);
+  const objectPath = `videos/${uid}/${id}${allowed.ext}`;
+  const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const encodedBucket = encodeURIComponent(SUPABASE_STORAGE_BUCKET);
+
+  try {
+    const signRes = await fetch(`${baseUrl}/storage/v1/object/upload/sign/${encodedBucket}/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    if (!signRes.ok) {
+      const errText = await signRes.text().catch(() => '');
+      console.error('Supabase signed upload URL error:', signRes.status, errText);
+      res.status(502).json({error: 'Could not prepare direct video upload'});
+      return;
+    }
+    const signData = (await signRes.json().catch(() => ({}))) as {url?: string; token?: string};
+    if (typeof signData.url !== 'string' || !signData.url) {
+      res.status(502).json({error: 'Invalid signed upload URL returned by storage'});
+      return;
+    }
+    const uploadUrl = signData.url.startsWith('http://') || signData.url.startsWith('https://')
+      ? signData.url
+      : `${baseUrl}/storage/v1${signData.url.startsWith('/') ? '' : '/'}${signData.url}`;
+    const publicUrl = `${baseUrl}/storage/v1/object/public/${encodedBucket}/${objectPath}`;
+
+    store.uploads[id] = {
+      name: safeName,
+      mimeType,
+      size: byteSize,
+      ownerId: uid,
+      fileName: `${id}${allowed.ext}`,
+      url: publicUrl,
+      storagePath: objectPath,
+    };
+    scheduleSave();
+    await flushSaveToSupabase();
+
+    res.status(201).json({
+      id,
+      uploadUrl,
+      token: signData.token,
+      publicUrl,
+      name: safeName,
+      mimeType,
+      size: byteSize,
+      storagePath: objectPath,
+    });
+  } catch (err) {
+    console.error('Could not create story upload URL:', err);
+    res.status(503).json({error: 'Could not persist story video upload metadata. Please retry.'});
+  }
+});
+
+app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9-]{36}$/i.test(req.body.clientId)
+    ? req.body.clientId
+    : undefined;
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
+  const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId : '';
+  const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
+  const allowedBackgrounds = new Set([
+    'linear-gradient(135deg,#673de6,#c026d3)',
+    'linear-gradient(135deg,#ec4899,#f97316)',
+    'linear-gradient(135deg,#0f766e,#22c55e)',
+    'linear-gradient(135deg,#1d4ed8,#06b6d4)',
+    'linear-gradient(135deg,#111827,#4b5563)',
+    'linear-gradient(135deg,#b45309,#facc15)',
+  ]);
+  const background = typeof req.body?.background === 'string' && allowedBackgrounds.has(req.body.background)
+    ? req.body.background
+    : undefined;
+  const fontStyle = req.body?.fontStyle === 'serif' ? 'serif' : 'sans';
+  const scale = typeof req.body?.scale === 'number' && Number.isFinite(req.body.scale)
+    ? Math.min(2.5, Math.max(1, req.body.scale))
+    : 1;
+  const fit = req.body?.fit === 'cover' ? 'cover' : 'contain';
+  let attachment: StoredAttachment | undefined;
+  if (imageDataUrl) {
+    const dataUrlMatch = imageDataUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
+    const imageBytes = dataUrlMatch ? Buffer.from(dataUrlMatch[1], 'base64') : null;
+    if (!dataUrlMatch || !imageBytes || imageBytes.length > 120 * 1024 ||
+        imageBytes.toString('base64') !== dataUrlMatch[1] ||
+        imageBytes[0] !== 0xff || imageBytes[1] !== 0xd8 ||
+        imageBytes[imageBytes.length - 2] !== 0xff || imageBytes[imageBytes.length - 1] !== 0xd9) {
+      res.status(400).json({error: 'Story photo must be a JPEG image no larger than 120 KB'});
+      return;
+    }
+    attachment = {
+      id: crypto.randomUUID(),
+      name: 'story.jpg',
+      mimeType: 'image/jpeg',
+      size: imageBytes.length,
+      url: imageDataUrl,
+      kind: 'image',
+    };
+  } else if (attachmentId) {
+    if (!store.uploads[attachmentId]) {
+      try {
+        await ensureLoaded();
+      } catch (error) {
+        console.error('Could not refresh upload metadata:', error);
+      }
+    }
+    const meta = store.uploads[attachmentId];
+    if (!meta || meta.ownerId !== uid || !(meta.mimeType.startsWith('image/') || meta.mimeType.startsWith('video/'))) {
+      res.status(400).json({error: 'Story photo or video is invalid'});
+      return;
+    }
+    const maxBytes = meta.mimeType.startsWith('video/') ? MAX_STORY_VIDEO_BYTES : MAX_UPLOAD_BYTES;
+    if (meta.size > maxBytes) {
+      res.status(413).json({error: meta.mimeType.startsWith('video/') ? 'Story video must be 50 MB or smaller' : 'File must be 5 MB or smaller'});
+      return;
+    }
+    const kind = meta.mimeType.startsWith('video/') ? 'video' : 'image';
+    attachment = {
+      id: attachmentId,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: meta.size,
+      url: meta.url || `/api/uploads/${attachmentId}`,
+      kind,
+    };
+  }
+  const audioAttachmentId = typeof req.body?.audioAttachmentId === 'string' ? req.body.audioAttachmentId : '';
+  let audioAttachment: StoredAttachment | undefined;
+  if (audioAttachmentId) {
+    const meta = store.uploads[audioAttachmentId];
+    if (!meta || meta.ownerId !== uid || !meta.mimeType.startsWith('audio/')) {
+      res.status(400).json({error: 'Story audio is invalid'});
+      return;
+    }
+    audioAttachment = {
+      id: audioAttachmentId,
+      name: meta.name,
+      mimeType: meta.mimeType,
+      size: meta.size,
+      url: `/api/uploads/${audioAttachmentId}`,
+      kind: 'audio',
+    };
+  }
+  if (!text && !attachment && !audioAttachment) {
+    res.status(400).json({error: 'A story needs text, a photo, video, or audio'});
+    return;
+  }
+  const now = Date.now();
+  const story: StoredStory = {
+    id: crypto.randomUUID(),
+    clientId,
+    userId: uid,
+    text,
+    attachment,
+    audioAttachment,
+    createdAt: now,
+    expiresAt: now + 24 * 60 * 60 * 1000,
+    viewerIds: [],
+    viewerTimestamps: {},
+    background,
+    fontStyle,
+    scale,
+    fit,
+  };
+  const previousStories = store.stories || [];
+  store.stories = [...previousStories.filter((item) => item.expiresAt > now), story];
+  scheduleSave();
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist new story:', error);
+    store.stories = previousStories;
+    scheduleSave();
+    res.status(503).json({error: 'Could not persist story. Please retry.'});
+    return;
+  }
+  const dto = toStoryDto(story, uid);
+  if (!dto) {
+    res.status(500).json({error: 'Could not load story owner'});
+    return;
+  }
+  res.status(201).json({story: dto});
+});
+
+const deleteStoryHandler = async (req: AuthedRequest, res: Response) => {
+  try {
+    await ensureLoaded();
+  } catch (error) {
+    console.error('Could not load current stories before deletion:', error);
+    res.status(503).json({error: 'Could not load current stories. Please retry.'});
+    return;
+  }
+
+  const uid = req.userId!;
+  const storyId = String(req.params.id);
+  const existingStories = store.stories || [];
+  const story = existingStories.find(
+    (item) => String(item.id) === String(storyId),
+  );
+  if (!story) {
+    res.status(404).json({error: 'Story not found'});
+    return;
+  }
+  if (String(story.userId || story.ownerId) !== String(uid)) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  const previousDeletedStoryIds = store.deletedStoryIds || [];
+  store.deletedStoryIds = mergeDeletedStoryIds(previousDeletedStoryIds, [storyId]);
+  store.stories = existingStories.filter(
+    (item) => String(item.id) !== String(storyId) || String(item.userId || item.ownerId) !== String(uid),
+  );
+  scheduleSave();
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist story deletion:', error);
+    store.stories = existingStories;
+    store.deletedStoryIds = previousDeletedStoryIds;
+    scheduleSave();
+    res.status(503).json({error: 'Could not persist story deletion. Please retry.'});
+    return;
+  }
+  res.json({ok: true});
+};
+
+app.delete('/api/stories/:id', authMiddleware, deleteStoryHandler);
+app.post('/api/stories/:id/delete', authMiddleware, deleteStoryHandler);
+
+app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const story = (store.stories || []).find(
+    (item) => item.id === String(req.params.id) && item.expiresAt > Date.now(),
+  );
+  if (!story) {
+    res.status(404).json({error: 'Story not found'});
+    return;
+  }
+  const owner = store.users.find((item) => item.id === story.userId);
+  const viewer = store.users.find((item) => item.id === uid);
+  if (story.userId !== uid && (!owner || !viewer?.contactIds.includes(owner.id) || viewer.blockedIds?.includes(owner.id) || owner.blockedIds?.includes(uid))) {
+    res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  if (!story.viewerIds.includes(uid)) {
+    if (uid !== story.userId) {
+      story.viewerIds.push(uid);
+      story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
+      scheduleSave();
+    }
+  }
+  res.json({ok: true});
+});
+
+app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const targetId = typeof req.body?.userId === 'string' ? req.body.userId : '';
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+  if (!text || !targetId || targetId === uid) {
+    res.status(400).json({error: 'A story reply and recipient are required'});
+    return;
+  }
+  const target = store.users.find((user) => user.id === targetId);
+  const sender = store.users.find((user) => user.id === uid);
+  if (!target || !sender?.contactIds.includes(targetId) || sender.blockedIds?.includes(targetId) || target.blockedIds?.includes(uid)) {
+    res.status(403).json({error: 'Story owner is not a friend'});
+    return;
+  }
+  let conv = store.conversations.find(
+    (item) => item.type === 'direct' && item.memberIds.includes(uid) && item.memberIds.includes(targetId),
+  );
+  if (!conv) {
+    const now = Date.now();
+    conv = {
+      id: crypto.randomUUID(),
+      type: 'direct',
+      name: target.displayName,
+      description: '',
+      avatarColor: target.avatarColor,
+      memberIds: [uid, targetId],
+      adminIds: [],
+      createdBy: uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.conversations.push(conv);
+  }
+  const message: StoredMessage = {
+    id: crypto.randomUUID(),
+    conversationId: conv.id,
+    senderId: uid,
+    text,
+    readBy: [uid],
+    createdAt: Date.now(),
+  };
+  store.messages.push(message);
+  conv.updatedAt = message.createdAt;
+  scheduleSave();
+  for (const memberId of conv.memberIds) {
+    sendToUser(memberId, {type: 'message:created', message});
+    sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conv, memberId)});
+  }
+  res.status(201).json({conversation: buildConversationDto(conv, uid), message});
+});
+
+function pushCallSignal(toUserId: string, event: Record<string, unknown>) {
+  if (!Array.isArray(store.callSignals)) store.callSignals = [];
+  const cutoff = Date.now() - 60_000;
+  store.callSignals = store.callSignals.filter((s) => s.createdAt > cutoff);
+  const requestedId = typeof event.clientSignalId === 'string' ? event.clientSignalId : '';
+  if (requestedId && store.callSignals.some((signal) => signal.id === requestedId)) return;
+  store.callSignals.push({
+    id: requestedId || crypto.randomUUID(),
+    toUserId,
+    event,
+    createdAt: Date.now(),
+  });
+}
+
+app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  if (!Array.isArray(store.callSignals)) {
+    res.json({events: []});
+    return;
+  }
+  const cutoff = Date.now() - 60_000;
+  const active = store.callSignals.filter((signal) => signal.createdAt > cutoff);
+  if (active.length !== store.callSignals.length) {
+    store.callSignals = active;
+    scheduleSave();
+  }
+  const mine = active.filter((signal) => signal.toUserId === uid);
+  const activeCallIds = new Set(store.calls.filter((call) => call.status === 'ringing' || call.status === 'active').map((call) => call.id));
+  res.json({
+    events: mine
+      .filter((signal) => {
+        const callId = typeof signal.event.callId === 'string' ? signal.event.callId : '';
+        const type = String(signal.event.type || '');
+        if (!callId) return true;
+        const call = store.calls.find((item) => item.id === callId);
+        if (call && usersBlockEachOther(call.callerId, call.calleeId)) return false;
+        if (type === 'call:incoming') return activeCallIds.has(callId);
+        return Boolean(call);
+      })
+      .map((signal) => ({...signal.event, signalId: signal.id})),
+  });
+});
+
+app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) => {
+  const senderId = req.userId!;
+  const data = (req.body || {}) as Record<string, unknown>;
+  const type = String(data.type || '');
+
+  if (type === 'call:invite') {
+    const toUserId = String(data.toUserId || '');
+    const conversationId = String(data.conversationId || '');
+    const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
+    const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
+    const conv = store.conversations.find((c) => c.id === conversationId);
+    if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
+    if (usersBlockEachOther(senderId, toUserId)) {
+      res.status(403).json({error: 'This user is blocked'});
+      return;
+    }
+    const caller = store.users.find((u) => u.id === senderId);
+    if (!caller) {
+      res.status(404).json({error: 'Caller not found'});
+      return;
+    }
+    const callRecord: StoredCall = {
+      id: callId,
+      conversationId,
+      callerId: senderId,
+      calleeId: toUserId,
+      type: callType,
+      status: 'ringing',
+      startedAt: Date.now(),
+      durationSec: 0,
+    };
+    store.calls.push(callRecord);
+    let callLogMessage: StoredMessage | null = null;
+    if (isUserOnline(toUserId)) {
+      pushCallSignal(toUserId, {
+        type: 'call:incoming',
+        callId,
+        conversationId,
+        callType,
+        fromUser: toPublicUser(caller),
+      });
+    } else {
+      callRecord.status = 'missed';
+      callRecord.endedAt = Date.now();
+      callLogMessage = addCallLogMessage(callRecord, 'missed', senderId);
+      pushCallSignal(senderId, {type: 'call:unavailable', callId, toUserId});
+    }
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    if (callLogMessage) broadcastCallLogMessage(callLogMessage);
+    res.json({ok: true, callId});
+    return;
+  }
+
+  if (
+    type === 'call:accept' ||
+    type === 'call:reject' ||
+    type === 'call:end' ||
+    type === 'call:offer' ||
+    type === 'call:answer' ||
+    type === 'call:ice' ||
+    type === 'call:toggle_media'
+  ) {
+    const callId = String(data.callId || '');
+    const call = store.calls.find((c) => c.id === callId);
+    if (!call || (call.callerId !== senderId && call.calleeId !== senderId)) {
+      res.status(404).json({error: 'Call not found'});
+      return;
+    }
+    const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+    if (usersBlockEachOther(senderId, peerId)) {
+      res.status(403).json({error: 'This user is blocked'});
+      return;
+    }
+
+    let callLogMessage: StoredMessage | null = null;
+    if (type === 'call:accept') {
+      if (call.status === 'ringing') {
+        call.status = 'active';
+        call.answeredAt = Date.now();
+      }
+    } else if (type === 'call:reject') {
+      if (call.status === 'ringing' || call.status === 'active') {
+        call.status = 'rejected';
+        call.endedAt = Date.now();
+        callLogMessage = addCallLogMessage(call, 'declined', senderId);
+      }
+    } else if (type === 'call:end') {
+      if (call.status === 'ringing' || call.status === 'active') {
+        call.endedAt = Date.now();
+        if (call.answeredAt) {
+          call.status = 'completed';
+          call.durationSec = Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000));
+          callLogMessage = addCallLogMessage(call, 'completed', senderId);
+        } else {
+          call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+          callLogMessage = addCallLogMessage(call, 'missed', senderId);
+        }
+      }
+    }
+
+    pushCallSignal(peerId, {...data, fromUserId: senderId, callId});
+    scheduleSave();
+    if (!(await persistChanges(res))) return;
+    if (callLogMessage) broadcastCallLogMessage(callLogMessage);
+    res.json({ok: true});
+    return;
+  }
+
+  res.json({ok: true});
 });
 
 // Calls History
@@ -929,11 +2099,15 @@ function broadcastPresence(userId: string) {
     }
   }
   for (const cid of user.contactIds) related.add(cid);
-  broadcastToUsers(Array.from(related), {
+  const recipients = Array.from(related).filter((recipientId) => {
+    const recipient = store.users.find((item) => item.id === recipientId);
+    return recipient && !(user.blockedIds || []).includes(recipientId) && !(recipient.blockedIds || []).includes(userId);
+  });
+  broadcastToUsers(recipients, {
     type: 'presence:update',
     userId,
-    online: isUserOnline(userId),
-    lastSeen: user.lastSeen,
+    online: user.showOnline !== false && isUserOnline(userId),
+    lastSeen: user.showLastSeen === false ? 0 : user.lastSeen,
     presenceStatus: user.presenceStatus || 'available',
   });
 }
@@ -963,7 +2137,7 @@ wss.on('connection', (ws) => {
     if (!authedUserId) ws.close(4001, 'Auth timeout');
   }, 10000);
 
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(String(raw)) as Record<string, unknown>;
@@ -1013,6 +2187,7 @@ wss.on('connection', (ws) => {
       const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
       const conv = store.conversations.find((c) => c.id === conversationId);
       if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) return;
+      if (usersBlockEachOther(senderId, toUserId)) return;
 
       const caller = store.users.find((u) => u.id === senderId);
       if (!caller) return;
@@ -1042,7 +2217,15 @@ wss.on('connection', (ws) => {
       } else {
         callRecord.status = 'missed';
         callRecord.endedAt = Date.now();
+        const callLogMessage = addCallLogMessage(callRecord, 'missed', senderId);
         scheduleSave();
+        try {
+          await flushSaveToSupabase();
+        } catch (err) {
+          console.error('Could not persist missed call log:', err);
+          return;
+        }
+        if (callLogMessage) broadcastCallLogMessage(callLogMessage);
         sendToUser(senderId, {type: 'call:unavailable', callId, toUserId});
       }
       return;
@@ -1061,7 +2244,9 @@ wss.on('connection', (ws) => {
       const call = store.calls.find((c) => c.id === callId);
       if (!call || (call.callerId !== senderId && call.calleeId !== senderId)) return;
       const peerId = call.callerId === senderId ? call.calleeId : call.callerId;
+      if (usersBlockEachOther(senderId, peerId)) return;
 
+      let callLogMessage: StoredMessage | null = null;
       if (type === 'call:accept') {
         call.status = 'active';
         call.answeredAt = Date.now();
@@ -1069,18 +2254,30 @@ wss.on('connection', (ws) => {
       } else if (type === 'call:reject') {
         call.status = 'rejected';
         call.endedAt = Date.now();
+        callLogMessage = addCallLogMessage(call, 'declined', senderId);
         scheduleSave();
       } else if (type === 'call:end') {
         call.endedAt = Date.now();
         if (call.answeredAt) {
           call.status = 'completed';
-          call.durationSec = Math.max(1, Math.round((call.endedAt - call.answeredAt) / 1000));
+          call.durationSec = Math.max(0, Math.floor((call.endedAt - call.answeredAt) / 1000));
+          callLogMessage = addCallLogMessage(call, 'completed', senderId);
         } else {
           call.status = call.callerId === senderId ? 'cancelled' : 'missed';
+          callLogMessage = addCallLogMessage(call, 'missed', senderId);
         }
         scheduleSave();
       }
 
+      if (callLogMessage) {
+        try {
+          await flushSaveToSupabase();
+        } catch (err) {
+          console.error('Could not persist call log:', err);
+          return;
+        }
+        broadcastCallLogMessage(callLogMessage);
+      }
       sendToUser(peerId, {...data, fromUserId: senderId, callId});
     }
   });
@@ -1152,3 +2349,4 @@ start().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
 });
+export default app;

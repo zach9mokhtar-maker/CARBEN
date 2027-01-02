@@ -27,8 +27,8 @@ export const Avatar: React.FC<AvatarProps> = ({
   showOfflineDot = false,
 }) => {
   const initial = (name || '?').trim().charAt(0).toUpperCase();
-  const badgeSize = size >= 90 ? 26 : size >= 58 ? 20 : 17;
-  const iconSize = size >= 90 ? 19 : size >= 58 ? 15 : 12;
+  const badgeSize = size >= 90 ? 22 : size >= 58 ? 18 : 15;
+  const iconSize = size >= 90 ? 15 : size >= 58 ? 12 : 10;
   return (
     <div
       className={`relative shrink-0 rounded-full flex items-center justify-center font-bold text-white shadow-inner select-none ${className}`}
