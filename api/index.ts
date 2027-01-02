@@ -1574,6 +1574,62 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   res.json({stories});
 });
 
+function extractSupabaseError(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as {message?: unknown; error?: unknown};
+    const msg = typeof parsed.message === 'string'
+      ? parsed.message
+      : typeof parsed.error === 'string'
+        ? parsed.error
+        : '';
+    if (msg.trim()) return msg.trim().replace(/\s+/g, ' ').slice(0, 200);
+  } catch {
+    // Plain-text error body
+  }
+  return trimmed.replace(/\s+/g, ' ').slice(0, 200);
+}
+
+async function ensureSupabaseBucket(baseUrl: string, bucketName: string, includeSizeLimit = true): Promise<void> {
+  if (!SUPABASE_KEY) return;
+  const payload: Record<string, unknown> = {
+    id: bucketName,
+    name: bucketName,
+    public: true,
+  };
+  if (includeSizeLimit) {
+    payload.file_size_limit = MAX_STORY_VIDEO_BYTES;
+  }
+  const createRes = await fetch(`${baseUrl}/storage/v1/bucket`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (createRes.ok || createRes.status === 409) return;
+  const errText = await createRes.text().catch(() => '');
+  if (/already exists|duplicate/i.test(errText)) return;
+  if (includeSizeLimit && /file_size_limit|limit|size|exceed/i.test(errText)) {
+    await ensureSupabaseBucket(baseUrl, bucketName, false).catch(() => {});
+  }
+}
+
+async function requestSignedUploadUrl(baseUrl: string, encodedBucket: string, objectPath: string) {
+  return fetch(`${baseUrl}/storage/v1/object/upload/sign/${encodedBucket}/${objectPath}`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+}
+
 app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {name, mimeType, size} = req.body || {};
@@ -1596,7 +1652,7 @@ app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, r
     return;
   }
   if (!SUPABASE_URL || !SUPABASE_KEY) {
-    res.status(503).json({error: 'Direct video storage is not configured on the server'});
+    res.status(503).json({error: 'Direct video storage is not configured on the server', fallbackAvailable: true});
     return;
   }
 
@@ -1607,24 +1663,31 @@ app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, r
   const encodedBucket = encodeURIComponent(SUPABASE_STORAGE_BUCKET);
 
   try {
-    const signRes = await fetch(`${baseUrl}/storage/v1/object/upload/sign/${encodedBucket}/${objectPath}`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
+    await ensureSupabaseBucket(baseUrl, SUPABASE_STORAGE_BUCKET).catch(() => {});
+    let signRes = await requestSignedUploadUrl(baseUrl, encodedBucket, objectPath);
     if (!signRes.ok) {
-      const errText = await signRes.text().catch(() => '');
-      console.error('Supabase signed upload URL error:', signRes.status, errText);
-      res.status(502).json({error: 'Could not prepare direct video upload'});
-      return;
+      let errText = await signRes.text().catch(() => '');
+      let reason = extractSupabaseError(errText, `HTTP ${signRes.status}`);
+      if (signRes.status === 404 || /bucket|not found/i.test(reason)) {
+        await ensureSupabaseBucket(baseUrl, SUPABASE_STORAGE_BUCKET, false).catch(() => {});
+        signRes = await requestSignedUploadUrl(baseUrl, encodedBucket, objectPath);
+        if (!signRes.ok) {
+          errText = await signRes.text().catch(() => '');
+          reason = extractSupabaseError(errText, `HTTP ${signRes.status}`);
+        }
+      }
+      if (!signRes.ok) {
+        console.error('Supabase signed upload URL error:', signRes.status, errText);
+        res.status(502).json({
+          error: `Could not prepare direct video upload: ${reason}`,
+          fallbackAvailable: true,
+        });
+        return;
+      }
     }
     const signData = (await signRes.json().catch(() => ({}))) as {url?: string; token?: string};
     if (typeof signData.url !== 'string' || !signData.url) {
-      res.status(502).json({error: 'Invalid signed upload URL returned by storage'});
+      res.status(502).json({error: 'Invalid signed upload URL returned by storage', fallbackAvailable: true});
       return;
     }
     const uploadUrl = signData.url.startsWith('http://') || signData.url.startsWith('https://')
@@ -1656,9 +1719,104 @@ app.post('/api/stories/upload-url', authMiddleware, async (req: AuthedRequest, r
     });
   } catch (err) {
     console.error('Could not create story upload URL:', err);
-    res.status(503).json({error: 'Could not persist story video upload metadata. Please retry.'});
+    res.status(503).json({
+      error: 'Could not persist story video upload metadata. Please retry.',
+      fallbackAvailable: true,
+    });
   }
 });
+
+app.post(
+  '/api/stories/upload-video',
+  authMiddleware,
+  express.raw({type: ['video/mp4', 'video/webm', 'video/quicktime'], limit: '50mb'}),
+  async (req: AuthedRequest, res) => {
+    const uid = req.userId!;
+    const rawContentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const allowed = ALLOWED_UPLOAD_TYPES[rawContentType];
+    if (!allowed || !rawContentType.startsWith('video/')) {
+      res.status(400).json({error: 'Unsupported story video type'});
+      return;
+    }
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.length === 0) {
+      res.status(400).json({error: 'Video file is empty'});
+      return;
+    }
+    if (buf.length > MAX_STORY_VIDEO_BYTES) {
+      res.status(413).json({error: 'Story video must be 50 MB or smaller'});
+      return;
+    }
+    let decodedName = `video${allowed.ext}`;
+    const rawNameHeader = req.headers['x-file-name'];
+    if (typeof rawNameHeader === 'string' && rawNameHeader.trim()) {
+      try {
+        decodedName = decodeURIComponent(rawNameHeader.trim());
+      } catch {
+        decodedName = rawNameHeader.trim();
+      }
+    }
+    const id = crypto.randomUUID();
+    const safeName = sanitizeFileName(decodedName);
+    const fileName = `${id}${allowed.ext}`;
+    const objectPath = `videos/${uid}/${fileName}`;
+
+    if (SUPABASE_URL && SUPABASE_KEY) {
+      const baseUrl = SUPABASE_URL.replace(/\/+$/, '');
+      const encodedBucket = encodeURIComponent(SUPABASE_STORAGE_BUCKET);
+      try {
+        await ensureSupabaseBucket(baseUrl, SUPABASE_STORAGE_BUCKET).catch(() => {});
+        const uploadRes = await fetch(`${baseUrl}/storage/v1/object/${encodedBucket}/${objectPath}`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': rawContentType,
+            'x-upsert': 'true',
+          },
+          body: new Uint8Array(buf),
+        });
+        if (uploadRes.ok) {
+          const publicUrl = `${baseUrl}/storage/v1/object/public/${encodedBucket}/${objectPath}`;
+          store.uploads[id] = {
+            name: safeName,
+            mimeType: rawContentType,
+            size: buf.length,
+            ownerId: uid,
+            fileName,
+            url: publicUrl,
+            storagePath: objectPath,
+          };
+          scheduleSave();
+          await flushSaveToSupabase().catch(() => {});
+          res.status(201).json({id, name: safeName, mimeType: rawContentType, size: buf.length, url: publicUrl});
+          return;
+        }
+        const errText = await uploadRes.text().catch(() => '');
+        console.error('Supabase fallback video upload error:', uploadRes.status, extractSupabaseError(errText, `HTTP ${uploadRes.status}`));
+      } catch (err) {
+        console.error('Supabase fallback video upload exception:', err);
+      }
+    }
+
+    const fullPath = path.resolve(UPLOADS_DIR, fileName);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({error: 'Invalid path'});
+      return;
+    }
+    fs.writeFileSync(fullPath, buf);
+    store.uploads[id] = {name: safeName, mimeType: rawContentType, size: buf.length, ownerId: uid, fileName};
+    scheduleSave();
+    await flushSaveToSupabase().catch(() => {});
+    res.status(201).json({
+      id,
+      name: safeName,
+      mimeType: rawContentType,
+      size: buf.length,
+      url: `/api/uploads/${id}`,
+    });
+  },
+);
 
 app.post('/api/stories', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;

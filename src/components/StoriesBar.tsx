@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Album, Camera, ChevronLeft, ChevronRight, Eye, ImagePlus, Layout, MoreVertical, Plus, Trash2, Type, Volume2, X} from 'lucide-react';
 import {FluidMicIcon, FluidSendIcon} from './FluidIcons';
-import {api} from '../api';
+import {api, getAuthToken} from '../api';
 import {formatAppDateTime, formatAppTime, type TranslationKeys} from '../i18n';
 import type {Conversation, PublicUser, Story} from '../types';
 import {Avatar} from './Avatar';
@@ -497,8 +497,29 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
         if (image.type.startsWith('image/')) {
           imageDataUrl = await compressStoryImage(image);
         } else {
-          const upload = await api.uploadStoryVideoDirect(image);
-          attachmentId = upload.id;
+          try {
+            const upload = await api.uploadStoryVideoDirect(image);
+            attachmentId = upload.id;
+          } catch (directErr) {
+            const token = getAuthToken();
+            const mimeType = image.type || 'video/mp4';
+            const fallbackRes = await fetch('/api/stories/upload-video', {
+              method: 'POST',
+              headers: {
+                ...(token ? {Authorization: `Bearer ${token}`} : {}),
+                'Content-Type': mimeType,
+                'X-File-Name': encodeURIComponent(image.name || 'video.mp4'),
+              },
+              body: image,
+            });
+            const fallbackData = (await fallbackRes.json().catch(() => ({}))) as {id?: string; error?: string};
+            if (!fallbackRes.ok || !fallbackData.id) {
+              const directMsg = directErr instanceof Error ? directErr.message : '';
+              const fallbackMsg = fallbackData.error || `HTTP ${fallbackRes.status}`;
+              throw new Error(directMsg ? `${directMsg} (${fallbackMsg})` : fallbackMsg);
+            }
+            attachmentId = fallbackData.id;
+          }
         }
       }
       let audioAttachmentId: string | undefined;
@@ -631,15 +652,22 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#687693] dark:text-slate-400">CORBEN MOMENT</p>
                   <h2 className="mt-0.5 text-lg font-bold tracking-tight">{studioOpen ? (isRtl ? 'استوديو النص' : 'Text Moment') : (isRtl ? 'إنشاء Moment' : 'New Moment')}</h2>
                 </div>
-                {(image || voice) && (
-                  <button
-                    type="button"
-                    onClick={() => { setImage(null); setVoice(null); setText(''); }}
-                    className="corben-action-tap rounded-full bg-black/[0.05] px-3 py-1.5 text-xs font-semibold text-[#1f2c56]/75 transition hover:bg-black/[0.09] dark:bg-white/[0.07] dark:text-slate-200"
-                  >
-                    {isRtl ? 'مسح' : 'Clear'}
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {imagePreview && !studioOpen && pickerTab === 'media' && (
+                    <span className="rounded-full border border-[#1f2c56]/15 bg-white/80 px-2.5 py-1 text-[10px] font-semibold text-[#1f2c56] shadow-xs dark:border-white/15 dark:bg-white/[0.08] dark:text-slate-100">
+                      {image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}
+                    </span>
+                  )}
+                  {(image || voice) && (
+                    <button
+                      type="button"
+                      onClick={() => { setImage(null); setVoice(null); setText(''); }}
+                      className="corben-action-tap rounded-full bg-black/[0.05] px-3 py-1.5 text-xs font-semibold text-[#1f2c56]/75 transition hover:bg-black/[0.09] dark:bg-white/[0.07] dark:text-slate-200"
+                    >
+                      {isRtl ? 'مسح' : 'Clear'}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2.5">
@@ -788,9 +816,6 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
                             className="h-full w-full transition-transform duration-150"
                           />
                         )}
-                        <span className="pointer-events-none absolute end-3 top-3 rounded-full border border-white/25 bg-[#10182f]/55 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md">
-                          {image?.type.startsWith('video/') ? `${durationLabel} · ${isRtl ? 'فيديو' : 'VIDEO'}` : (isRtl ? 'معاينة' : 'PREVIEW')}
-                        </span>
                       </div>
 
                       {/* Caption & Send bar cleanly BELOW the media preview */}
