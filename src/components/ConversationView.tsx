@@ -69,11 +69,96 @@ let audioCtxUnlocked = false;
 let activeVoiceStopFn: (() => void) | null = null;
 const decodedAudioBufferCache = new Map<string, AudioBuffer>();
 const localAudioArrayBufferCache = new Map<string, ArrayBuffer>();
+const voiceAudioElementPool = new Map<string, HTMLAudioElement>();
+const voiceBlobPreloadInFlight = new Map<string, Promise<string | null>>();
 
 function cacheLocalAudioBuffer(keys: Array<string | undefined>, buffer: ArrayBuffer) {
   for (const key of keys) {
     if (key) localAudioArrayBufferCache.set(key, buffer);
   }
+}
+
+function getPooledVoiceAudioElement(poolKey: string, url?: string): HTMLAudioElement {
+  let el = voiceAudioElementPool.get(poolKey);
+  if (!el) {
+    el = new Audio();
+    el.preload = 'auto';
+    (el as HTMLAudioElement & {playsInline?: boolean}).playsInline = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.muted = false;
+    el.volume = 1;
+    voiceAudioElementPool.set(poolKey, el);
+  }
+  if (url && el.getAttribute('data-src-key') !== url) {
+    el.setAttribute('data-src-key', url);
+    el.src = url;
+    try {
+      el.load();
+    } catch {
+      // ignore load errors in unsupported environments
+    }
+  }
+  return el;
+}
+
+function preloadVoiceBlobUrl(
+  poolKey: string,
+  keys: Array<string | undefined>,
+  sourceUrl: string,
+  mimeType?: string,
+): Promise<string | null> {
+  if (!sourceUrl) return Promise.resolve(null);
+  const existing = keys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
+  if (existing) {
+    getPooledVoiceAudioElement(poolKey, existing);
+    return Promise.resolve(existing);
+  }
+  const inFlight = voiceBlobPreloadInFlight.get(poolKey);
+  if (inFlight) return inFlight;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      let blobUrl: string | null = null;
+      if (sourceUrl.startsWith('blob:')) {
+        blobUrl = sourceUrl;
+      } else if (sourceUrl.startsWith('data:audio/')) {
+        const buf = dataUrlToArrayBuffer(sourceUrl);
+        if (buf && buf.byteLength > 0) {
+          cacheLocalAudioBuffer(keys, buf);
+          const comma = sourceUrl.indexOf(',');
+          const header = comma > 5 ? sourceUrl.slice(5, comma) : '';
+          const mime = (header.split(';', 1)[0] || mimeType || 'audio/mp4').trim().toLowerCase();
+          blobUrl = URL.createObjectURL(new Blob([buf], {type: mime}));
+        }
+      } else {
+        const safe = safeUrl(sourceUrl);
+        if (safe) {
+          const res = await fetch(safe);
+          if (res.ok) {
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength > 0) {
+              cacheLocalAudioBuffer(keys, buf);
+              const contentType = res.headers.get('content-type') || mimeType || 'audio/mp4';
+              blobUrl = URL.createObjectURL(new Blob([buf], {type: contentType}));
+            }
+          }
+        }
+      }
+      if (blobUrl) {
+        cacheLocalMediaUrl(keys, blobUrl);
+        getPooledVoiceAudioElement(poolKey, blobUrl);
+      }
+      return blobUrl;
+    } catch {
+      return null;
+    } finally {
+      voiceBlobPreloadInFlight.delete(poolKey);
+    }
+  })();
+
+  voiceBlobPreloadInFlight.set(poolKey, task);
+  return task;
 }
 
 function setAudioSessionType(type: 'playback' | 'play-and-record' | 'auto') {
@@ -458,62 +543,111 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     source.start(0, safeOffset);
   }, [syncVisualProgress]);
 
-  const startFallbackHtmlAudio = useCallback(async (offsetSec: number) => {
-    let url = localMediaUrlCache.get(sourceUrl) || (attachmentId ? localMediaUrlCache.get(attachmentId) : undefined);
+  const poolKey = attachmentId || message.id || sourceUrl;
+  const cacheKeys = useMemo(() => [attachmentId, message.id, sourceUrl], [attachmentId, message.id, sourceUrl]);
+
+  const attachAudioListeners = useCallback((el: HTMLAudioElement) => {
+    (el as HTMLAudioElement & {playsInline?: boolean}).playsInline = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.preload = 'auto';
+    el.onended = () => {
+      if (fallbackAudioRef.current !== el) return;
+      offsetRef.current = 0;
+      playingRef.current = false;
+      activeVoiceStopFn = null;
+      if (!unmountedRef.current) {
+        setPlaying(false);
+        syncVisualProgress(0);
+      }
+    };
+    el.onpause = () => {
+      if (fallbackAudioRef.current !== el) return;
+      if (playingRef.current && usingFallbackRef.current) {
+        offsetRef.current = el.currentTime;
+        playingRef.current = false;
+        if (!unmountedRef.current) setPlaying(false);
+      }
+    };
+    el.onloadedmetadata = () => {
+      if (fallbackAudioRef.current !== el) return;
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        durationRef.current = el.duration;
+        if (!unmountedRef.current) setActualDuration(el.duration);
+      }
+    };
+    fallbackAudioRef.current = el;
+  }, [syncVisualProgress]);
+
+  // Eagerly preload Blob URL into the shared HTMLAudioElement pool so first tap plays in 0ms on iOS Safari
+  useEffect(() => {
+    if (!sourceUrl) return;
+    let cancelled = false;
+    const immediateUrl = cacheKeys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
+    if (immediateUrl) {
+      const el = getPooledVoiceAudioElement(poolKey, immediateUrl);
+      attachAudioListeners(el);
+      if (Number.isFinite(el.duration) && el.duration > 0 && durationRef.current === 0) {
+        durationRef.current = el.duration;
+        setActualDuration(el.duration);
+      }
+    }
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void preloadVoiceBlobUrl(poolKey, cacheKeys, sourceUrl, attachment.mimeType).then((blobUrl) => {
+        if (cancelled || !blobUrl) return;
+        const el = getPooledVoiceAudioElement(poolKey, blobUrl);
+        attachAudioListeners(el);
+        if (Number.isFinite(el.duration) && el.duration > 0 && durationRef.current === 0) {
+          durationRef.current = el.duration;
+          setActualDuration(el.duration);
+        }
+        // If AudioContext is already live & unlocked, silently pre-decode into memory for sample-accurate scrubbing
+        if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
+          void loadVoiceAudioBuffer(sharedAudioCtx, cacheKeys, sourceUrl)
+            .then((buf) => {
+              if (!cancelled) audioBufferRef.current = buf;
+            })
+            .catch(() => undefined);
+        }
+      });
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [attachAudioListeners, attachment.mimeType, cacheKeys, poolKey, sourceUrl]);
+
+  const startFallbackHtmlAudioSync = useCallback((offsetSec: number): Promise<void> => {
+    let url = cacheKeys.map((k) => (k ? localMediaUrlCache.get(k) : undefined)).find(Boolean);
     if (!url) {
       if (sourceUrl.startsWith('data:audio/')) {
         url = dataUrlToBlobUrl(sourceUrl, attachment.mimeType) || undefined;
-        if (url) cacheLocalMediaUrl([sourceUrl, attachmentId, message.id], url);
+        if (url) cacheLocalMediaUrl(cacheKeys, url);
       } else {
         url = safeUrl(sourceUrl);
       }
     }
-    if (!url) throw new Error('Could not decode voice message');
+    if (!url) return Promise.reject(new Error('Could not load voice message'));
 
-    let el = fallbackAudioRef.current;
-    if (!el) {
-      el = new Audio();
-      el.setAttribute('playsinline', '');
-      el.preload = 'auto';
-      el.onended = () => {
-        offsetRef.current = 0;
-        playingRef.current = false;
-        activeVoiceStopFn = null;
-        if (!unmountedRef.current) {
-          setPlaying(false);
-          syncVisualProgress(0);
-        }
-      };
-      el.onpause = () => {
-        if (playingRef.current && usingFallbackRef.current) {
-          offsetRef.current = el!.currentTime;
-          playingRef.current = false;
-          if (!unmountedRef.current) setPlaying(false);
-        }
-      };
-      el.onloadedmetadata = () => {
-        if (Number.isFinite(el!.duration) && el!.duration > 0) {
-          durationRef.current = el!.duration;
-          if (!unmountedRef.current) setActualDuration(el!.duration);
-        }
-      };
-      fallbackAudioRef.current = el;
-    }
-    if (el.src !== url) {
-      el.src = url;
-      el.load();
-    }
+    const el = getPooledVoiceAudioElement(poolKey, url);
+    attachAudioListeners(el);
     el.muted = false;
     el.volume = 1;
     el.playbackRate = rateRef.current;
     if (offsetSec > 0 && Number.isFinite(offsetSec)) {
-      try { el.currentTime = offsetSec; } catch {}
+      try {
+        el.currentTime = offsetSec;
+      } catch {
+        // ignore if metadata not yet seekable
+      }
     }
     usingFallbackRef.current = true;
-    await el.play();
     playingRef.current = true;
-    if (!unmountedRef.current) setPlaying(true);
-  }, [attachment.mimeType, attachmentId, message.id, sourceUrl, syncVisualProgress]);
+    setPlaying(true);
+    // MUST be called synchronously inside the user-gesture handler for iOS Safari!
+    return el.play();
+  }, [attachAudioListeners, attachment.mimeType, cacheKeys, poolKey, sourceUrl]);
 
   useEffect(() => {
     if (!playing) {
@@ -529,7 +663,7 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     return () => cancelAnimationFrame(rafId);
   }, [getCurrentPlaybackTime, playing, syncVisualProgress]);
 
-  const togglePlayback = async (event: React.MouseEvent<HTMLButtonElement>) => {
+  const togglePlayback = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     setPlaybackError('');
 
@@ -545,15 +679,15 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
     }
     activeVoiceStopFn = pauseThisBubble;
 
-    // MUST run synchronously inside the click handler before any await so iOS unlocks the loudspeaker on the VERY FIRST TAP!
+    // MUST run synchronously inside the user-gesture handler (zero awaits before play()!)
+    // so iOS Safari unlocks loudspeaker playback on the VERY FIRST TAP.
     setAudioSessionType('playback');
     const ctx = getSharedAudioContext();
     if (ctx) unlockAudioContextSync(ctx);
 
     const startOffset = offsetRef.current >= Math.max(0.1, durationRef.current - 0.1) ? 0 : offsetRef.current;
 
-    // Fast path: already decoded in memory -> play instantaneously on this exact tap tick!
-    const cacheKeys = [attachmentId, message.id, sourceUrl];
+    // Fast path A: already decoded Web Audio buffer -> 0ms synchronous playback
     const cachedBuf = audioBufferRef.current || cacheKeys.map((k) => (k ? decodedAudioBufferCache.get(k) : undefined)).find(Boolean);
     if (ctx && cachedBuf) {
       audioBufferRef.current = cachedBuf;
@@ -568,34 +702,48 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
       return;
     }
 
-    setLoadingAudio(true);
-    try {
-      if (ctx) {
-        const buffer = await loadVoiceAudioBuffer(ctx, cacheKeys, sourceUrl);
-        if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
-        audioBufferRef.current = buffer;
-        durationRef.current = buffer.duration;
-        setActualDuration(buffer.duration);
-        if (ctx.state === 'suspended') {
-          await ctx.resume().catch(() => undefined);
+    // Fast path B: synchronously call HTMLAudioElement.play() on the preloaded pooled element inside the gesture!
+    setLoadingAudio(false);
+    const playPromise = startFallbackHtmlAudioSync(startOffset);
+    playPromise
+      .then(() => {
+        if (!unmountedRef.current && activeVoiceStopFn === pauseThisBubble && usingFallbackRef.current) {
+          playingRef.current = true;
+          setPlaying(true);
         }
-        startWebAudioAt(ctx, buffer, startOffset);
-        return;
-      }
-      await startFallbackHtmlAudio(startOffset);
-    } catch {
-      try {
+      })
+      .catch(() => {
         if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
-        await startFallbackHtmlAudio(startOffset);
-      } catch (fallbackErr) {
-        activeVoiceStopFn = null;
-        if (!unmountedRef.current) {
-          setPlaybackError(fallbackErr instanceof Error ? fallbackErr.message : 'Could not play voice message');
+        playingRef.current = false;
+        setPlaying(false);
+        // Graceful fallback: decode via Web Audio (AudioContext was already unlocked synchronously above!)
+        if (!ctx) {
+          activeVoiceStopFn = null;
+          setPlaybackError('Could not play voice message');
+          return;
         }
-      }
-    } finally {
-      if (!unmountedRef.current) setLoadingAudio(false);
-    }
+        setLoadingAudio(true);
+        void loadVoiceAudioBuffer(ctx, cacheKeys, sourceUrl)
+          .then((buffer) => {
+            if (unmountedRef.current || activeVoiceStopFn !== pauseThisBubble) return;
+            audioBufferRef.current = buffer;
+            durationRef.current = buffer.duration;
+            setActualDuration(buffer.duration);
+            if (ctx.state === 'suspended') {
+              void ctx.resume().catch(() => undefined);
+            }
+            startWebAudioAt(ctx, buffer, startOffset);
+          })
+          .catch((fallbackErr) => {
+            activeVoiceStopFn = null;
+            if (!unmountedRef.current) {
+              setPlaybackError(fallbackErr instanceof Error ? fallbackErr.message : 'Could not play voice message');
+            }
+          })
+          .finally(() => {
+            if (!unmountedRef.current) setLoadingAudio(false);
+          });
+      });
   };
 
   const handleSeek = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -645,9 +793,10 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
       <div className="flex items-center gap-2.5">
         <button
           type="button"
-          onClick={(event) => void togglePlayback(event)}
-          disabled={loadingAudio}
-          className={`corben-action-tap flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-sm disabled:opacity-65 ${
+          onClick={togglePlayback}
+          className={`corben-action-tap flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-sm ${
+            loadingAudio ? 'opacity-80' : ''
+          } ${
             mine
               ? 'bg-white text-[#182246] dark:bg-[#182246] dark:text-white'
               : 'bg-[#1f2c56] text-white dark:bg-white dark:text-[#141d3c]'
@@ -1226,6 +1375,7 @@ export const ConversationView = React.memo(({
   const [toast, setToast] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
 
   const composerRef = useRef<MessageComposerHandle>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1244,13 +1394,18 @@ export const ConversationView = React.memo(({
     [selectableMessages, selectedIdSet],
   );
   const allSelected = selectableMessages.length > 0 && selectedMessages.length === selectableMessages.length;
-  const canDeleteSelectedForEveryone = selectedMessages.length > 0 && selectedMessages.every(
-    (m) => m.senderId === currentUser.id || (conversation.type === 'group' && conversation.adminIds.includes(currentUser.id)),
+  const isGroupAdmin = conversation.type === 'group' && conversation.adminIds.includes(currentUser.id);
+  const ownedSelectedCount = useMemo(
+    () => selectedMessages.filter((m) => m.senderId === currentUser.id || isGroupAdmin).length,
+    [isGroupAdmin, selectedMessages, currentUser.id],
   );
+  const canDeleteAnyForEveryone = ownedSelectedCount > 0;
+  const hasMixedOwnership = ownedSelectedCount > 0 && ownedSelectedCount < selectedMessages.length;
   const selectedHasText = selectedMessages.some((m) => Boolean(m.text?.trim()));
 
   const exitSelectionMode = useCallback(() => {
     setSelectionMode(false);
+    setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
   }, []);
 
@@ -1289,11 +1444,14 @@ export const ConversationView = React.memo(({
   useEffect(() => {
     if (!selectionMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') exitSelectionMode();
+      if (event.key === 'Escape') {
+        if (bulkDeleteConfirmOpen) setBulkDeleteConfirmOpen(false);
+        else exitSelectionMode();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exitSelectionMode, selectionMode]);
+  }, [bulkDeleteConfirmOpen, exitSelectionMode, selectionMode]);
 
   const prevConvIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1308,6 +1466,7 @@ export const ConversationView = React.memo(({
     setEditTarget(null);
     setContextMenu(null);
     setSelectionMode(false);
+    setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
     setError(null);
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -1767,22 +1926,7 @@ export const ConversationView = React.memo(({
       <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4">
         <div className="min-h-full space-y-2.5">
         {messages.length === 0 ? (
-          !isMessagesLoaded && Boolean(conversation.lastMessage) ? (
-            <div className="flex flex-col gap-3 py-2" aria-busy="true" aria-label={isRtl ? 'جاري تحميل الرسائل' : 'Loading messages'}>
-              <div className="flex justify-start">
-                <div className="h-11 w-[58%] max-w-[240px] animate-pulse rounded-[22px] rounded-bl-[7px] bg-white/80 dark:bg-white/[0.08]" />
-              </div>
-              <div className="flex justify-end">
-                <div className="h-11 w-[46%] max-w-[200px] animate-pulse rounded-[22px] rounded-br-[7px] bg-[#1f2c56]/15 dark:bg-white/[0.14]" />
-              </div>
-              <div className="flex justify-start">
-                <div className="h-14 w-[66%] max-w-[280px] animate-pulse rounded-[22px] rounded-bl-[7px] bg-white/80 dark:bg-white/[0.08]" />
-              </div>
-              <div className="flex justify-end">
-                <div className="h-12 w-[52%] max-w-[220px] animate-pulse rounded-[22px] rounded-br-[7px] bg-[#1f2c56]/15 dark:bg-white/[0.14]" />
-              </div>
-            </div>
-          ) : (
+          !isMessagesLoaded && Boolean(conversation.lastMessage) ? null : (
             <div className="h-full flex flex-col items-center justify-center text-center opacity-60 px-6">
               <Avatar
                 name={conversation.name}
@@ -2209,7 +2353,7 @@ export const ConversationView = React.memo(({
 
       {selectionMode ? (
         <div className="shrink-0 px-3 sm:px-4 pt-1.5 pb-3 pb-safe bg-gradient-to-t from-[#eef1f7] via-[#eef1f7]/90 to-transparent dark:from-[#131a34] dark:via-[#131a34]/90 dark:to-transparent">
-          <div className={`corben-composer-pill corben-menu-panel grid ${canDeleteSelectedForEveryone ? 'grid-cols-4' : 'grid-cols-3'} items-stretch gap-1 rounded-[28px] p-1.5`}>
+          <div className="corben-composer-pill corben-menu-panel grid grid-cols-3 items-stretch gap-1 rounded-[28px] p-1.5">
             <button
               type="button"
               disabled={!selectedHasText}
@@ -2283,43 +2427,12 @@ export const ConversationView = React.memo(({
             <button
               type="button"
               disabled={selectedMessages.length === 0}
-              onClick={() => {
-                const targets = [...selectedMessages];
-                const ids = targets.map((m) => m.id);
-                exitSelectionMode();
-                setError(null);
-                onDeleteMessages(ids, 'me');
-                void api.bulkDeleteMessages(conversation.id, ids, 'me').catch((err: unknown) => {
-                  for (const target of targets) onMessageSent(target);
-                  setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
-                });
-              }}
+              onClick={() => setBulkDeleteConfirmOpen(true)}
               className="corben-action-tap flex flex-col items-center justify-center gap-1 rounded-[22px] py-2 px-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-35 transition"
             >
               <FluidTrashIcon className="w-[22px] h-[22px]" />
-              <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'حذف لدي' : 'Delete'}</span>
+              <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'حذف' : 'Delete'}</span>
             </button>
-
-            {canDeleteSelectedForEveryone && (
-              <button
-                type="button"
-                onClick={() => {
-                  const targets = [...selectedMessages];
-                  const ids = targets.map((m) => m.id);
-                  exitSelectionMode();
-                  setError(null);
-                  onDeleteMessages(ids, 'everyone');
-                  void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
-                    for (const target of targets) onMessageSent(target);
-                    setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
-                  });
-                }}
-                className="corben-action-tap flex flex-col items-center justify-center gap-1 rounded-[22px] py-2 px-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/12 disabled:opacity-35 transition"
-              >
-                <FluidTrashAllIcon className="w-[22px] h-[22px]" />
-                <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'للجميع' : 'Everyone'}</span>
-              </button>
-            )}
           </div>
         </div>
       ) : (
@@ -2337,6 +2450,133 @@ export const ConversationView = React.memo(({
           onAudioSend={handleAudioSend}
           onAudioError={setError}
         />
+      )}
+      {/* Multi-Select Delete Confirmation Sheet */}
+      {bulkDeleteConfirmOpen && selectedMessages.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setBulkDeleteConfirmOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={isRtl ? 'تأكيد حذف الرسائل' : 'Confirm message deletion'}
+        >
+          <div
+            className="corben-modal-panel w-full sm:max-w-sm flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[#f7f8fc] dark:bg-[#1c2444] text-[#141d3c] dark:text-white shadow-2xl overflow-hidden pb-safe"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-white/20 mx-auto mt-3 sm:hidden" />
+
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-white/10">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
+                  <FluidTrashIcon className="h-[20px] w-[20px]" />
+                </span>
+                <div className="min-w-0 text-start">
+                  <h3 className="text-[15px] font-bold truncate">
+                    {isRtl
+                      ? selectedMessages.length === 1
+                        ? 'حذف رسالة واحدة؟'
+                        : selectedMessages.length === 2
+                          ? 'حذف رسالتين؟'
+                          : `حذف ${selectedMessages.length} رسائل؟`
+                      : selectedMessages.length === 1
+                        ? 'Delete 1 message?'
+                        : `Delete ${selectedMessages.length} messages?`}
+                  </h3>
+                  <p className="text-[11px] opacity-65 truncate">
+                    {hasMixedOwnership
+                      ? (isRtl
+                          ? 'رسائلك تُحذف لدى الجميع، والواردة لديك فقط'
+                          : 'Yours for everyone, received for you only')
+                      : canDeleteAnyForEveryone
+                        ? (isRtl ? 'اختر نطاق الحذف' : 'Choose how to delete')
+                        : (isRtl ? 'ستُحذف من محادثتك فقط' : 'Will be removed from your chat only')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkDeleteConfirmOpen(false)}
+                className="corben-action-tap w-10 h-10 shrink-0 flex items-center justify-center rounded-2xl border border-slate-200/80 bg-white/70 hover:bg-white dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10 transition"
+                aria-label={t.close}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5">
+              {canDeleteAnyForEveryone && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targets = [...selectedMessages];
+                    const ids = targets.map((m) => m.id);
+                    exitSelectionMode();
+                    setError(null);
+                    onDeleteMessages(ids, 'everyone');
+                    void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
+                      for (const target of targets) onMessageSent(target);
+                      setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                    });
+                  }}
+                  className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15">
+                    <FluidTrashAllIcon className="h-[19px] w-[19px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-bold">
+                      {isRtl ? 'حذف لدى الجميع' : 'Delete for everyone'}
+                    </span>
+                    <span className="block text-[11px] font-medium opacity-75 truncate">
+                      {hasMixedOwnership
+                        ? (isRtl
+                            ? `${ownedSelectedCount} لدى الجميع · ${selectedMessages.length - ownedSelectedCount} لديك فقط`
+                            : `${ownedSelectedCount} for everyone · ${selectedMessages.length - ownedSelectedCount} for you`)
+                        : (isRtl ? 'سيتم حذفها نهائيًا لدى الجميع' : 'Removes permanently for all members')}
+                    </span>
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const targets = [...selectedMessages];
+                  const ids = targets.map((m) => m.id);
+                  exitSelectionMode();
+                  setError(null);
+                  onDeleteMessages(ids, 'me');
+                  void api.bulkDeleteMessages(conversation.id, ids, 'me').catch((err: unknown) => {
+                    for (const target of targets) onMessageSent(target);
+                    setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                  });
+                }}
+                className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-white/85 hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-black/5 dark:border-white/10 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/10">
+                  <FluidTrashIcon className="h-[19px] w-[19px]" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-bold">
+                    {isRtl ? 'حذف لديّ فقط' : 'Delete for me'}
+                  </span>
+                  <span className="block text-[11px] font-medium opacity-70 truncate">
+                    {isRtl ? 'تختفي من محادثتك فقط' : 'Hidden from your view only'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBulkDeleteConfirmOpen(false)}
+                className="corben-action-tap w-full min-h-[48px] rounded-[22px] bg-[#141d3c]/[0.06] hover:bg-[#141d3c]/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-sm font-bold transition"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {/* Image Lightbox */}
       {lightboxUrl && (

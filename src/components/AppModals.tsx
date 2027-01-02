@@ -256,7 +256,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
           </div>
 
           {tab === 'search' && (
-            <div className="mt-2.5 flex items-center gap-2 px-3.5 min-h-[46px] rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
+            <div className="mt-2.5 flex items-center gap-2 px-3.5 min-h-[46px] rounded-[22px] bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
               <Search className="w-4 h-4 opacity-50 shrink-0" />
               <input
                 type="text"
@@ -285,7 +285,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                 return (
                   <div
                     key={u.id}
-                    className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8"
+                    className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8"
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
@@ -301,14 +301,14 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                         <button
                           type="button"
                           onClick={() => { onStartChat(u); onClose(); }}
-                          className="corben-action-tap h-9 px-3 rounded-xl bg-black/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
+                          className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
                         >
-                          <MessageSquare className="w-3.5 h-3.5" />
+                          <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
                           <span>{t.startChat}</span>
                         </button>
                       ) : status === 'outgoing' ? (
-                        <span className="h-9 px-3 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 text-xs font-bold">
-                          <Clock className="w-3.5 h-3.5" />
+                        <span className="h-9 px-3.5 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
                           <span>{t.pending}</span>
                         </span>
                       ) : status === 'incoming' && u.pendingRequestId ? (
@@ -317,7 +317,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleRespond(u.pendingRequestId!, 'accept', u.id)}
-                            className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl text-xs font-bold disabled:opacity-50"
+                            className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
                           >
                             {t.acceptRequest}
                           </button>
@@ -325,7 +325,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleRespond(u.pendingRequestId!, 'decline', u.id)}
-                            className="corben-action-tap h-9 px-2.5 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+                            className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
                           >
                             {t.declineRequest}
                           </button>
@@ -335,9 +335,9 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleSendRequest(u)}
-                          className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
+                          className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
                         >
-                          <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                          <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
                           <span>{t.addFriend}</span>
                         </button>
                       )}
@@ -355,7 +355,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
               incomingRequests.map((req) => {
                 const isBusy = busyIds.includes(req.id);
                 return (
-                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8">
+                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
                         <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
@@ -370,7 +370,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleRespond(req.id, 'accept', req.user.id)}
-                        className="corben-nav-active corben-action-tap h-9 px-3 rounded-xl text-xs font-bold disabled:opacity-50"
+                        className="corben-nav-active corben-action-tap h-9 px-3.5 rounded-2xl text-xs font-bold disabled:opacity-50"
                       >
                         {t.acceptRequest}
                       </button>
@@ -378,7 +378,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleRespond(req.id, 'decline', req.user.id)}
-                        className="corben-action-tap h-9 px-2.5 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
+                        className="corben-action-tap h-9 px-3 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400 text-xs font-bold disabled:opacity-50"
                       >
                         {t.declineRequest}
                       </button>
@@ -396,7 +396,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
               outgoingRequests.map((req) => {
                 const isBusy = busyIds.includes(req.id);
                 return (
-                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white/80 dark:bg-white/5 border border-black/5 dark:border-white/8">
+                  <div key={req.id} className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <button type="button" onClick={() => onOpenProfile(req.user)} aria-label={`View ${req.user.displayName}'s profile`} className="shrink-0">
                         <Avatar name={req.user.displayName} color={req.user.avatarColor} size={42} online={req.user.online} presenceStatus={req.user.presenceStatus} src={req.user.avatarUrl} />
@@ -410,7 +410,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleRespond(req.id, 'cancel', req.user.id)}
-                      className="corben-action-tap h-9 px-3 rounded-xl bg-black/[0.06] dark:bg-white/10 text-xs font-bold disabled:opacity-50 shrink-0"
+                      className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 text-xs font-bold disabled:opacity-50 shrink-0"
                     >
                       {t.cancelRequest}
                     </button>

@@ -23,7 +23,14 @@ import type {
 } from './types';
 import {tryNativeShare} from './utils/share';
 import {syncNativeContactsInBackground} from './utils/nativeContactsSync';
-import {clearMessageCache, loadCachedMessagesForUser, saveCachedConversationMessages} from './utils/messageCache';
+import {
+  clearMessageCache,
+  loadAllLocalMessagesSync,
+  loadCachedMessagesForUser,
+  loadLocalMessagesSync,
+  saveCachedConversationMessages,
+  saveLocalMessagesSync,
+} from './utils/messageCache';
 import {Avatar} from './components/Avatar';
 import {PresenceStatusIcon, normalizePresenceStatus} from './components/PresenceStatus';
 import {CorbenLogo} from './components/CorbenLogo';
@@ -303,7 +310,16 @@ export default function App() {
   conversationsRef.current = conversations;
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>(() => {
+    try {
+      const raw = localStorage.getItem('corben_cached_convs_v1');
+      if (!raw) return {};
+      const convs = JSON.parse(raw) as Conversation[];
+      return loadAllLocalMessagesSync(convs.map((c) => c.id));
+    } catch {
+      return {};
+    }
+  });
   const [loadedConvIds, setLoadedConvIds] = useState<Set<string>>(() => new Set());
   const [stories, setStories] = useState<Story[]>([]);
   const deletedStoryIdsRef = useRef(new Set<string>());
@@ -806,6 +822,7 @@ export default function App() {
             const next = current.filter((m) => m.id !== msgId);
             if (next.length === current.length) return prev;
             if (currentUserIdRef.current) {
+              saveLocalMessagesSync(convId, next);
               void saveCachedConversationMessages(currentUserIdRef.current, convId, next);
             }
             return {...prev, [convId]: next};
@@ -899,15 +916,52 @@ export default function App() {
     }
   }, []);
 
+  const prefetchTopConversations = useCallback((list: Conversation[]) => {
+    const uid = currentUserIdRef.current;
+    if (!uid) return;
+    const candidates = list
+      .filter((c) => c.id !== activeConvIdRef.current && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
+      .slice(0, 8);
+    if (candidates.length === 0) return;
+    for (const target of candidates) {
+      prefetchedConvIdsRef.current.add(target.id);
+    }
+    void (async () => {
+      for (let i = 0; i < candidates.length; i += 3) {
+        const batch = candidates.slice(i, i + 3);
+        await Promise.all(
+          batch.map((target) =>
+            api.getMessages(target.id).then(({messages}) => {
+              const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
+              setLoadedConvIds((prev) => (prev.has(target.id) ? prev : new Set(prev).add(target.id)));
+              setMessagesByConv((prev) => {
+                const merged = mergeMessages(filtered, prev[target.id] || [], Date.now(), Boolean(target.lastMessage));
+                if (sameMessages(prev[target.id] || [], merged)) return prev;
+                saveLocalMessagesSync(target.id, merged);
+                if (currentUserIdRef.current) {
+                  void saveCachedConversationMessages(currentUserIdRef.current, target.id, merged);
+                }
+                return {...prev, [target.id]: merged};
+              });
+            }).catch(() => {
+              prefetchedConvIdsRef.current.delete(target.id);
+            }),
+          ),
+        );
+      }
+    })();
+  }, []);
+
   const loadConversations = useCallback(async () => {
     try {
       const {conversations: serverList} = await api.getConversations();
       const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
       applyPolledConversations(list);
+      prefetchTopConversations(list);
     } catch {
       // ignore transient network errors
     }
-  }, [applyPolledConversations]);
+  }, [applyPolledConversations, prefetchTopConversations]);
 
   const loadStories = useCallback(async () => {
     try {
@@ -1052,11 +1106,12 @@ export default function App() {
         let changed = false;
         for (const [convId, msgs] of entries) {
           const filtered = msgs.filter((m) => !deletedMessageIdsRef.current.has(m.id));
-          if (!next[convId] || next[convId].length === 0) {
-            if (filtered.length > 0) {
-              next[convId] = filtered;
-              changed = true;
-            }
+          if (filtered.length === 0) continue;
+          const existing = next[convId] || [];
+          const hasSlimmedMedia = existing.some((m) => m.attachment && !m.attachment.url);
+          if (existing.length === 0 || (hasSlimmedMedia && filtered.length >= existing.length)) {
+            next[convId] = filtered;
+            changed = true;
           }
         }
         return changed ? next : prev;
@@ -1090,6 +1145,7 @@ export default function App() {
           setMessagesByConv((prev) => {
             const merged = mergeMessages(filtered, prev[currentConvId] || [], now, Boolean(activeSummary?.lastMessage));
             if (sameMessages(prev[currentConvId] || [], merged)) return prev;
+            saveLocalMessagesSync(currentConvId, merged);
             void saveCachedConversationMessages(currentUser.id, currentConvId, merged);
             return {...prev, [currentConvId]: merged};
           });
@@ -1098,26 +1154,8 @@ export default function App() {
           }
         }
 
-        // Background prefetch top recent conversations so tapping a chat opens with messages instantly
-        const toPrefetch = list
-          .filter((c) => c.id !== currentConvId && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
-          .slice(0, 6);
-        if (toPrefetch.length > 0) {
-          const target = toPrefetch[0];
-          prefetchedConvIdsRef.current.add(target.id);
-          void api.getMessages(target.id).then(({messages}) => {
-            const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
-            setLoadedConvIds((prev) => (prev.has(target.id) ? prev : new Set(prev).add(target.id)));
-            setMessagesByConv((prev) => {
-              const merged = mergeMessages(filtered, prev[target.id] || [], Date.now(), Boolean(target.lastMessage));
-              if (sameMessages(prev[target.id] || [], merged)) return prev;
-              void saveCachedConversationMessages(currentUser.id, target.id, merged);
-              return {...prev, [target.id]: merged};
-            });
-          }).catch(() => {
-            prefetchedConvIdsRef.current.delete(target.id);
-          });
-        }
+        // Prefetch top visible conversations in the background right after list sync
+        prefetchTopConversations(list);
       } catch {
         // ignore transient network errors
       } finally {
@@ -1127,7 +1165,7 @@ export default function App() {
     void syncNow();
     const interval = setInterval(syncNow, 2000);
     return () => clearInterval(interval);
-}, [applyPolledConversations, currentUser, loadFriendRequests, loadStories]);
+}, [applyPolledConversations, currentUser, loadFriendRequests, loadStories, prefetchTopConversations]);
 
   const handleAuthenticated = useCallback(
     async (token: string, user: PublicUser) => {
@@ -1170,8 +1208,12 @@ export default function App() {
   }, [cleanupCallMedia]);
 
 
-  // Select conversation immediately & sync messages in background
+  // Select conversation immediately (0ms from memory/localStorage) & sync silently in background
   const openConversation = useCallback(async (conv: Conversation) => {
+    const syncCached = loadLocalMessagesSync(conv.id).filter((m) => !deletedMessageIdsRef.current.has(m.id));
+    if (syncCached.length > 0) {
+      setMessagesByConv((prev) => (prev[conv.id]?.length ? prev : {...prev, [conv.id]: syncCached}));
+    }
     setActiveConvId(conv.id);
     setFabOpen(false);
     if (conv.unreadCount > 0) {
@@ -1186,6 +1228,7 @@ export default function App() {
       setMessagesByConv((prev) => {
         const merged = mergeMessages(filtered, prev[conv.id] || [], now, Boolean(conv.lastMessage));
         if (sameMessages(prev[conv.id] || [], merged)) return prev;
+        saveLocalMessagesSync(conv.id, merged);
         if (currentUserIdRef.current) {
           void saveCachedConversationMessages(currentUserIdRef.current, conv.id, merged);
         }
@@ -1468,6 +1511,7 @@ export default function App() {
         ? current.map((item) => item.id === message.id ? message : item).sort((a, b) => a.createdAt - b.createdAt)
         : [...current, message].sort((a, b) => a.createdAt - b.createdAt);
       if (currentUserIdRef.current && !message.attachment?.url?.startsWith('blob:')) {
+        saveLocalMessagesSync(message.conversationId, next);
         void saveCachedConversationMessages(currentUserIdRef.current, message.conversationId, next);
       }
       return {...prev, [message.conversationId]: next};
@@ -1520,6 +1564,7 @@ export default function App() {
       const next = current.filter((item) => !idSet.has(item.id));
       if (next.length === current.length) return prev;
       if (currentUserIdRef.current) {
+        saveLocalMessagesSync(convId, next);
         void saveCachedConversationMessages(currentUserIdRef.current, convId, next);
       }
       const prevLastId = current[current.length - 1]?.id;

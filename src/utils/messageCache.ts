@@ -99,6 +99,7 @@ export async function saveCachedConversationMessages(
 }
 
 export async function clearMessageCache(): Promise<void> {
+  clearAllLocalMessagesSync();
   const db = await openCacheDb();
   if (!db) return;
   try {
@@ -115,3 +116,81 @@ export async function clearMessageCache(): Promise<void> {
     db.close();
   }
 }
+
+const LOCAL_MSG_PREFIX = 'corben_msgs_';
+const MAX_LOCAL_MSGS_PER_CONV = 40;
+const MAX_INLINE_URL_CHARS = 60_000;
+
+export function loadLocalMessagesSync(conversationId: string): Message[] {
+  if (typeof window === 'undefined' || !conversationId) return [];
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_MSG_PREFIX}${conversationId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Message[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function loadAllLocalMessagesSync(conversationIds: string[]): Record<string, Message[]> {
+  const result: Record<string, Message[]> = {};
+  if (typeof window === 'undefined') return result;
+  for (const id of conversationIds) {
+    const msgs = loadLocalMessagesSync(id);
+    if (msgs.length > 0) result[id] = msgs;
+  }
+  return result;
+}
+
+export function saveLocalMessagesSync(conversationId: string, messages: Message[]): void {
+  if (typeof window === 'undefined' || !conversationId) return;
+  const key = `${LOCAL_MSG_PREFIX}${conversationId}`;
+  const clean = messages.filter(isPersistableMessage).slice(-MAX_LOCAL_MSGS_PER_CONV);
+  if (clean.length === 0) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  try {
+    window.localStorage.setItem(key, JSON.stringify(clean));
+  } catch {
+    // If large inline base64 audio hits localStorage quota, store a slim snapshot while IndexedDB keeps full blobs.
+    try {
+      const slim = clean.map((msg) => {
+        if (msg.attachment?.url && msg.attachment.url.length > MAX_INLINE_URL_CHARS) {
+          return {
+            ...msg,
+            attachment: {...msg.attachment, url: ''},
+          };
+        }
+        return msg;
+      });
+      window.localStorage.setItem(key, JSON.stringify(slim));
+    } catch {
+      // ignore quota failures gracefully
+    }
+  }
+}
+
+export function clearAllLocalMessagesSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(LOCAL_MSG_PREFIX)) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+}
+

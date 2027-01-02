@@ -1938,29 +1938,41 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
 
   const isGroupAdmin = conv.type === 'group' && conv.adminIds.includes(uid);
   if (scope === 'everyone') {
-    const unauthorized = targets.some((m) => m.senderId !== uid && !isGroupAdmin);
-    if (unauthorized) {
+    const ownTargets = targets.filter((m) => m.senderId === uid || isGroupAdmin);
+    const otherTargets = targets.filter((m) => m.senderId !== uid && !isGroupAdmin);
+    if (ownTargets.length === 0) {
       res.status(403).json({error: 'Not allowed to delete selected messages for everyone'});
       return;
     }
-    const deletedIds: string[] = [];
-    for (const msg of targets) {
+    const deletedForEveryoneIds: string[] = [];
+    const deletedForMeIds: string[] = [];
+    for (const msg of ownTargets) {
       if (!msg.deleted) {
         msg.deleted = true;
         msg.text = '';
         msg.attachment = undefined;
       }
-      deletedIds.push(msg.id);
+      deletedForEveryoneIds.push(msg.id);
+    }
+    for (const msg of otherTargets) {
+      msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
+      deletedForMeIds.push(msg.id);
     }
     scheduleSave();
     if (!(await persistChanges(res))) return;
-    for (const messageId of deletedIds) {
+    for (const messageId of deletedForEveryoneIds) {
       broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId});
     }
     for (const mid of conv.memberIds) {
       sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
     }
-    res.json({ok: true, scope: 'everyone', deletedIds});
+    res.json({
+      ok: true,
+      scope: 'everyone',
+      deletedIds: [...deletedForEveryoneIds, ...deletedForMeIds],
+      deletedForEveryoneIds,
+      deletedForMeIds,
+    });
     return;
   }
 
