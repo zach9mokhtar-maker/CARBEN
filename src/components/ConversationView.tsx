@@ -1021,6 +1021,11 @@ interface MessageComposerProps {
 // Keep in-progress drafts safely keyed by conversation ID across re-renders / transient remounts
 const composerDraftCache = new Map<string, string>();
 
+export function clearComposerDraft(conversationId: string): void {
+  if (!conversationId) return;
+  composerDraftCache.delete(conversationId);
+}
+
 const MessageComposer = React.memo(React.forwardRef<MessageComposerHandle, MessageComposerProps>(
   function MessageComposer({conversationId, isBlocked, isEditing, isRtl, sending, uploading, t, onTyping, onSend, onFilePick, onAudioSend, onAudioError}, ref) {
     const [draft, setDraftState] = useState(() => composerDraftCache.get(conversationId) || '');
@@ -1574,9 +1579,10 @@ interface ConversationViewProps {
   onTyping: (active: boolean) => void;
   onMessageSent: (msg: Message, replaceTempId?: string) => void;
   onOptimisticMessageDiscard: (conversationId: string, messageId: string) => void;
+  onRestoreMessages?: (conversationId: string, messages: Message[]) => void;
   onMessageUpdated: (msg: Message) => void;
-  onDeleteMessage: (msgId: string, scope: 'me' | 'other' | 'everyone') => void;
-  onDeleteMessages: (msgIds: string[], scope: 'me' | 'other' | 'everyone') => void;
+  onDeleteMessage: (msgId: string, scope: 'me' | 'other' | 'everyone', conversationId?: string) => void;
+  onDeleteMessages: (msgIds: string[], scope: 'me' | 'other' | 'everyone', conversationId?: string) => void;
   onMutationStart?: () => void;
   onMutationEnd?: () => void;
   onConversationResolved?: (conv: Conversation) => void;
@@ -1611,6 +1617,7 @@ export const ConversationView = React.memo(({
   onTyping,
   onMessageSent,
   onOptimisticMessageDiscard,
+  onRestoreMessages,
   onMessageUpdated,
   onDeleteMessage,
   onDeleteMessages,
@@ -1622,6 +1629,13 @@ export const ConversationView = React.memo(({
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeConvIdRef = useRef(conversation.id);
+  activeConvIdRef.current = conversation.id;
+  const setScopedError = useCallback((convId: string, message: string | null) => {
+    if (activeConvIdRef.current === convId) {
+      setError(message);
+    }
+  }, []);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{message: Message; x: number; y: number; origin: string; anchor?: 'message' | 'header'} | null>(null);
   const [contextDeleteExpanded, setContextDeleteExpanded] = useState(false);
@@ -2039,11 +2053,12 @@ export const ConversationView = React.memo(({
       setReplyTo(null);
       onMessageUpdated({...target, text, editedAt: Date.now()});
       onMutationStart?.();
-      void api.editMessage(conversation.id, target.id, text).then(
+      const convId = conversation.id;
+      void api.editMessage(convId, target.id, text).then(
         ({message}) => onMessageUpdated(message),
         (err: unknown) => {
           onMessageUpdated({...target, text: previousText, editedAt: previousEditedAt});
-          setError(err instanceof Error ? err.message : 'Failed to edit');
+          setScopedError(convId, err instanceof Error ? err.message : 'Failed to edit');
         },
       ).finally(() => {
         onMutationEnd?.();
@@ -2051,11 +2066,12 @@ export const ConversationView = React.memo(({
       return true;
     }
 
+    const convId = conversation.id;
     const tempId = crypto.randomUUID();
     const replyId = replyTo?.id;
     const optimisticMessage: Message = {
       id: tempId,
-      conversationId: conversation.id,
+      conversationId: convId,
       senderId: currentUser.id,
       text,
       replyToId: replyId,
@@ -2070,7 +2086,7 @@ export const ConversationView = React.memo(({
     const directRecipientId = conversation.type === 'direct'
       ? (conversation.peer?.id || conversation.memberIds.find((id) => id !== currentUser.id))
       : undefined;
-    void api.sendMessage(conversation.id, {
+    void api.sendMessage(convId, {
       text,
       replyToId: replyId,
       clientId: tempId,
@@ -2078,20 +2094,20 @@ export const ConversationView = React.memo(({
       participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
     }).then(
       ({message, conversation: resolvedConv}) => {
-        if (resolvedConv && resolvedConv.id !== conversation.id) {
+        if (resolvedConv && resolvedConv.id !== convId && activeConvIdRef.current === convId) {
           onConversationResolved?.(resolvedConv);
         }
         onMessageSent(message, tempId);
       },
       (err: unknown) => {
-        onOptimisticMessageDiscard(conversation.id, tempId);
-        setError(err instanceof Error ? err.message : 'Failed to send');
+        onOptimisticMessageDiscard(convId, tempId);
+        setScopedError(convId, err instanceof Error ? err.message : 'Failed to send');
       },
     ).finally(() => {
       onMutationEnd?.();
     });
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMessageUpdated, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMessageUpdated, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, setScopedError]);
 
   const handleFilePick = useCallback(async (file: File, draft: string) => {
     if (editTarget) return false;
@@ -2142,6 +2158,7 @@ export const ConversationView = React.memo(({
     onMessageSent(optimisticMessage);
     setUploading(false);
 
+    const convId = conversation.id;
     void (async () => {
       try {
         const prepared = isCompressibleImage
@@ -2160,7 +2177,7 @@ export const ConversationView = React.memo(({
         const directRecipientId = conversation.type === 'direct'
           ? (conversation.peer?.id || conversation.memberIds.find((id) => id !== currentUser.id))
           : undefined;
-        const {message, conversation: resolvedConv} = await api.sendMessage(conversation.id, {
+        const {message, conversation: resolvedConv} = await api.sendMessage(convId, {
           text: caption || undefined,
           attachmentId: uploaded.id,
           replyToId: replyId,
@@ -2168,7 +2185,7 @@ export const ConversationView = React.memo(({
           recipientId: directRecipientId,
           participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
         });
-        if (resolvedConv && resolvedConv.id !== conversation.id) {
+        if (resolvedConv && resolvedConv.id !== convId && activeConvIdRef.current === convId) {
           onConversationResolved?.(resolvedConv);
         }
         if (message.attachment) {
@@ -2176,15 +2193,15 @@ export const ConversationView = React.memo(({
         }
         onMessageSent(message, optimisticId);
       } catch (err) {
-        onOptimisticMessageDiscard(conversation.id, optimisticId);
-        setError(err instanceof Error ? err.message : 'Upload failed');
+        onOptimisticMessageDiscard(convId, optimisticId);
+        setScopedError(convId, err instanceof Error ? err.message : 'Upload failed');
       } finally {
         onMutationEnd?.();
       }
     })();
 
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, onTyping, replyTo?.id, setScopedError, t.fileTooLarge]);
 
   const handleAudioSend = useCallback(async (blob: Blob, mimeType: string, durationSeconds: number) => {
     if (editTarget) return false;
@@ -2248,6 +2265,7 @@ export const ConversationView = React.memo(({
     setContextDeleteExpanded(false);
     setUploading(false);
 
+    const convId = conversation.id;
     void (async () => {
       onMutationStart?.();
       try {
@@ -2256,7 +2274,7 @@ export const ConversationView = React.memo(({
         const directRecipientId = conversation.type === 'direct'
           ? (conversation.peer?.id || conversation.memberIds.find((id) => id !== currentUser.id))
           : undefined;
-        const {message, conversation: resolvedConv} = await api.sendMessage(conversation.id, {
+        const {message, conversation: resolvedConv} = await api.sendMessage(convId, {
           audioDataUrl,
           replyToId: replyId,
           clientId: optimisticId,
@@ -2265,7 +2283,7 @@ export const ConversationView = React.memo(({
           recipientId: directRecipientId,
           participantIds: conversation.type === 'direct' ? conversation.memberIds : undefined,
         });
-        if (resolvedConv && resolvedConv.id !== conversation.id) {
+        if (resolvedConv && resolvedConv.id !== convId && activeConvIdRef.current === convId) {
           onConversationResolved?.(resolvedConv);
         }
         if (message.attachment) {
@@ -2276,15 +2294,15 @@ export const ConversationView = React.memo(({
         }
         onMessageSent(message, optimisticId);
       } catch (err) {
-        onOptimisticMessageDiscard(conversation.id, optimisticId);
-        setError(err instanceof Error ? err.message : 'Could not send voice message');
+        onOptimisticMessageDiscard(convId, optimisticId);
+        setScopedError(convId, err instanceof Error ? err.message : 'Could not send voice message');
       } finally {
         onMutationEnd?.();
       }
     })();
 
     return true;
-  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, replyTo?.id, t.fileTooLarge]);
+  }, [conversation.id, conversation.memberIds, conversation.peer?.id, conversation.type, currentUser.id, editTarget, onConversationResolved, onMessageSent, onMutationEnd, onMutationStart, onOptimisticMessageDiscard, replyTo?.id, setScopedError, t.fileTooLarge]);
 
   const memberById = new Map<string, PublicUser>(conversation.members.map((m) => [m.id, m]));
   const someoneTyping = typingUserIds.filter((id) => id !== currentUser.id).length > 0;
@@ -2379,13 +2397,15 @@ export const ConversationView = React.memo(({
     openMessageMenu(message, rect);
   };
   const deleteFromMenu = (message: Message, scope: 'me' | 'other' | 'everyone') => {
+    const convId = conversation.id;
     closeMessageMenu();
     setError(null);
     onMutationStart?.();
-    onDeleteMessage(message.id, scope);
-    void api.deleteMessage(conversation.id, message.id, scope).catch((err: unknown) => {
-      onMessageSent(message);
-      setError(err instanceof Error ? err.message : 'Failed to delete message');
+    onDeleteMessage(message.id, scope, convId);
+    void api.deleteMessage(convId, message.id, scope).catch((err: unknown) => {
+      if (onRestoreMessages) onRestoreMessages(convId, [message]);
+      else onMessageSent(message);
+      setScopedError(convId, err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسالة' : 'Failed to delete message'));
     }).finally(() => {
       onMutationEnd?.();
     });
@@ -3342,15 +3362,17 @@ export const ConversationView = React.memo(({
               <button
                 type="button"
                 onClick={() => {
+                  const convId = conversation.id;
                   const targets = [...selectedMessages];
                   const ids = targets.map((m) => m.id);
                   exitSelectionMode();
                   setError(null);
                   onMutationStart?.();
-                  onDeleteMessages(ids, 'me');
-                  void api.bulkDeleteMessages(conversation.id, ids, 'me').catch((err: unknown) => {
-                    for (const target of targets) onMessageSent(target);
-                    setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                  onDeleteMessages(ids, 'me', convId);
+                  void api.bulkDeleteMessages(convId, ids, 'me').catch((err: unknown) => {
+                    if (onRestoreMessages) onRestoreMessages(convId, targets);
+                    else for (const target of targets) onMessageSent(target);
+                    setScopedError(convId, err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
                   }).finally(() => {
                     onMutationEnd?.();
                   });
@@ -3376,15 +3398,17 @@ export const ConversationView = React.memo(({
                   <button
                     type="button"
                     onClick={() => {
+                      const convId = conversation.id;
                       const targets = [...selectedMessages];
                       const ids = targets.map((m) => m.id);
                       exitSelectionMode();
                       setError(null);
                       onMutationStart?.();
-                      onDeleteMessages(ids, 'everyone');
-                      void api.bulkDeleteMessages(conversation.id, ids, 'everyone').catch((err: unknown) => {
-                        for (const target of targets) onMessageSent(target);
-                        setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      onDeleteMessages(ids, 'everyone', convId);
+                      void api.bulkDeleteMessages(convId, ids, 'everyone').catch((err: unknown) => {
+                        if (onRestoreMessages) onRestoreMessages(convId, targets);
+                        else for (const target of targets) onMessageSent(target);
+                        setScopedError(convId, err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
                       }).finally(() => {
                         onMutationEnd?.();
                       });
@@ -3413,15 +3437,17 @@ export const ConversationView = React.memo(({
                     type="button"
                     aria-label={deleteOtherAriaLabel}
                     onClick={() => {
+                      const convId = conversation.id;
                       const targets = [...selectedMessages];
                       const ids = targets.map((m) => m.id);
                       exitSelectionMode();
                       setError(null);
                       onMutationStart?.();
-                      onDeleteMessages(ids, 'other');
-                      void api.bulkDeleteMessages(conversation.id, ids, 'other').catch((err: unknown) => {
-                        for (const target of targets) onMessageSent(target);
-                        setError(err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
+                      onDeleteMessages(ids, 'other', convId);
+                      void api.bulkDeleteMessages(convId, ids, 'other').catch((err: unknown) => {
+                        if (onRestoreMessages) onRestoreMessages(convId, targets);
+                        else for (const target of targets) onMessageSent(target);
+                        setScopedError(convId, err instanceof Error ? err.message : (isRtl ? 'تعذر حذف الرسائل' : 'Failed to delete messages'));
                       }).finally(() => {
                         onMutationEnd?.();
                       });

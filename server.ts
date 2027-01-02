@@ -2057,7 +2057,16 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
 
   const targetIdSet = new Set(uniqueIds);
   const targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
+  const alreadyDeletedIds = (action === 'delete_me' || action === 'delete_both')
+    ? store.conversations
+        .filter((c) => targetIdSet.has(c.id) && c.deleted && c.memberIds.includes(uid))
+        .map((c) => c.id)
+    : [];
   if (targets.length === 0) {
+    if (alreadyDeletedIds.length > 0) {
+      res.json({ok: true, action, updatedIds: alreadyDeletedIds, skippedIds: []});
+      return;
+    }
     res.status(403).json({error: 'No accessible conversations found'});
     return;
   }
@@ -2151,7 +2160,7 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
   res.json({ok: true, action, updatedIds, skippedIds});
 });
 
-app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {targetUserId} = req.body || {};
   if (typeof targetUserId !== 'string' || targetUserId === uid) {
@@ -2171,6 +2180,8 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
   let existing = store.conversations.find(
     (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(targetUserId),
   );
+  let created = false;
+  let mutated = false;
   if (!existing) {
     const isKnown = user.contactIds.includes(target.id) || Boolean(getSyncedContactForUser(user, target));
     const sharesGroup = store.conversations.some(
@@ -2180,6 +2191,7 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
       res.status(403).json({error: 'This user only accepts messages from friends'});
       return;
     }
+    const now = Date.now();
     existing = {
       id: crypto.randomUUID(),
       type: 'direct',
@@ -2189,11 +2201,23 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
       memberIds: [uid, targetUserId],
       adminIds: [uid, targetUserId],
       createdBy: uid,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     };
     store.conversations.push(existing);
+    created = true;
+    mutated = true;
+  } else if (existing.userPrefs?.[uid]?.hiddenAt) {
+    const now = Date.now();
+    existing.userPrefs[uid] = {...existing.userPrefs[uid], hiddenAt: undefined, updatedAt: now};
+    existing.updatedAt = Math.max(existing.updatedAt, now);
+    mutated = true;
+  }
+  if (mutated) {
     scheduleSave();
+    if (!(await persistChanges(res))) return;
+  }
+  if (created) {
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(existing, uid)});
     sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(existing, targetUserId)});
   }
@@ -2347,14 +2371,17 @@ app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: Authed
 app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  if (!conv || !conv.memberIds.includes(uid)) {
     res.status(403).json({error: 'Access denied'});
+    return;
+  }
+  if (conv.deleted) {
+    res.json({messages: [], conversationDeleted: true});
     return;
   }
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
   const items = store.messages
-      .filter((m) => m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid))
-
+    .filter((m) => m.conversationId === conv.id && !m.deleted && !m.deletedForUserIds?.includes(uid))
     .slice(-limit);
   res.json({messages: items});
 });
@@ -2481,13 +2508,27 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     type: type === 'audio' ? 'audio' : undefined,
     durationSeconds: type === 'audio' ? durationSeconds : undefined,
   };
+  const prevUpdatedAt = conv.updatedAt;
+  const prevHiddenPrefs: Array<{mid: string; pref: ConversationUserPrefs}> = [];
   store.messages.push(msg);
   conv.updatedAt = msg.createdAt;
+  for (const mid of conv.memberIds) {
+    if (conv.userPrefs?.[mid]?.hiddenAt) {
+      prevHiddenPrefs.push({mid, pref: {...conv.userPrefs[mid]}});
+      conv.userPrefs[mid] = {...conv.userPrefs[mid], hiddenAt: undefined, updatedAt: msg.createdAt};
+    }
+  }
   scheduleSave();
 
   try {
     await flushSaveToSupabase();
   } catch (error) {
+    const idx = store.messages.indexOf(msg);
+    if (idx !== -1) store.messages.splice(idx, 1);
+    conv.updatedAt = prevUpdatedAt;
+    for (const {mid, pref} of prevHiddenPrefs) {
+      if (conv.userPrefs) conv.userPrefs[mid] = pref;
+    }
     console.error('Could not persist message:', error);
     res.status(503).json({error: 'Could not persist message. Please retry.'});
     return;
@@ -2496,7 +2537,7 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
-  res.status(201).json({message: msg});
+  res.status(201).json({message: msg, conversation: buildConversationDto(conv, uid)});
 });
 
 app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res) => {
@@ -2542,9 +2583,13 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     return;
   }
   if (scope === 'me') {
+    const prevDeletedFor = msg.deletedForUserIds ? [...msg.deletedForUserIds] : undefined;
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), uid]));
     scheduleSave();
-    if (!(await persistChanges(res))) return;
+    if (!(await persistChanges(res))) {
+      msg.deletedForUserIds = prevDeletedFor;
+      return;
+    }
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conv, uid)});
     res.json({ok: true, scope: 'me'});
     return;
@@ -2556,10 +2601,16 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
   }
   if (scope === 'other') {
     const otherMemberIds = conv.memberIds.filter((mid) => mid !== uid);
+    const prevDeletedFor = msg.deletedForUserIds ? [...msg.deletedForUserIds] : undefined;
+    const prevDeletedForOthers = msg.deletedForOthers;
     msg.deletedForUserIds = Array.from(new Set([...(msg.deletedForUserIds || []), ...otherMemberIds]));
     msg.deletedForOthers = true;
     scheduleSave();
-    if (!(await persistChanges(res))) return;
+    if (!(await persistChanges(res))) {
+      msg.deletedForUserIds = prevDeletedFor;
+      msg.deletedForOthers = prevDeletedForOthers;
+      return;
+    }
     broadcastToUsers(otherMemberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
     sendToUser(uid, {type: 'message:updated', message: msg});
     for (const mid of conv.memberIds) {
@@ -2568,11 +2619,19 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
     res.json({ok: true, scope: 'other', message: msg});
     return;
   }
+  const prevDeleted = msg.deleted;
+  const prevText = msg.text;
+  const prevAttachment = msg.attachment;
   msg.deleted = true;
   msg.text = '';
   msg.attachment = undefined;
   scheduleSave();
-  if (!(await persistChanges(res))) return;
+  if (!(await persistChanges(res))) {
+    msg.deleted = prevDeleted;
+    msg.text = prevText;
+    msg.attachment = prevAttachment;
+    return;
+  }
   broadcastToUsers(conv.memberIds, {type: 'message:deleted', conversationId: conv.id, messageId: msg.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});

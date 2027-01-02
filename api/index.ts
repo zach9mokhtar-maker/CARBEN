@@ -399,15 +399,22 @@ function mergeStoredConversations(base: StoredConversation[], incoming: StoredCo
         mergedPrefs[key] = (a || b)!;
       }
     }
+    const winner = next.updatedAt >= prev.updatedAt ? next : prev;
     const mergedHidden: Record<string, number> = {};
     const hiddenKeys = new Set([
       ...Object.keys(prev.hiddenForUsers || {}),
       ...Object.keys(next.hiddenForUsers || {}),
     ]);
     for (const key of hiddenKeys) {
-      mergedHidden[key] = Math.max(prev.hiddenForUsers?.[key] || 0, next.hiddenForUsers?.[key] || 0);
+      const winnerHidden = winner.hiddenForUsers?.[key];
+      const pref = mergedPrefs[key];
+      if (pref && !pref.hiddenAt && pref.updatedAt >= Math.max(prev.hiddenForUsers?.[key] || 0, next.hiddenForUsers?.[key] || 0)) {
+        continue;
+      }
+      if (typeof winnerHidden === 'number' && winnerHidden > 0) {
+        mergedHidden[key] = winnerHidden;
+      }
     }
-    const winner = next.updatedAt >= prev.updatedAt ? next : prev;
     map.set(next.id, {
       ...winner,
       updatedAt: Math.max(prev.updatedAt, next.updatedAt),
@@ -2326,8 +2333,11 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
   const items = store.conversations
     .filter((c) => {
       if (c.deleted || globalDeletedConvs.has(c.id) || !c.memberIds.includes(uid)) return false;
-      const hiddenTs = Math.max(c.hiddenForUsers?.[uid] || 0, c.userPrefs?.[uid]?.hiddenAt || 0);
-      if (hiddenTs > 0 || userDeletedConvs.has(c.id)) {
+      const rawHiddenForUser = c.hiddenForUsers?.[uid] || 0;
+      const pref = c.userPrefs?.[uid];
+      const explicitlyUnhidden = Boolean(pref && !pref.hiddenAt && pref.updatedAt >= rawHiddenForUser);
+      const hiddenTs = explicitlyUnhidden ? 0 : Math.max(rawHiddenForUser, pref?.hiddenAt || 0);
+      if (hiddenTs > 0 || (!explicitlyUnhidden && userDeletedConvs.has(c.id))) {
         const hasNewer = hiddenTs > 0
           ? store.messages.some(
               (m) =>
@@ -2365,6 +2375,14 @@ async function executeConversationBulkAction(
     targets = store.conversations.filter((c) => targetIdSet.has(c.id) && !c.deleted && c.memberIds.includes(uid));
   }
   if (targets.length === 0) {
+    if (action === 'delete_me' || action === 'delete_both') {
+      const deletedSet = new Set(store.deletedConversationIds || []);
+      const allAlreadyDeleted = uniqueIds.every((id) => deletedSet.has(id));
+      if (allAlreadyDeleted) {
+        res.json({ok: true, action, updatedIds: uniqueIds, skippedIds: []});
+        return;
+      }
+    }
     res.status(403).json({error: 'No accessible conversations found'});
     return;
   }
@@ -2559,16 +2577,24 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
   let mutated = created;
+  const now = Date.now();
   if (conversation.hiddenForUsers?.[uid]) {
     delete conversation.hiddenForUsers[uid];
+    conversation.updatedAt = Math.max(conversation.updatedAt, now);
     mutated = true;
   }
   if (conversation.userPrefs?.[uid]?.hiddenAt) {
-    conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: Date.now()};
+    conversation.userPrefs[uid] = {...conversation.userPrefs[uid], hiddenAt: undefined, updatedAt: now};
+    conversation.updatedAt = Math.max(conversation.updatedAt, now);
     mutated = true;
   }
   if (store.deletedConversationsByUser?.[uid]?.includes(conversation.id)) {
     removeUserTombstone(store.deletedConversationsByUser, uid, conversation.id);
+    conversation.userPrefs = {
+      ...(conversation.userPrefs || {}),
+      [uid]: {...conversation.userPrefs?.[uid], hiddenAt: undefined, updatedAt: now},
+    };
+    conversation.updatedAt = Math.max(conversation.updatedAt, now);
     mutated = true;
   }
   if (mutated || isDirty) {
