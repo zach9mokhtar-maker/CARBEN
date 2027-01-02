@@ -640,7 +640,7 @@ export const StoriesBar = React.memo(({stories, currentUser, lang, isRtl, t, onS
               <Avatar name={currentUser.displayName} color={currentUser.avatarColor} size={58} src={currentUser.avatarUrl} />
             </span>
           </button>
-          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} style={{background: 'linear-gradient(135deg, #dce2ee, #9aa5b8)'}} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[#fff] shadow-[0_2px_8px_rgba(20,29,60,0.28)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:border-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
+          <button type="button" onClick={() => { setError(''); setMode('photo'); setImage(null); setMediaScale(1); setMediaFit('contain'); setVoice(null); setText(''); setStudioOpen(false); setComposerOpen(true); }} className="absolute top-[42px] start-[42px] z-10 flex h-6 w-6 items-center justify-center rounded-full bg-[#0f1b4c] border border-[#cbd5e1]/40 ring-2 ring-[#edf0f6] text-[#d8dee9] shadow-[0_2px_8px_rgba(15,27,76,0.35)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-110 active:scale-90 dark:ring-[#151c38]" aria-label={isRtl ? 'إضافة Moment' : 'Add Moment'}>
             <Plus className="w-4 h-4" />
           </button>
           <span className="max-w-full truncate text-[11px] font-medium">Moment</span>
