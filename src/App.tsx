@@ -1382,7 +1382,7 @@ export default function App() {
     if (!currentUser) return;
     let inFlight = false;
     const pollSignals = async () => {
-      if (inFlight) return;
+      if (inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
         await flushOutboundCallSignals();
@@ -1408,9 +1408,18 @@ export default function App() {
         inFlight = false;
       }
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void pollSignals();
+      }
+    };
     void pollSignals();
-    const interval = setInterval(pollSignals, hasActiveCall ? 1000 : 2500);
-    return () => clearInterval(interval);
+    const interval = setInterval(pollSignals, hasActiveCall ? 1500 : 4000);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [hasActiveCall, currentUser, flushOutboundCallSignals, handleCallSignalEvent]);
 
   // Hydrate cached messages from IndexedDB on login/reload for instant 0ms chat opening
@@ -1453,7 +1462,7 @@ export default function App() {
     if (!currentUser) return;
     let inFlight = false;
     const syncNow = async () => {
-      if (inFlight) return;
+      if (inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
         const {conversations: serverList} = await api.getConversations();
@@ -1488,9 +1497,18 @@ export default function App() {
         inFlight = false;
       }
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncNow();
+      }
+    };
     void syncNow();
-    const interval = setInterval(syncNow, 3500);
-    return () => clearInterval(interval);
+    const interval = setInterval(syncNow, 4000);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [applyPolledConversations, currentUser, loadFriendRequests, loadStories, prefetchTopConversations]);
 
   const handleAuthenticated = useCallback(

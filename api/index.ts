@@ -388,14 +388,20 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
   }
 }
 
+let isLoaded = false;
 let lastCloudSyncAt = 0;
 let syncInProgress: Promise<void> | null = null;
-const READ_CLOUD_SYNC_TTL_MS = 2_500;
+let ensureLoadInProgress: Promise<void> | null = null;
+let needsImmediateFlush = false;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const READ_CLOUD_SYNC_TTL_MS = 5_000;
 const SEARCH_CLOUD_SYNC_TTL_MS = 15_000;
+const DEBOUNCED_SAVE_DELAY_MS = 3_000;
 
-async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
+async function syncFromSupabase(force = false, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
   if (isDirty || saveInProgress) return;
-  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < ttlMs) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  if (!force && isLoaded && Date.now() - lastCloudSyncAt < ttlMs) {
     return;
   }
   if (syncInProgress) {
@@ -411,6 +417,7 @@ async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
         deletedStoryIds,
         stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
       };
+      isLoaded = true;
       lastCloudSyncAt = Date.now();
     }
   })();
@@ -423,7 +430,7 @@ async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
 
 let lastSearchSnapshotAt = 0;
 let searchSnapshotCache: {users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null = null;
-const SEARCH_SNAPSHOT_TTL_MS = 10_000;
+const SEARCH_SNAPSHOT_TTL_MS = 15_000;
 
 async function fetchSearchSnapshotFromSupabase(force = false): Promise<{users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null> {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
@@ -464,34 +471,46 @@ async function ensureLoadedFromSupabase(force = false): Promise<void> {
     await saveInProgress;
   }
   if (!SUPABASE_URL || !SUPABASE_KEY) return;
-  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < READ_CLOUD_SYNC_TTL_MS) {
+  if (!force && isLoaded && Date.now() - lastCloudSyncAt < READ_CLOUD_SYNC_TTL_MS) {
     return;
   }
-  const cloud = await fetchLatestCloudStore();
-  if (!cloud) return;
-  const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
-  store = {
-    users: mergeStoredUsers(cloud.users, store.users),
-    conversations: mergeStoredConversations(cloud.conversations, store.conversations),
-    messages: mergeStoredMessages(cloud.messages, store.messages),
-    calls: mergeById(cloud.calls, store.calls),
-    stories: withoutDeletedStories(
-      mergeById(cloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+  if (ensureLoadInProgress) {
+    await ensureLoadInProgress;
+    return;
+  }
+  ensureLoadInProgress = (async () => {
+    const cloud = await fetchLatestCloudStore();
+    if (!cloud) return;
+    const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+    store = {
+      users: mergeStoredUsers(cloud.users, store.users),
+      conversations: mergeStoredConversations(cloud.conversations, store.conversations),
+      messages: mergeStoredMessages(cloud.messages, store.messages),
+      calls: mergeById(cloud.calls, store.calls),
+      stories: withoutDeletedStories(
+        mergeById(cloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+        deletedStoryIds,
+      ),
       deletedStoryIds,
-    ),
-    deletedStoryIds,
-    friendRequests: mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []),
-    uploads: {...cloud.uploads, ...store.uploads},
-    callSignals: mergeById(cloud.callSignals || [], store.callSignals || []).filter(
-      (signal) => signal.createdAt > Date.now() - 60_000,
-    ),
-  };
-  lastCloudSyncAt = Date.now();
-  searchSnapshotCache = {
-    users: store.users,
-    friendRequests: store.friendRequests || [],
-  };
-  lastSearchSnapshotAt = lastCloudSyncAt;
+      friendRequests: mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []),
+      uploads: {...cloud.uploads, ...store.uploads},
+      callSignals: mergeById(cloud.callSignals || [], store.callSignals || []).filter(
+        (signal) => signal.createdAt > Date.now() - 60_000,
+      ),
+    };
+    isLoaded = true;
+    lastCloudSyncAt = Date.now();
+    searchSnapshotCache = {
+      users: store.users,
+      friendRequests: store.friendRequests || [],
+    };
+    lastSearchSnapshotAt = lastCloudSyncAt;
+  })();
+  try {
+    await ensureLoadInProgress;
+  } finally {
+    ensureLoadInProgress = null;
+  }
 }
 
 async function ensureLoaded(): Promise<void> {
@@ -505,21 +524,51 @@ async function ensureLoaded(): Promise<void> {
     deletedStoryIds,
     stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
   };
+  isLoaded = true;
   lastCloudSyncAt = Date.now();
 }
 
-function scheduleSave() {
+function scheduleSaveToSupabase(delayMs = DEBOUNCED_SAVE_DELAY_MS) {
   isDirty = true;
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    if (!isDirty) return;
+    void flushSaveToSupabase().catch((err) => {
+      console.error('Debounced Supabase save failed:', err);
+    });
+  }, delayMs);
+  if (typeof saveTimer.unref === 'function') {
+    saveTimer.unref();
+  }
+}
+
+function scheduleSave(immediate = false) {
+  if (immediate) {
+    isDirty = true;
+    needsImmediateFlush = true;
+    return;
+  }
+  scheduleSaveToSupabase();
 }
 
 async function flushSaveToSupabase(): Promise<void> {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
   if (saveInProgress) {
     await saveInProgress;
     if (isDirty) await flushSaveToSupabase();
     return;
   }
-  if (!isDirty || !SUPABASE_URL || !SUPABASE_KEY) return;
+  if (!isDirty || !SUPABASE_URL || !SUPABASE_KEY) {
+    needsImmediateFlush = false;
+    return;
+  }
   isDirty = false;
+  needsImmediateFlush = false;
 
   saveInProgress = (async () => {
     const latestCloud = await fetchLatestCloudStore();
@@ -557,6 +606,7 @@ async function flushSaveToSupabase(): Promise<void> {
           body: JSON.stringify({id: 'main', data: store}),
         });
         if (res.ok) {
+          isLoaded = true;
           lastCloudSyncAt = Date.now();
           searchSnapshotCache = {
             users: store.users,
@@ -581,7 +631,13 @@ async function flushSaveToSupabase(): Promise<void> {
   } finally {
     saveInProgress = null;
   }
-  if (isDirty) await flushSaveToSupabase();
+  if (isDirty) {
+    if (needsImmediateFlush) {
+      await flushSaveToSupabase();
+    } else {
+      scheduleSaveToSupabase();
+    }
+  }
 }
 
 async function persistChanges(res: Response): Promise<boolean> {
@@ -973,23 +1029,19 @@ function sanitizeFileName(raw: string): string {
 const app = express();
 app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  const isReadRequest = req.method === 'GET' || req.method === 'HEAD';
+  const isHealth = req.method === 'GET' && req.path === '/api/health';
   const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
   const isFriendRoute =
     (req.method === 'GET' && (req.path === '/api/friends/requests' || req.path === '/api/friends')) ||
     (req.method === 'POST' && (req.path === '/api/friends/request' || req.path === '/api/friends/respond' || req.path === '/api/friends/cancel')) ||
     (req.method === 'DELETE' && req.path.startsWith('/api/friends/request/'));
-  if (!isFastSearch && !isFriendRoute) {
-    if (isReadRequest) {
-      await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
-    } else {
-      await syncFromSupabase(true);
-    }
+  if (!isHealth && !isFastSearch && !isFriendRoute) {
+    await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
   }
 
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
-    if (!isDirty || res.statusCode >= 400) return originalJson(body);
+    if (!isDirty || !needsImmediateFlush || res.statusCode >= 400) return originalJson(body);
     flushSaveToSupabase()
       .then(() => originalJson(body))
       .catch((err: unknown) => {
@@ -1027,7 +1079,7 @@ function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   }
   if (Date.now() - user.lastSeen > 5_000) {
     user.lastSeen = Date.now();
-    scheduleSave();
+    scheduleSaveToSupabase();
   }
   req.userId = user.id;
   next();
@@ -1330,7 +1382,7 @@ app.post('/api/auth/change-password', authMiddleware, (req: AuthedRequest, res) 
   const next = hashPassword(newPassword);
   user.passwordSalt = next.salt;
   user.passwordHash = next.hash;
-  scheduleSave();
+  scheduleSave(true);
   res.json({ok: true});
 });
 
@@ -1351,14 +1403,14 @@ app.post('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
     return;
   }
   user.blockedIds = Array.from(new Set([...(user.blockedIds || []), targetId]));
-  scheduleSave();
+  scheduleSave(true);
   res.json({ok: true});
 });
 
 app.delete('/api/blocked/:userId', authMiddleware, (req: AuthedRequest, res) => {
   const user = store.users.find((item) => item.id === req.userId)!;
   user.blockedIds = (user.blockedIds || []).filter((id) => id !== String(req.params.userId));
-  scheduleSave();
+  scheduleSave(true);
   res.json({ok: true});
 });
 
@@ -1404,16 +1456,16 @@ app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => 
   const qDigits = qNormalized.replace(/\D/g, '');
   const scope = req.query.scope === 'discover' ? 'discover' : 'known';
 
-  // Always fetch fresh lightweight user + friendRequests projection directly from Supabase
-  // (bypassing TTL cache) so newly registered users are searchable immediately without loading messages/uploads.
-  const snapshot = await fetchSearchSnapshotFromSupabase(true);
+  // Reuse TTL-cached lightweight user + friendRequests projection from Supabase
+  // to avoid hammering disk IO on every search keystroke.
+  const snapshot = await fetchSearchSnapshotFromSupabase(false);
   if (snapshot) {
     if (!isDirty && !saveInProgress) {
       store.users = mergeStoredUsers(snapshot.users, store.users);
       store.friendRequests = mergeStoredFriendRequests(snapshot.friendRequests, store.friendRequests || []);
     }
   } else {
-    await ensureLoadedFromSupabase(true);
+    await ensureLoadedFromSupabase(false);
   }
 
   const me = store.users.find((u) => u.id === req.userId);
@@ -1606,7 +1658,7 @@ function buildFriendsSnapshot(uid: string) {
 }
 
 app.get('/api/friends', authMiddleware, async (req: AuthedRequest, res) => {
-  await ensureLoadedFromSupabase(true);
+  await ensureLoadedFromSupabase(false);
   const uid = req.userId!;
   const snapshot = buildFriendsSnapshot(uid);
   res.json({
@@ -1618,7 +1670,7 @@ app.get('/api/friends', authMiddleware, async (req: AuthedRequest, res) => {
 });
 
 app.get('/api/friends/requests', authMiddleware, async (req: AuthedRequest, res) => {
-  await ensureLoadedFromSupabase(true);
+  await ensureLoadedFromSupabase(false);
   const uid = req.userId!;
   const {incomingRequests, outgoingRequests, friends} = buildFriendsSnapshot(uid);
   res.json({
@@ -1632,7 +1684,7 @@ app.get('/api/friends/requests', authMiddleware, async (req: AuthedRequest, res)
 });
 
 app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res) => {
-  await ensureLoadedFromSupabase(true);
+  await ensureLoadedFromSupabase(false);
   const uid = req.userId!;
   const me = store.users.find((u) => u.id === uid);
   if (!me) {
@@ -1717,7 +1769,7 @@ async function handleCancelOutgoingRequest(
   params: {requestId?: string; targetUserId?: string},
   res: Response,
 ) {
-  await ensureLoadedFromSupabase(true);
+  await ensureLoadedFromSupabase(false);
   const rawId = (params.requestId || '').trim();
   const rawTarget = (params.targetUserId || '').trim();
   const inferredTarget = rawTarget || (rawId.startsWith('temp-') ? rawId.replace(/^temp-/, '') : '');
@@ -1832,7 +1884,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     return;
   }
 
-  await ensureLoadedFromSupabase(true);
+  await ensureLoadedFromSupabase(false);
   const allRequests = store.friendRequests || [];
   let request = requestId ? allRequests.find((r) => r.id === requestId) : undefined;
 
@@ -2156,7 +2208,7 @@ app.post('/api/conversations/direct', authMiddleware, (req: AuthedRequest, res) 
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
   if (created) {
-    scheduleSave();
+    scheduleSave(true);
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
     sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, targetUserId)});
   }
@@ -2188,7 +2240,7 @@ app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) =
     updatedAt: Date.now(),
   };
   store.conversations.push(conv);
-  scheduleSave();
+  scheduleSave(true);
 
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2211,7 +2263,7 @@ app.patch('/api/conversations/:id', authMiddleware, (req: AuthedRequest, res) =>
   if (typeof name === 'string' && name.trim().length >= 2) conv.name = name.trim().slice(0, 80);
   if (typeof description === 'string') conv.description = description.trim().slice(0, 240);
   conv.updatedAt = Date.now();
-  scheduleSave();
+  scheduleSave(true);
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
@@ -2237,7 +2289,7 @@ app.post('/api/conversations/:id/members', authMiddleware, (req: AuthedRequest, 
   if (!conv.memberIds.includes(memberId)) {
     conv.memberIds.push(memberId);
     conv.updatedAt = Date.now();
-    scheduleSave();
+    scheduleSave(true);
   }
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2267,7 +2319,7 @@ app.delete('/api/conversations/:id/members/:memberId', authMiddleware, (req: Aut
     conv.adminIds.push(conv.memberIds[0]);
   }
   conv.updatedAt = Date.now();
-  scheduleSave();
+  scheduleSave(true);
   sendToUser(targetId, {type: 'conversation:removed', conversationId: conv.id});
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2299,7 +2351,7 @@ app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: Authed
     conv.adminIds.push(targetId);
   }
   conv.updatedAt = Date.now();
-  scheduleSave();
+  scheduleSave(true);
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
@@ -2477,7 +2529,7 @@ app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res
     changed = true;
   }
   if (changed) {
-    scheduleSave();
+    scheduleSaveToSupabase();
     broadcastToUsers(conv.memberIds, {type: 'conversation:read', conversationId: conv.id, userId: uid});
     for (const mid of conv.memberIds) {
       sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2717,7 +2769,7 @@ app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
   fs.writeFileSync(fullPath, buf);
   const safeName = sanitizeFileName(name);
   store.uploads[id] = {name: safeName, mimeType, size: buf.length, ownerId: uid, fileName};
-  scheduleSave();
+  scheduleSave(true);
   res.status(201).json({
     id,
     name: safeName,
@@ -2797,7 +2849,7 @@ app.get('/api/stories', authMiddleware, (req: AuthedRequest, res) => {
   const active = (store.stories || []).filter((story) => story.expiresAt > cutoff);
   if (active.length !== (store.stories || []).length) {
     store.stories = active;
-    scheduleSave();
+    scheduleSaveToSupabase();
   }
   const stories = active
     .filter((story) => story.userId === uid || (user.contactIds.includes(story.userId) && !(user.blockedIds || []).includes(story.userId) && !(store.users.find((item) => item.id === story.userId)?.blockedIds || []).includes(uid)))
@@ -3244,7 +3296,7 @@ app.post('/api/stories/:id/view', authMiddleware, (req: AuthedRequest, res) => {
     if (uid !== story.userId) {
       story.viewerIds.push(uid);
       story.viewerTimestamps = {...story.viewerTimestamps, [uid]: Date.now()};
-      scheduleSave();
+      scheduleSaveToSupabase();
     }
   }
   res.json({ok: true});
@@ -3293,7 +3345,7 @@ app.post('/api/stories/reply', authMiddleware, (req: AuthedRequest, res) => {
   };
   store.messages.push(message);
   conv.updatedAt = message.createdAt;
-  scheduleSave();
+  scheduleSave(true);
   for (const memberId of conv.memberIds) {
     sendToUser(memberId, {type: 'message:created', message});
     sendToUser(memberId, {type: 'conversation:updated', conversation: buildConversationDto(conv, memberId)});
@@ -3325,7 +3377,7 @@ app.get('/api/calls/signals', authMiddleware, (req: AuthedRequest, res) => {
   const active = store.callSignals.filter((signal) => signal.createdAt > cutoff);
   if (active.length !== store.callSignals.length) {
     store.callSignals = active;
-    scheduleSave();
+    scheduleSaveToSupabase();
   }
   const mine = active.filter((signal) => signal.toUserId === uid);
   const activeCallIds = new Set(store.calls.filter((call) => call.status === 'ringing' || call.status === 'active').map((call) => call.id));
