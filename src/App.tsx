@@ -1233,8 +1233,9 @@ export default function App() {
   );
 
   // Connect WebSocket when authenticated
+  const currentUserId = currentUser?.id || null;
   useEffect(() => {
-    if (!currentUser || !tokenRef.current) return;
+    if (!currentUserId || !tokenRef.current) return;
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1292,10 +1293,14 @@ export default function App() {
         } else if (type === 'message:created' && data.message) {
           const msg = data.message as Message;
           if (deletedMessageIdsRef.current.has(msg.id) || deletedChatIdsRef.current.has(msg.conversationId)) return;
-          if (msg.senderId !== currentUser.id) {
+          if (msg.senderId !== currentUserId) {
             if (localStorage.getItem('corben_calls_sound') !== 'false') playChime();
             if (document.hidden && localStorage.getItem('corben_browser_alerts') === 'true' && 'Notification' in window && Notification.permission === 'granted') {
-              new Notification('CORBEN', {body: msg.text || msg.attachment?.name || 'New message', tag: `message-${msg.id}`});
+              try {
+                new Notification('CORBEN', {body: msg.text || msg.attachment?.name || 'New message', tag: `message-${msg.id}`});
+              } catch {
+                // Ignore Notification constructor errors on restricted mobile browsers
+              }
             }
           }
           setMessagesByConv((prev) => {
@@ -1303,8 +1308,8 @@ export default function App() {
             if (list.some((m) => m.id === msg.id)) return prev;
             return {...prev, [msg.conversationId]: [...list, msg].sort((a, b) => a.createdAt - b.createdAt)};
           });
-          if (activeConvIdRef.current === msg.conversationId && msg.senderId !== currentUser.id) {
-            void api.markRead(msg.conversationId);
+          if (activeConvIdRef.current === msg.conversationId && msg.senderId !== currentUserId) {
+            void api.markRead(msg.conversationId).catch(() => undefined);
           }
         } else if (type === 'message:updated' && data.message) {
           const message = data.message as Message;
@@ -1403,7 +1408,7 @@ export default function App() {
       if (wsRef.current) wsRef.current.close();
       wsRef.current = null;
     };
-  }, [currentUser, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, loadFriendRequests, t.callEnded, t.userOfflineForCall]);
+  }, [currentUserId, cleanupCallMedia, createPeerConnection, handleCallSignalEvent, loadFriendRequests, t.callEnded, t.userOfflineForCall]);
 
   // Load conversations after auth
   const applyPolledConversations = useCallback((rawList: Conversation[]) => {

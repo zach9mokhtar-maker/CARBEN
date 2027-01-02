@@ -191,7 +191,7 @@ function preloadVoiceBlobUrl(
         }
       } else {
         const safe = safeUrl(sourceUrl);
-        if (safe) {
+        if (safe && safe !== '#') {
           const blob = await fetch(safe).then((r) => (r.ok ? r.blob() : null));
           if (blob && blob.size > 0) {
             const buf = await blob.arrayBuffer();
@@ -335,7 +335,9 @@ async function loadVoiceAudioBuffer(
     } else if (sourceUrl.startsWith('data:audio/')) {
       rawBuffer = dataUrlToArrayBuffer(sourceUrl);
     } else {
-      const res = await fetch(safeUrl(sourceUrl));
+      const safe = safeUrl(sourceUrl);
+      if (!safe || safe === '#') throw new Error('Invalid voice message URL');
+      const res = await fetch(safe);
       if (!res.ok) throw new Error('Could not load voice message');
       rawBuffer = await res.arrayBuffer();
     }
@@ -645,7 +647,8 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
       immediateUrl = dataUrlToBlobUrl(sourceUrl, attachment.mimeType) || undefined;
       if (immediateUrl) cacheLocalMediaUrl(cacheKeys, immediateUrl);
     } else if (!immediateUrl && !sourceUrl.startsWith('data:')) {
-      immediateUrl = safeUrl(sourceUrl);
+      const safe = safeUrl(sourceUrl);
+      immediateUrl = safe === '#' ? undefined : safe;
     }
     if (immediateUrl) {
       const el = getPooledVoiceAudioElement(poolKey, immediateUrl);
@@ -683,7 +686,8 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
         url = dataUrlToBlobUrl(sourceUrl, attachment.mimeType) || undefined;
         if (url) cacheLocalMediaUrl(cacheKeys, url);
       } else {
-        url = safeUrl(sourceUrl);
+        const safe = safeUrl(sourceUrl);
+        url = safe === '#' ? undefined : safe;
       }
     }
     if (!url) return Promise.reject(new Error('Could not load voice message'));
@@ -763,7 +767,7 @@ function VoiceMessageBubble({message, mine, meta}: {message: Message; mine: bool
               if (comma > 5) fetchedMime = sourceUrl.slice(5, comma).split(';', 1)[0] || fetchedMime;
             } else {
               const safe = safeUrl(sourceUrl);
-              if (safe) {
+              if (safe && safe !== '#') {
                 const fetchedBlob = await fetch(safe).then((r) => (r.ok ? r.blob() : null));
                 if (fetchedBlob && fetchedBlob.size > 0) {
                   fetchedMime = fetchedBlob.type || fetchedMime;
