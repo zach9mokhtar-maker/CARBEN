@@ -75,6 +75,7 @@ interface StoredUser {
   blockedIds?: string[];
   showLastSeen?: boolean;
   showOnline?: boolean;
+  presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
 interface StoredAttachment {
@@ -450,6 +451,7 @@ function toPublicUser(u: StoredUser) {
     createdAt: u.createdAt,
     showLastSeen: u.showLastSeen !== false,
     showOnline: u.showOnline !== false,
+    presenceStatus: u.presenceStatus || 'available',
   };
 }
 
@@ -848,6 +850,10 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   user.avatarUrl = nextAvatarUrl;
   if (typeof req.body?.showLastSeen === 'boolean') user.showLastSeen = req.body.showLastSeen;
   if (typeof req.body?.showOnline === 'boolean') user.showOnline = req.body.showOnline;
+  const rawPresenceStatus = req.body?.presenceStatus;
+  if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
+    user.presenceStatus = rawPresenceStatus;
+  }
   if (typeof displayName === 'string') {
     const clean = displayName.trim().slice(0, 60);
     if (clean.length >= 2) user.displayName = clean;
@@ -863,6 +869,7 @@ app.patch('/api/auth/profile', authMiddleware, async (req: AuthedRequest, res) =
   }
   scheduleSave();
   if (!(await persistChanges(res))) return;
+  broadcastPresence(user.id);
   res.json({user: toPublicUser(user)});
 });
 
@@ -2101,6 +2108,7 @@ function broadcastPresence(userId: string) {
     userId,
     online: user.showOnline !== false && isUserOnline(userId),
     lastSeen: user.showLastSeen === false ? 0 : user.lastSeen,
+    presenceStatus: user.presenceStatus || 'available',
   });
 }
 

@@ -32,9 +32,10 @@ import {
 import {api} from '../api';
 import {Avatar} from './Avatar';
 import {FluidCallsIcon, FluidChatsIcon, FluidVideoIcon} from './FluidIcons';
+import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {PWAInstallButton} from './PWAInstallButton';
 import {formatAppDateTime, type TranslationKeys} from '../i18n';
-import type {Attachment, CallLogEntry, CallType, Conversation, PublicUser, SharePayload, Story, ThemeMode} from '../types';
+import type {Attachment, CallLogEntry, CallType, Conversation, PresenceStatus, PublicUser, SharePayload, Story, ThemeMode} from '../types';
 import {safeUrl} from '../utils/share';
 
 const AVATAR_COLORS = ['#a79df0', '#6366f1', '#22a094', '#eb8a34', '#34c759', '#3b82f6', '#ec4899', '#64748b'];
@@ -170,7 +171,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
                   className="flex items-center gap-3 min-w-0 flex-1 text-start"
                 >
                   <button type="button" onClick={(event) => { event.stopPropagation(); onOpenProfile(u); }} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
-                    <Avatar name={u.displayName} color={u.avatarColor} size={44} online={u.online} src={u.avatarUrl} />
+                    <Avatar name={u.displayName} color={u.avatarColor} size={44} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
                   </button>
                   <div className="min-w-0">
                     <div className="font-bold text-sm truncate">{u.displayName}</div>
@@ -601,7 +602,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               <div key={u.id} className="flex items-center justify-between p-3 rounded-2xl bg-white/80 dark:bg-white/5">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className={`rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
-                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} src={u.avatarUrl} /></button>
+                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.displayName}</div>
@@ -771,6 +772,8 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               color={profile.avatarColor}
               size={104}
               online={profile.online}
+              showOfflineDot
+              presenceStatus={profile.presenceStatus}
               src={profile.avatarUrl}
               className="shadow-[0_14px_34px_rgba(12,20,44,0.28)] ring-[3.5px] ring-white/85 dark:ring-white/15"
             />
@@ -779,16 +782,25 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           <p className="mt-0.5 text-[13px] font-medium text-[#5f6e8d] dark:text-slate-300/80" dir="ltr">
             @{profile.username}
           </p>
-          <span
-            className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
-              profile.online
-                ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
-                : 'bg-black/[0.04] text-[#52607f] dark:bg-white/[0.06] dark:text-slate-300/75'
-            }`}
-          >
-            {profile.online && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />}
-            {status}
-          </span>
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
+                profile.online
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+                  : 'bg-black/[0.045] text-[#52607f] dark:bg-white/[0.06] dark:text-slate-300/75'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  profile.online ? 'bg-emerald-500 dark:bg-emerald-400' : 'border border-slate-400 bg-transparent'
+                }`}
+              />
+              {status}
+            </span>
+            {normalizePresenceStatus(profile.presenceStatus) !== 'available' && (
+              <PresenceStatusBadge status={profile.presenceStatus} isRtl={isRtl} />
+            )}
+          </div>
           {profile.bio && (
             <p className="mt-3.5 max-w-[300px] whitespace-pre-wrap rounded-[18px] bg-white/55 px-4 py-2.5 text-[13px] leading-relaxed text-[#141d3c]/80 dark:bg-white/[0.04] dark:text-slate-200/85">
               {profile.bio}
@@ -796,22 +808,30 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           )}
         </div>
 
-        {/* Fluid vertical action tiles */}
-        <div className="mt-6 grid grid-cols-3 gap-2.5">
+        {/* Unified action capsule matching main bottom navigation bar */}
+        <div
+          role="group"
+          aria-label={isRtl ? 'إجراءات التواصل' : 'Contact actions'}
+          className="mt-6 flex items-center justify-around gap-1 rounded-[26px] border border-white/70 bg-white/80 px-2 py-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.18)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/88"
+        >
           {([
-            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
-            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
-            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
-          ] as const).map(({id, icon: Icon, label, onClick}) => (
+            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage, active: true},
+            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio'), active: false},
+            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video'), active: false},
+          ] as const).map(({id, icon: Icon, label, onClick, active}) => (
             <button
               key={id}
               type="button"
               onClick={onClick}
               disabled={blockedByMe || blockedByThem}
-              className="corben-action-tap flex flex-col items-center justify-center gap-1.5 rounded-[22px] border border-white/80 bg-white/75 py-3.5 text-[#141d3c] shadow-[0_6px_18px_rgba(16,24,52,0.06)] transition hover:bg-white disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.07] dark:text-white dark:hover:bg-white/[0.12]"
+              className={`corben-action-tap relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[20px] px-1 py-2 text-[11px] font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu disabled:opacity-40 ${
+                active
+                  ? 'corben-nav-active'
+                  : 'opacity-70 hover:opacity-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+              }`}
             >
-              <Icon active className="h-[22px] w-[22px]" />
-              <span className="text-[12px] font-semibold">{label}</span>
+              <Icon active={active} className="h-[22px] w-[22px]" />
+              <span className="max-w-full truncate leading-[1.35] pb-0.5">{label}</span>
             </button>
           ))}
         </div>
@@ -1126,7 +1146,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
     localStorage.setItem(key, String(value));
   };
 
-  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean}) => {
+  const updatePrivacy = async (patch: {showLastSeen?: boolean; showOnline?: boolean; presenceStatus?: PresenceStatus}) => {
     setPrivacyBusy(true);
     setSettingsError('');
     try {
@@ -1228,7 +1248,7 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
           <div className="flex flex-col items-center gap-3">
             <div className="flex flex-col items-center">
               <div className="relative">
-                <Avatar name={displayName || user.displayName} color={avatarColor} size={74} src={avatarPreview || avatarUrl} />
+                <Avatar name={displayName || user.displayName} color={avatarColor} size={74} online presenceStatus={user.presenceStatus} src={avatarPreview || avatarUrl} />
                 <button type="button" onClick={() => avatarInputRef.current?.click()} aria-label={isRtl ? 'تغيير صورة الملف الشخصي' : 'Change profile photo'} className="absolute -bottom-1 -end-1 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#1f2c56] text-white shadow dark:border-[#141d3c]"><Camera className="h-4 w-4" /></button>
               </div>
               <input ref={avatarInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(event) => void handleAvatarPick(event)} />
@@ -1284,6 +1304,25 @@ export const SettingsModal = React.memo<SettingsModalProps>(({
               className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10 text-sm outline-none"
             />
           </div>
+
+          <section>
+            <h3 className="flex items-center gap-2 px-1 pb-2 text-xs font-bold uppercase tracking-[.12em] text-[#52607f] dark:text-slate-300">
+              {isRtl ? 'حالة الملف الشخصي' : 'Profile status'}
+            </h3>
+            <div className={`${sectionClass} space-y-2.5 p-3.5`}>
+              <PresenceStatusPicker
+                value={user.presenceStatus}
+                disabled={privacyBusy}
+                isRtl={isRtl}
+                onChange={(next) => void updatePrivacy({presenceStatus: next})}
+              />
+              <p className="px-0.5 text-[11px] leading-relaxed text-[#52607f]/80 dark:text-slate-300/70">
+                {isRtl
+                  ? 'تظهر حالتك بأيقونة بجانب حالة اتصالك الحقيقية (متصل أو غير متصل).'
+                  : 'Shown with an icon alongside your real Online / Offline state.'}
+              </p>
+            </div>
+          </section>
 
           <section>
             {heading(BellRing, isRtl ? 'الإشعارات والأصوات' : 'Notifications & Sounds')}

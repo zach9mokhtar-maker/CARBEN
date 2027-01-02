@@ -104,7 +104,7 @@ export const api = {
   me() {
     return apiRequest<{user: PublicUser; contactIds: string[]}>('/api/auth/me');
   },
-  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'username' | 'bio' | 'avatarColor' | 'avatarUrl' | 'language' | 'showLastSeen' | 'showOnline'>>) {
+  updateProfile(patch: Partial<Pick<PublicUser, 'displayName' | 'username' | 'bio' | 'avatarColor' | 'avatarUrl' | 'language' | 'showLastSeen' | 'showOnline' | 'presenceStatus'>>) {
     return apiRequest<{user: PublicUser}>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(patch),

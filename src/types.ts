@@ -4,6 +4,7 @@ export type ChatFilter = 'all' | 'unread' | 'direct' | 'group';
 export type CallType = 'audio' | 'video';
 export type CallStatus = 'ringing' | 'active' | 'completed' | 'missed' | 'rejected' | 'cancelled';
 export type CallLogStatus = 'completed' | 'missed' | 'declined';
+export type PresenceStatus = 'available' | 'away' | 'dnd' | 'busy';
 
 export interface PublicUser {
   id: string;
@@ -21,6 +22,7 @@ export interface PublicUser {
   isContact?: boolean;
   showLastSeen?: boolean;
   showOnline?: boolean;
+  presenceStatus?: PresenceStatus;
 }
 
 export interface Attachment {

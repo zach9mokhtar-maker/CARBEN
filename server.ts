@@ -61,6 +61,7 @@ interface StoredUser {
   createdAt: number;
   lastSeen: number;
   contactIds: string[];
+  presenceStatus?: 'available' | 'away' | 'dnd' | 'busy';
 }
 
 interface StoredAttachment {
@@ -266,6 +267,7 @@ function toPublicUser(u: StoredUser) {
     online: isUserOnline(u.id),
     lastSeen: u.lastSeen,
     createdAt: u.createdAt,
+    presenceStatus: u.presenceStatus || 'available',
   };
 }
 
@@ -456,7 +458,12 @@ app.patch('/api/auth/profile', authMiddleware, (req: AuthedRequest, res) => {
   if (typeof language === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(language)) {
     user.language = language;
   }
+  const rawPresenceStatus = req.body?.presenceStatus;
+  if (rawPresenceStatus === 'available' || rawPresenceStatus === 'away' || rawPresenceStatus === 'dnd' || rawPresenceStatus === 'busy') {
+    user.presenceStatus = rawPresenceStatus;
+  }
   scheduleSave();
+  broadcastPresence(user.id);
   res.json({user: toPublicUser(user)});
 });
 
@@ -927,6 +934,7 @@ function broadcastPresence(userId: string) {
     userId,
     online: isUserOnline(userId),
     lastSeen: user.lastSeen,
+    presenceStatus: user.presenceStatus || 'available',
   });
 }
 

@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import {FluidCallsIcon, FluidMicIcon, FluidSendIcon, FluidVideoIcon} from './FluidIcons';
+import {PresenceStatusIcon, getPresenceStatusMeta, normalizePresenceStatus} from './PresenceStatus';
 import {api} from '../api';
 import {Avatar} from './Avatar';
 import {formatAppTime, type TranslationKeys} from '../i18n';
@@ -933,19 +934,34 @@ export const ConversationView = React.memo(({
               size={44}
               isGroup={conversation.type === 'group'}
               online={conversation.peer?.online}
+              showOfflineDot={conversation.type === 'direct'}
+              presenceStatus={conversation.peer?.presenceStatus}
               src={conversation.peer?.avatarUrl}
             />
             <div className="min-w-0">
               <div className="font-bold text-[15px] truncate">{conversation.name}</div>
               <div
-                className={`text-xs truncate ${
+                className={`flex items-center gap-1.5 text-xs truncate ${
                   someoneTyping
                     ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                     : 'text-slate-500 dark:text-slate-300/80'
                 }`}
               >
-                {statusLine}
-            </div>
+                <span className="truncate">{statusLine}</span>
+                {!someoneTyping && conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">·</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 font-medium">
+                      <PresenceStatusIcon status={conversation.peer.presenceStatus} size={11} />
+                      <span>
+                        {isRtl
+                          ? getPresenceStatusMeta(conversation.peer.presenceStatus).labelAr
+                          : getPresenceStatusMeta(conversation.peer.presenceStatus).labelEn}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           </button>
         </div>
@@ -1019,6 +1035,8 @@ export const ConversationView = React.memo(({
               size={72}
               isGroup={conversation.type === 'group'}
               online={conversation.peer?.online}
+              showOfflineDot={conversation.type === 'direct'}
+              presenceStatus={conversation.peer?.presenceStatus}
               src={conversation.peer?.avatarUrl}
               className="shadow-lg ring-2 ring-white/50 dark:ring-white/10"
             />

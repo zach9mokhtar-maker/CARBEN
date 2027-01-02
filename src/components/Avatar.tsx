@@ -1,5 +1,7 @@
 import React from 'react';
 import {Users} from 'lucide-react';
+import type {PresenceStatus} from '../types';
+import {OfflinePresenceIcon, PresenceStatusIcon} from './PresenceStatus';
 
 interface AvatarProps {
   name: string;
@@ -9,6 +11,8 @@ interface AvatarProps {
   isGroup?: boolean;
   src?: string;
   className?: string;
+  presenceStatus?: PresenceStatus;
+  showOfflineDot?: boolean;
 }
 
 export const Avatar: React.FC<AvatarProps> = ({
@@ -19,19 +23,30 @@ export const Avatar: React.FC<AvatarProps> = ({
   isGroup = false,
   src,
   className = '',
+  presenceStatus = 'available',
+  showOfflineDot = false,
 }) => {
   const initial = (name || '?').trim().charAt(0).toUpperCase();
+  const badgeSize = size >= 90 ? 22 : size >= 58 ? 16 : size >= 44 ? 14 : 12;
+  const iconSize = badgeSize - 4;
   return (
     <div
       className={`relative shrink-0 rounded-full flex items-center justify-center font-bold text-white shadow-inner select-none ${className}`}
       style={{width: size, height: size, backgroundColor: color, fontSize: Math.max(14, Math.round(size * 0.42))}}
     >
       {isGroup ? <Users style={{width: size * 0.46, height: size * 0.46}} strokeWidth={2} /> : src ? <img src={src} alt="" className="h-full w-full rounded-full object-cover" /> : <span>{initial}</span>}
-      {online && !isGroup && (
+      {!isGroup && (online || showOfflineDot) && (
         <span
-          aria-label="Online"
-          className="absolute bottom-0 end-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#151c38]"
-        />
+          aria-label={online ? 'Online' : 'Offline'}
+          className="absolute bottom-0 end-0 flex items-center justify-center rounded-full bg-[#edf0f6] shadow-xs dark:bg-[#151c38]"
+          style={{width: badgeSize, height: badgeSize}}
+        >
+          {online ? (
+            <PresenceStatusIcon status={presenceStatus} size={iconSize} />
+          ) : (
+            <OfflinePresenceIcon size={iconSize} />
+          )}
+        </span>
       )}
     </div>
   );

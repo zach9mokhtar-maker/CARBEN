@@ -2,10 +2,11 @@ import React from 'react';
 import {Globe, LogOut, Moon, Share2, Sun, Users, X} from 'lucide-react';
 import {FluidCallsIcon, FluidContactsIcon, FluidSettingsIcon} from './FluidIcons';
 import {Avatar} from './Avatar';
+import {PresenceStatusBadge, PresenceStatusPicker, normalizePresenceStatus} from './PresenceStatus';
 import {CorbenLogo} from './CorbenLogo';
 import {PWAInstallButton} from './PWAInstallButton';
 import {getLanguageOption, type TranslationKeys} from '../i18n';
-import type {PublicUser, ThemeMode} from '../types';
+import type {PresenceStatus, PublicUser, ThemeMode} from '../types';
 
 interface SideDrawerProps {
   open: boolean;
@@ -22,6 +23,7 @@ interface SideDrawerProps {
   onOpenSettings: () => void;
   onShareApp: () => void;
   onSignOut: () => void;
+  onUpdatePresenceStatus?: (status: PresenceStatus) => void;
 }
 
 export const SideDrawer: React.FC<SideDrawerProps> = ({
@@ -39,6 +41,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onOpenSettings,
   onShareApp,
   onSignOut,
+  onUpdatePresenceStatus,
 }) => {
   if (!open) return null;
 
@@ -71,7 +74,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           <div className="px-4 pt-5 pb-4 pt-safe border-b border-black/10 dark:border-white/10">
             <div className="flex items-start justify-between gap-3">
               <div className="flex flex-col items-start min-w-0">
-                <Avatar name={user.displayName} color={user.avatarColor} size={52} src={user.avatarUrl} />
+                <Avatar name={user.displayName} color={user.avatarColor} size={52} online presenceStatus={user.presenceStatus} src={user.avatarUrl} />
                 <div className="mt-3 flex items-center gap-2 min-w-0">
                   <span className="text-base font-bold truncate">{user.displayName}</span>
                   <span
@@ -82,6 +85,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 <span className="text-xs opacity-65 truncate max-w-full mt-0.5 tabular-nums" dir="ltr">
                   {user.identifier}
                 </span>
+                {normalizePresenceStatus(user.presenceStatus) !== 'available' && (
+                  <PresenceStatusBadge status={user.presenceStatus} isRtl={isRtl} className="mt-2" />
+                )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -101,6 +107,16 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 </button>
               </div>
             </div>
+            {onUpdatePresenceStatus && (
+              <div className="mt-3.5">
+                <PresenceStatusPicker
+                  compact
+                  value={user.presenceStatus}
+                  isRtl={isRtl}
+                  onChange={onUpdatePresenceStatus}
+                />
+              </div>
+            )}
           </div>
 
           {/* Primary metallic button stack */}

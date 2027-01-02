@@ -14,6 +14,7 @@ import type {
   ChatFilter,
   Conversation,
   Message,
+  PresenceStatus,
   PublicUser,
   SharePayload,
   Story,
@@ -21,6 +22,7 @@ import type {
 } from './types';
 import {tryNativeShare} from './utils/share';
 import {Avatar} from './components/Avatar';
+import {PresenceStatusIcon, normalizePresenceStatus} from './components/PresenceStatus';
 import {CorbenLogo} from './components/CorbenLogo';
 import {OnboardingScreen} from './components/OnboardingScreen';
 import {AuthScreen} from './components/AuthScreen';
@@ -79,7 +81,8 @@ function samePublicUser(left: PublicUser, right: PublicUser): boolean {
     left.displayName === right.displayName && left.username === right.username && left.bio === right.bio &&
     left.avatarColor === right.avatarColor && left.avatarUrl === right.avatarUrl && left.language === right.language &&
     left.online === right.online && left.lastSeen === right.lastSeen && left.createdAt === right.createdAt &&
-    left.isContact === right.isContact && left.showLastSeen === right.showLastSeen && left.showOnline === right.showOnline;
+    left.isContact === right.isContact && left.showLastSeen === right.showLastSeen && left.showOnline === right.showOnline &&
+    left.presenceStatus === right.presenceStatus;
 }
 
 function sameMessages(left: Message[], right: Message[]): boolean {
@@ -217,12 +220,18 @@ const ConversationListItem = React.memo(({
           size={50}
           isGroup={conversation.type === 'group'}
           online={conversation.peer?.online}
+          presenceStatus={conversation.peer?.presenceStatus}
           src={conversation.peer?.avatarUrl}
         />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="font-bold text-[15px] truncate">{conversation.name}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="font-bold text-[15px] truncate">{conversation.name}</span>
+            {conversation.type === 'direct' && conversation.peer && normalizePresenceStatus(conversation.peer.presenceStatus) !== 'available' && (
+              <PresenceStatusIcon status={conversation.peer.presenceStatus} size={12} />
+            )}
+          </span>
           {conversation.lastMessage && <span className="shrink-0 text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>}
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -768,11 +777,16 @@ export default function App() {
           const uid = String(data.userId || '');
           const online = Boolean(data.online);
           const lastSeen = Number(data.lastSeen || Date.now());
+          const rawStatus = data.presenceStatus;
+          const presenceStatus: PresenceStatus | undefined =
+            rawStatus === 'available' || rawStatus === 'away' || rawStatus === 'dnd' || rawStatus === 'busy'
+              ? rawStatus
+              : undefined;
           setConversations((prev) => {
             const next = prev.map((c) => ({
               ...c,
-              peer: c.peer && c.peer.id === uid ? {...c.peer, online, lastSeen} : c.peer,
-              members: c.members.map((m) => (m.id === uid ? {...m, online, lastSeen} : m)),
+              peer: c.peer && c.peer.id === uid ? {...c.peer, online, lastSeen, ...(presenceStatus ? {presenceStatus} : {})} : c.peer,
+              members: c.members.map((m) => (m.id === uid ? {...m, online, lastSeen, ...(presenceStatus ? {presenceStatus} : {})} : m)),
             }));
             return sameConversationList(prev, next) ? prev : next;
           });
@@ -1624,7 +1638,7 @@ export default function App() {
             <div className="mb-3 space-y-1.5">
               {userSearchResults.map((user) => (
                 <div key={user.id} className="flex items-center gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/[.05]">
-                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.displayName}'s profile`}><Avatar name={user.displayName} color={user.avatarColor} size={42} online={user.online} src={user.avatarUrl} /></button>
+                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.displayName}'s profile`}><Avatar name={user.displayName} color={user.avatarColor} size={42} online={user.online} presenceStatus={user.presenceStatus} src={user.avatarUrl} /></button>
                   <button type="button" onClick={() => void startDirectWithUser(user)} className="min-w-0 flex-1 text-start">
                     <span className="block truncate text-sm font-bold">{user.displayName}</span>
                     <span className="block truncate text-xs opacity-60" dir="ltr">@{user.username}</span>
@@ -1738,7 +1752,7 @@ export default function App() {
                   <Icon active={active} className="h-[22px] w-[22px]" />
                   {unread > 0 && <span className="absolute -end-3 -top-1.5 min-w-4 rounded-full border border-white bg-[#1f2c56] px-1 text-[9px] leading-4 text-white shadow-sm dark:border-[#141d3c]">{unread > 99 ? '99+' : unread}</span>}
                 </span>
-                <span className="max-w-full truncate leading-none">{label}</span>
+                <span className="max-w-full truncate leading-[1.35] pb-0.5">{label}</span>
               </button>
             );
           })}
@@ -1797,6 +1811,15 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
         onShareApp={handleShareApp}
         onSignOut={handleSignOut}
+        onUpdatePresenceStatus={(nextStatus) => {
+          const prevUser = currentUser;
+          handleUserUpdated({...prevUser, presenceStatus: nextStatus});
+          void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
+            handleUserUpdated(user);
+          }).catch(() => {
+            handleUserUpdated(prevUser);
+          });
+        }}
       />
 
       <LanguageModal
