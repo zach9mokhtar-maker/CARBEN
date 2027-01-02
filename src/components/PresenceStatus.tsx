@@ -79,6 +79,21 @@ export const PresenceStatusIcon: React.FC<PresenceStatusIconProps> = ({
   const meta = getPresenceStatusMeta(normalized);
   const sw = size <= 13 ? 1.85 : 1.6;
 
+  if (normalized === 'dnd') {
+    return (
+      <img
+        src="/assets/status/dnd.webp?v=4"
+        alt=""
+        width={size}
+        height={size}
+        draggable={false}
+        style={{width: size, height: size}}
+        className={`shrink-0 object-contain pointer-events-none select-none dark:brightness-125 dark:saturate-110 ${className}`}
+        aria-hidden="true"
+      />
+    );
+  }
+
   return (
     <svg
       viewBox="0 0 24 24"
@@ -117,19 +132,6 @@ export const PresenceStatusIcon: React.FC<PresenceStatusIconProps> = ({
           <path d="M8.2 18.6l5.6-2a1.25 1.25 0 0 1 1.6.7 1.25 1.25 0 0 1-.7 1.6l-3.7 1.4" />
           {/* Tiny minimal floating z */}
           <path d="M17.2 5.2h3l-3 3.4h3" />
-        </>
-      )}
-
-      {normalized === 'dnd' && (
-        <>
-          {/* Calm unbothered head */}
-          <circle cx="12" cy="7.5" r="4" />
-          {/* Flat closed/unamused eyes & straight mouth */}
-          <path d="M10.3 7.2h1.2M12.5 7.2h1.2M10.8 9.2h2.4" />
-          {/* Crisp horizontal "cut it out" hand blade slicing across the neck */}
-          <path d="M4.5 15h11.5l-1.8-1.8M16 15l-1.8 1.8" />
-          {/* Clean collar/shoulders below the cut line */}
-          <path d="M7.5 19.5c1.2-1.2 7.8-1.2 9 0" opacity="0.6" />
         </>
       )}
 
@@ -241,7 +243,7 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
             <span
               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${option.badgeClass}`}
             >
-              <PresenceStatusIcon status={option.id} size={18} />
+              <PresenceStatusIcon status={option.id} size={option.id === 'dnd' ? 22 : 18} />
             </span>
             <span className="truncate leading-[1.35]">{isRtl ? option.labelAr : option.labelEn}</span>
           </button>
