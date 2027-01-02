@@ -95,7 +95,8 @@ const RTC_CONFIG: RTCConfiguration = {
   ],
 };
 
-const DELETED_CHATS_STORAGE_KEY = 'corben_deleted_chats';
+const DELETED_CHATS_STORAGE_KEY = 'corben_hidden_chats';
+const POLL_ACTION_COOLDOWN_MS = 2500;
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
 const CANCELED_REQUESTS_STORAGE_KEY = 'corben_canceled_requests';
 const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
@@ -672,6 +673,7 @@ export default function App() {
   const mutationGenerationRef = useRef(0);
   const inFlightMutationsCountRef = useRef(0);
   const lastLocalMutationFinishedAtRef = useRef(0);
+  const lastActionAtRef = useRef(0);
   const friendsPollInFlightRef = useRef(false);
   const conversationsPollInFlightRef = useRef(false);
   const storiesPollInFlightRef = useRef(false);
@@ -679,24 +681,30 @@ export default function App() {
 
   const isPollingPaused = useCallback(() => {
     if (inFlightMutationsCountRef.current > 0) return true;
-    if (lastLocalMutationFinishedAtRef.current > 0 && Date.now() - lastLocalMutationFinishedAtRef.current < 2000) return true;
-    return shouldPauseBackgroundPolling(2000);
+    if (lastActionAtRef.current > 0 && Date.now() - lastActionAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
+    if (lastLocalMutationFinishedAtRef.current > 0 && Date.now() - lastLocalMutationFinishedAtRef.current < POLL_ACTION_COOLDOWN_MS) return true;
+    return shouldPauseBackgroundPolling(POLL_ACTION_COOLDOWN_MS);
   }, []);
 
   const beginMutation = useCallback(() => {
+    lastActionAtRef.current = Date.now();
     mutationGenerationRef.current += 1;
     inFlightMutationsCountRef.current += 1;
     return mutationGenerationRef.current;
   }, []);
 
   const endMutation = useCallback(() => {
+    const now = Date.now();
+    lastActionAtRef.current = now;
     inFlightMutationsCountRef.current = Math.max(0, inFlightMutationsCountRef.current - 1);
-    lastLocalMutationFinishedAtRef.current = Date.now();
+    lastLocalMutationFinishedAtRef.current = now;
     mutationGenerationRef.current += 1;
   }, []);
 
   const bumpMutationGeneration = useCallback(() => {
-    lastLocalMutationFinishedAtRef.current = Date.now();
+    const now = Date.now();
+    lastActionAtRef.current = now;
+    lastLocalMutationFinishedAtRef.current = now;
     mutationGenerationRef.current += 1;
   }, []);
 
@@ -1273,7 +1281,16 @@ export default function App() {
             unpinLocalConversations([convId]);
           }
           bumpMutationGeneration();
-          setConversations((prev) => prev.filter((c) => c.id !== convId));
+          setConversations((prev) => {
+            const next = prev.filter((c) => c.id !== convId);
+            conversationsRef.current = next;
+            try {
+              localStorage.setItem('corben_cached_convs_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
           setMessagesByConv((prev) => {
             if (!(convId in prev)) return prev;
             const next = {...prev};
@@ -1507,7 +1524,9 @@ export default function App() {
       const {conversations: serverList, stateVersion} = await api.getConversations();
       if (isStaleServerVersion(stateVersion)) return;
       if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
-      const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
+      const list = preserveProfileAvatar(serverList, profileAvatarRef.current).filter(
+        (c) => !deletedChatIdsRef.current.has(c.id),
+      );
       applyPolledConversations(list);
       prefetchTopConversations(list);
     } catch {
@@ -2516,6 +2535,7 @@ export default function App() {
 
     setChatDeleteConfirmIds(null);
     exitChatSelectionMode();
+    lastActionAtRef.current = Date.now();
     beginMutation();
 
     if (action === 'delete_me' || action === 'delete_both') {
@@ -2563,17 +2583,15 @@ export default function App() {
     try {
       await api.bulkConversationAction(ids, action);
     } catch {
-      if (action === 'delete_me' || action === 'delete_both') {
-        for (const id of ids) clearChatTombstone(id);
+      if (action !== 'delete_me' && action !== 'delete_both') {
+        setConversations(prevConvs);
+        conversationsRef.current = prevConvs;
+        void loadConversations();
       }
-      setConversations(prevConvs);
-      conversationsRef.current = prevConvs;
-      if (prevActive && idSet.has(prevActive)) setActiveConvId(prevActive);
-      void loadConversations();
     } finally {
       endMutation();
     }
-  }, [activeConvId, beginMutation, clearChatTombstone, conversations, endMutation, exitChatSelectionMode, loadConversations, selectedChatIds, tombstoneChatIds]);
+  }, [activeConvId, beginMutation, conversations, endMutation, exitChatSelectionMode, loadConversations, selectedChatIds, tombstoneChatIds, unpinLocalConversations]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
@@ -2586,6 +2604,7 @@ export default function App() {
     return list.filter((m) => !deletedMessageIdsRef.current.has(m.id));
   }, [activeConv, messagesByConv]);
   const handleMessageSent = useCallback((message: Message, replaceTempId?: string) => {
+    lastActionAtRef.current = Date.now();
     bumpMutationGeneration();
     clearChatTombstone(message.conversationId);
     if (deletedMessageIdsRef.current.delete(message.id)) {
@@ -2664,6 +2683,7 @@ export default function App() {
   }, [bumpMutationGeneration]);
   const handleMessagesDeleted = useCallback((messageIds: string[], scope?: 'me' | 'other' | 'everyone') => {
     if (messageIds.length === 0) return;
+    lastActionAtRef.current = Date.now();
     bumpMutationGeneration();
     const idSet = new Set(messageIds);
     const convId = activeConvIdRef.current || activeConvId;
@@ -3387,6 +3407,7 @@ export default function App() {
         onSignOut={handleSignOut}
         onUpdatePresenceStatus={(nextStatus) => {
           const prevUser = currentUser;
+          lastActionAtRef.current = Date.now();
           beginMutation();
           handleUserUpdated({...prevUser, presenceStatus: nextStatus});
           void api.updateProfile({presenceStatus: nextStatus}).then(({user}) => {
@@ -3418,21 +3439,28 @@ export default function App() {
         onStartChat={(u) => void startDirectWithUser(u)}
         onStartCall={(u, type) => void startCallWithUser(u, type)}
         onFriendsChanged={() => {
+          lastActionAtRef.current = Date.now();
           void loadFriendRequests();
           void loadConversations();
         }}
         onFriendMutationStart={() => {
+          const now = Date.now();
+          lastActionAtRef.current = now;
           friendMutationsInFlightRef.current += 1;
-          lastFriendMutationAtRef.current = Date.now();
+          lastFriendMutationAtRef.current = now;
           beginMutation();
         }}
         onFriendMutationEnd={() => {
+          const now = Date.now();
+          lastActionAtRef.current = now;
           friendMutationsInFlightRef.current = Math.max(0, friendMutationsInFlightRef.current - 1);
-          lastFriendMutationAtRef.current = Date.now();
+          lastFriendMutationAtRef.current = now;
           endMutation();
         }}
         onFriendSnapshotUpdated={(snapshot) => {
-          lastFriendMutationAtRef.current = Date.now();
+          const now = Date.now();
+          lastActionAtRef.current = now;
+          lastFriendMutationAtRef.current = now;
           bumpMutationGeneration();
           if (snapshot.incomingRequests) {
             setIncomingRequests(snapshot.incomingRequests.filter((item) => !isRequestCanceled(item)));
@@ -3518,9 +3546,20 @@ export default function App() {
           setConversations((prev) => prev.map((c) => (c.id === conv.id ? conv : c)))
         }
         onLeft={(convId) => {
+          lastActionAtRef.current = Date.now();
+          bumpMutationGeneration();
           tombstoneChatIds([convId]);
           unpinLocalConversations([convId]);
-          setConversations((prev) => prev.filter((c) => c.id !== convId));
+          setConversations((prev) => {
+            const next = prev.filter((c) => c.id !== convId);
+            conversationsRef.current = next;
+            try {
+              localStorage.setItem('corben_cached_convs_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
           setMessagesByConv((prev) => {
             if (!(convId in prev)) return prev;
             const next = {...prev};
