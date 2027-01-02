@@ -5,13 +5,12 @@ import {
   MicOff,
   Monitor,
   MonitorOff,
-  Phone,
   PhoneOff,
   RefreshCw,
-  Video,
   VideoOff,
 } from 'lucide-react';
 import {Avatar} from './Avatar';
+import {FluidCallsIcon, FluidVideoIcon} from './FluidIcons';
 import type {TranslationKeys} from '../i18n';
 import type {ActiveCallState, PublicUser} from '../types';
 
@@ -126,7 +125,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
       {/* Top info */}
       <div className="relative z-10 flex flex-col items-center pt-16 sm:pt-20 px-6 text-center pt-safe">
         <div className="text-xs font-semibold tracking-wide text-slate-300/90 mb-5 flex items-center gap-2">
-          {isVideo ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+          {isVideo ? <FluidVideoIcon className="w-4 h-4" /> : <FluidCallsIcon className="w-4 h-4" />}
           <span>{isVideo ? t.videoCall : t.voiceCall}</span>
         </div>
 
@@ -180,7 +179,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
               aria-label={t.accept}
             >
               <span className="w-16 h-16 rounded-full bg-[#35c759] hover:bg-emerald-500 flex items-center justify-center shadow-xl transition active:scale-95">
-                {isVideo ? <Video className="w-7 h-7" /> : <Phone className="w-7 h-7" />}
+                {isVideo ? <FluidVideoIcon className="w-7 h-7" /> : <FluidCallsIcon className="w-7 h-7" />}
               </span>
               <span>{t.accept}</span>
             </button>
@@ -208,7 +207,7 @@ export const CallsModal: React.FC<CallsModalProps> = ({
                   title={videoEnabled ? t.cameraOff : t.cameraOn}
                   aria-label={videoEnabled ? t.cameraOff : t.cameraOn}
                 >
-                  {videoEnabled ? <Video className="w-6 h-6" /> : <VideoOff className="w-6 h-6" />}
+                  {videoEnabled ? <FluidVideoIcon className="w-6 h-6" /> : <VideoOff className="w-6 h-6" />}
                 </button>
 
                 <button

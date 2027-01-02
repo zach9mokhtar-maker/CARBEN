@@ -43,7 +43,7 @@ export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, classN
     height="20"
     fill="none"
     stroke="currentColor"
-    strokeWidth={active ? 1.5 : 1.6}
+    strokeWidth="1.6"
     strokeLinecap="round"
     strokeLinejoin="round"
     className={className}
@@ -123,22 +123,18 @@ export const FluidVideoIcon: React.FC<FluidIconProps> = ({active = false, classN
     height="20"
     fill="none"
     stroke="currentColor"
-    strokeWidth={active ? 1.5 : 1.6}
+    strokeWidth="1.6"
     strokeLinecap="round"
     strokeLinejoin="round"
     className={className}
     aria-hidden="true"
   >
-    <rect x="2.5" y="5.5" width="13.5" height="13" rx="4.5" fill={active ? 'currentColor' : 'none'} />
-    <circle
-      cx="9.25"
-      cy="12"
-      r="2.2"
-      fill={active ? 'var(--corben-bubble-dot, #f5ebca)' : 'none'}
-      stroke={active ? 'none' : 'currentColor'}
+    <path
+      d="M7.5 6.5h4.5c2.2 0 4 1.8 4 4v3c0 2.2-1.8 4-4 4H7.5c-2.2 0-4-1.8-4-4v-3c0-2.2 1.8-4 4-4z"
+      fill={active ? 'currentColor' : 'none'}
     />
     <path
-      d="M16 10.2l3.7-2.2c.9-.5 1.8.1 1.8 1.1v5.8c0 1-.9 1.6-1.8 1.1L16 13.8"
+      d="M16 10.3l3.6-2.1c.9-.5 1.9.1 1.9 1.1v5.4c0 1-1 1.6-1.9 1.1L16 13.7"
       fill={active ? 'currentColor' : 'none'}
     />
   </svg>
