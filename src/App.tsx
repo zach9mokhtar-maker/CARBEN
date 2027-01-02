@@ -619,6 +619,7 @@ export default function App() {
   const lockedActiveConvRef = useRef<Conversation | null>(null);
   const pinnedLocalConversationsRef = useRef<Map<string, Conversation>>(loadPinnedLocalConversations());
   const pinLocalConversation = useCallback((conv: Conversation) => {
+    if (conv.id.startsWith('temp_')) return;
     pinnedLocalConversationsRef.current.set(conv.id, conv);
     savePinnedLocalConversations(pinnedLocalConversationsRef.current);
   }, []);
@@ -630,6 +631,7 @@ export default function App() {
     if (changed) savePinnedLocalConversations(pinnedLocalConversationsRef.current);
   }, []);
   const startingDirectRef = useRef(false);
+  const pendingDirectConvRef = useRef<Map<string, Promise<Conversation>>>(new Map());
   const [activeConvSnapshot, setActiveConvSnapshot] = useState<Conversation | null>(null);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
@@ -1470,7 +1472,7 @@ export default function App() {
     conversationsRef.current = mergedList;
     setConversations(mergedList);
     try {
-      localStorage.setItem('corben_cached_convs_v1', JSON.stringify(mergedList));
+      localStorage.setItem('corben_cached_convs_v1', JSON.stringify(mergedList.filter((c) => !c.id.startsWith('temp_'))));
     } catch {
       // ignore storage quota errors
     }
@@ -1480,7 +1482,7 @@ export default function App() {
     const uid = currentUserIdRef.current;
     if (!uid) return;
     const candidates = list
-      .filter((c) => !deletedChatIdsRef.current.has(c.id) && c.id !== activeConvIdRef.current && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
+      .filter((c) => !c.id.startsWith('temp_') && !deletedChatIdsRef.current.has(c.id) && c.id !== activeConvIdRef.current && c.lastMessage && !prefetchedConvIdsRef.current.has(c.id))
       .slice(0, 8);
     if (candidates.length === 0) return;
     for (const target of candidates) {
@@ -1734,7 +1736,7 @@ export default function App() {
         if (isPollingPaused() || mutationGenerationRef.current !== pollGen) return;
 
         const currentConvId = activeConvIdRef.current;
-        if (currentConvId && !deletedChatIdsRef.current.has(currentConvId)) {
+        if (currentConvId && !currentConvId.startsWith('temp_') && !deletedChatIdsRef.current.has(currentConvId)) {
           const activeSummary = list.find((item) => item.id === currentConvId) || lockedActiveConvRef.current;
           const activePeerId = activeSummary?.type === 'direct' ? activeSummary.peer?.id : undefined;
           const {messages, stateVersion: msgsVersion} = await api.getMessages(currentConvId, activePeerId);
@@ -1847,6 +1849,10 @@ export default function App() {
     setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
     setActiveConvId(conv.id);
     setFabOpen(false);
+    if (conv.id.startsWith('temp_')) {
+      setLoadedConvIds((prev) => (prev.has(conv.id) ? prev : new Set(prev).add(conv.id)));
+      return;
+    }
     if (conv.unreadCount > 0) {
       setConversations((prev) => prev.map((c) => (c.id === conv.id ? {...c, unreadCount: 0} : c)));
       void api.markRead(conv.id).catch(() => undefined);
@@ -1876,9 +1882,97 @@ export default function App() {
     }
   }, [clearChatTombstone, pinLocalConversation]);
 
+  const swapTempConversation = useCallback((tempId: string, resolved: Conversation) => {
+    clearChatTombstone(resolved.id);
+    pinLocalConversation(resolved);
+    unpinLocalConversations([tempId]);
+    setLoadedConvIds((prev) => {
+      if (!prev.has(tempId) && prev.has(resolved.id)) return prev;
+      const next = new Set(prev);
+      next.delete(tempId);
+      next.add(resolved.id);
+      return next;
+    });
+    setMessagesByConv((prev) => {
+      const tempMsgs = prev[tempId];
+      if (!tempMsgs || tempMsgs.length === 0) {
+        if (!(tempId in prev)) return prev;
+        const next = {...prev};
+        delete next[tempId];
+        return next;
+      }
+      const migrated = tempMsgs.map((m) => ({...m, conversationId: resolved.id}));
+      const existing = prev[resolved.id] || [];
+      const deduped = new Map<string, Message>();
+      for (const m of [...existing, ...migrated]) deduped.set(m.id, m);
+      const merged = Array.from(deduped.values()).sort((a, b) => a.createdAt - b.createdAt);
+      const next = {...prev, [resolved.id]: merged};
+      delete next[tempId];
+      if (currentUserIdRef.current) {
+        const persistable = merged.filter((m) => !m.attachment?.url?.startsWith('blob:'));
+        if (persistable.length > 0) {
+          saveLocalMessagesSync(resolved.id, persistable);
+          void saveCachedConversationMessages(currentUserIdRef.current, resolved.id, persistable);
+        }
+      }
+      return next;
+    });
+    let mergedResolved: Conversation = resolved;
+    setConversations((prev) => {
+      const tempEntry = prev.find((c) => c.id === tempId);
+      const existingEntry = prev.find((c) => c.id === resolved.id);
+      const bestLast = tempEntry?.lastMessage && (!resolved.lastMessage || tempEntry.lastMessage.createdAt >= resolved.lastMessage.createdAt)
+        ? tempEntry.lastMessage
+        : resolved.lastMessage || existingEntry?.lastMessage || null;
+      mergedResolved = {
+        ...resolved,
+        lastMessage: bestLast,
+        updatedAt: Math.max(resolved.updatedAt, tempEntry?.updatedAt || 0),
+      };
+      const next = [mergedResolved, ...prev.filter((c) => c.id !== tempId && c.id !== resolved.id)]
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
+      conversationsRef.current = next;
+      try {
+        localStorage.setItem('corben_cached_convs_v1', JSON.stringify(next.filter((c) => !c.id.startsWith('temp_'))));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    if (activeConvIdRef.current === tempId || lockedActiveConvRef.current?.id === tempId) {
+      lockedActiveConvRef.current = mergedResolved;
+      activeConvIdRef.current = mergedResolved.id;
+      setActiveConvSnapshot(mergedResolved);
+      setActiveConvId(mergedResolved.id);
+    }
+  }, [clearChatTombstone, pinLocalConversation, unpinLocalConversations]);
+
+  const resolveConversationId = useCallback(async (convId: string): Promise<string> => {
+    if (!convId.startsWith('temp_')) return convId;
+    const inflight = pendingDirectConvRef.current.get(convId);
+    if (inflight) {
+      const resolved = await inflight;
+      return resolved.id;
+    }
+    const targetUserId = convId.slice('temp_'.length);
+    if (!targetUserId) return convId;
+    const promise = api.openDirect(targetUserId).then(({conversation}) => {
+      swapTempConversation(convId, conversation);
+      return conversation;
+    });
+    pendingDirectConvRef.current.set(convId, promise);
+    try {
+      const resolved = await promise;
+      return resolved.id;
+    } finally {
+      if (pendingDirectConvRef.current.get(convId) === promise) {
+        pendingDirectConvRef.current.delete(convId);
+      }
+    }
+  }, [swapTempConversation]);
+
   const startDirectWithUser = useCallback(
-    async (user: PublicUser) => {
-      if (startingDirectRef.current) return;
+    (user: PublicUser) => {
       setShowPeople(false);
       const existing =
         conversationsRef.current.find(
@@ -1891,21 +1985,78 @@ export default function App() {
         void openConversation(existing);
         return;
       }
+      if (!currentUser) return;
+
+      // Optimistically open chat screen synchronously in 0ms
+      const tempId = `temp_${user.id}`;
+      const now = Date.now();
+      const tempConv: Conversation = {
+        id: tempId,
+        type: 'direct',
+        name: user.contactName || user.displayName,
+        description: '',
+        avatarColor: user.avatarColor,
+        memberIds: [currentUser.id, user.id],
+        adminIds: [],
+        members: [currentUser, user],
+        peer: user,
+        lastMessage: null,
+        unreadCount: 0,
+        createdBy: currentUser.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      clearChatTombstone(tempId);
+      lockedActiveConvRef.current = tempConv;
+      activeConvIdRef.current = tempId;
+      setActiveConvSnapshot(tempConv);
+      setLoadedConvIds((prev) => (prev.has(tempId) ? prev : new Set(prev).add(tempId)));
+      setConversations((prev) => {
+        const next = prev.some((c) => c.id === tempId) ? prev : [tempConv, ...prev];
+        conversationsRef.current = next;
+        return next;
+      });
+      setActiveConvId(tempId);
+      setFabOpen(false);
+
+      // Avoid duplicating background creation if already in flight for this user
+      if (pendingDirectConvRef.current.has(tempId)) return;
       startingDirectRef.current = true;
       beginMutation();
-      try {
-        const {conversation} = await api.openDirect(user.id);
-        clearChatTombstone(conversation.id);
-        pinLocalConversation(conversation);
-        void openConversation(conversation);
-      } catch {
-        // Keep drawer closed to avoid enter/exit/re-enter flicker on transient errors.
-      } finally {
-        endMutation();
-        startingDirectRef.current = false;
-      }
+      const promise = api.openDirect(user.id).then(({conversation}) => {
+        swapTempConversation(tempId, conversation);
+        if (activeConvIdRef.current === conversation.id) {
+          void api.getMessages(conversation.id, user.id).then(({messages, stateVersion}) => {
+            if (isStaleServerVersion(stateVersion)) return;
+            if (deletedChatIdsRef.current.has(conversation.id) || activeConvIdRef.current !== conversation.id) return;
+            const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
+            setMessagesByConv((prev) => {
+              const merged = mergeMessages(filtered, prev[conversation.id] || [], Date.now(), Boolean(conversation.lastMessage), pendingSentMessageIdsRef.current);
+              if (sameMessages(prev[conversation.id] || [], merged)) return prev;
+              saveLocalMessagesSync(conversation.id, merged);
+              if (currentUserIdRef.current) {
+                void saveCachedConversationMessages(currentUserIdRef.current, conversation.id, merged);
+              }
+              return {...prev, [conversation.id]: merged};
+            });
+          }).catch(() => undefined);
+        }
+        return conversation;
+      });
+      pendingDirectConvRef.current.set(tempId, promise);
+      void promise
+        .catch(() => {
+          // Keep optimistic chat open; resolveConversationId will retry if a message is sent.
+        })
+        .finally(() => {
+          if (pendingDirectConvRef.current.get(tempId) === promise) {
+            pendingDirectConvRef.current.delete(tempId);
+          }
+          endMutation();
+          startingDirectRef.current = false;
+        });
     },
-    [beginMutation, clearChatTombstone, endMutation, openConversation, pinLocalConversation],
+    [beginMutation, clearChatTombstone, currentUser, endMutation, openConversation, swapTempConversation],
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
@@ -2626,7 +2777,7 @@ export default function App() {
       } else {
         next = [...current, message].sort((a, b) => a.createdAt - b.createdAt);
       }
-      if (currentUserIdRef.current && !message.attachment?.url?.startsWith('blob:')) {
+      if (currentUserIdRef.current && !message.conversationId.startsWith('temp_') && !message.attachment?.url?.startsWith('blob:')) {
         saveLocalMessagesSync(message.conversationId, next);
         void saveCachedConversationMessages(currentUserIdRef.current, message.conversationId, next);
       }
@@ -2859,7 +3010,7 @@ export default function App() {
   const handleOpenGroupInfo = useCallback(() => setShowGroupInfo(true), []);
   const typingConversationId = activeConv?.id;
   const handleTyping = useCallback((active: boolean) => {
-    if (!typingConversationId) return;
+    if (!typingConversationId || typingConversationId.startsWith('temp_')) return;
     sendWs({type: active ? 'typing:start' : 'typing:stop', conversationId: typingConversationId});
   }, [sendWs, typingConversationId]);
 
@@ -3375,6 +3526,7 @@ export default function App() {
             onMutationStart={beginMutation}
             onMutationEnd={endMutation}
             onConversationResolved={handleConversationResolved}
+            resolveConversationId={resolveConversationId}
           />
         ) : (
           <div
