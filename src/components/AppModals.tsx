@@ -825,7 +825,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
               <div key={u.id} className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-white/85 dark:bg-white/[0.06] border border-slate-200/60 dark:border-white/[0.06]">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className={`shrink-0 rounded-full ${storyStateByUser.get(u.id)?.unseen ? 'bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-violet-600 p-[3px]' : storyStateByUser.has(u.id) ? 'bg-slate-300 p-[3px] dark:bg-white/25' : ''}`}>
-                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.contactName || u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
+                    <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className={`block rounded-full ${storyStateByUser.has(u.id) ? 'bg-[#f7f8fc] p-[2px] dark:bg-[#1c2444]' : ''}`}><Avatar name={u.contactName || u.displayName} color={u.avatarColor} size={42} online={u.online} showOfflineDot presenceStatus={u.presenceStatus} src={u.avatarUrl} /></button>
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">{u.contactName || u.displayName}</div>
@@ -855,7 +855,7 @@ export const ContactsModal: React.FC<ContactsModalProps> = ({
                     title={t.voiceCall}
                     aria-label={t.voiceCall}
                   >
-                    <FluidCallsIcon className="w-[18px] h-[18px]" />
+                    <FluidCallsIcon className="w-[16px] h-[16px]" />
                   </button>
                   <button
                     type="button"
@@ -1025,8 +1025,8 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               }`}
             >
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  profile.online ? 'bg-emerald-500 dark:bg-emerald-400' : 'border border-slate-400 bg-transparent'
+                className={`h-2 w-2 rounded-full ${
+                  profile.online ? 'bg-emerald-500' : 'bg-rose-500'
                 }`}
               />
               {status}
@@ -1063,7 +1063,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
             disabled={blockedByMe || blockedByThem}
             className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-3 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
           >
-            <FluidCallsIcon className="h-5 w-5" />
+            <FluidCallsIcon className="h-[17px] w-[17px]" />
             <span className="max-w-full truncate leading-[1.25]">{isRtl ? 'مكالمة' : 'Call'}</span>
           </button>
           <button
@@ -1220,7 +1220,7 @@ export const CallHistoryModal: React.FC<CallHistoryModalProps> = ({open, lang, t
                     }}
                     className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
                   >
-                    {c.type === 'video' ? <FluidVideoIcon className="h-5 w-5" /> : <FluidCallsIcon className="h-5 w-5" />}
+                    {c.type === 'video' ? <FluidVideoIcon className="h-5 w-5" /> : <FluidCallsIcon className="h-[17px] w-[17px]" />}
                   </button>
                 )}
               </div>

@@ -1960,7 +1960,7 @@ export const ConversationView = React.memo(({
                 title={t.voiceCall}
                 aria-label={t.voiceCall}
               >
-                <FluidCallsIcon className="w-[21px] h-[21px]" />
+                <FluidCallsIcon className="w-[17px] h-[17px]" />
               </button>
               <button
                 onClick={() => onCall('video')}

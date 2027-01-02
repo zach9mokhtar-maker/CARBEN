@@ -336,6 +336,7 @@ const ConversationListItem = React.memo(({
           size={50}
           isGroup={conversation.type === 'group'}
           online={conversation.peer?.online}
+          showOfflineDot={conversation.type === 'direct'}
           presenceStatus={conversation.peer?.presenceStatus}
           src={conversation.peer?.avatarUrl}
         />
@@ -2182,7 +2183,7 @@ export default function App() {
             <div className="mb-3 space-y-1.5">
               {userSearchResults.map((user) => (
                 <div key={user.id} className="flex items-center gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/[.05]">
-                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.contactName || user.displayName}'s profile`}><Avatar name={user.contactName || user.displayName} color={user.avatarColor} size={42} online={user.online} presenceStatus={user.presenceStatus} src={user.avatarUrl} /></button>
+                  <button type="button" onClick={() => setProfileViewer(user)} aria-label={`View ${user.contactName || user.displayName}'s profile`}><Avatar name={user.contactName || user.displayName} color={user.avatarColor} size={42} online={user.online} showOfflineDot presenceStatus={user.presenceStatus} src={user.avatarUrl} /></button>
                   <button type="button" onClick={() => void startDirectWithUser(user)} className="min-w-0 flex-1 text-start">
                     <span className="block truncate text-sm font-bold">{user.contactName || user.displayName}</span>
                     <span className="block truncate text-xs opacity-60" dir="ltr">@{user.username}</span>

@@ -37,9 +37,9 @@ export const FluidContactsIcon: React.FC<FluidIconProps> = ({active = false, cla
   </svg>
 );
 
-export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-5 w-5'}) => (
+export const FluidCallsIcon: React.FC<FluidIconProps> = ({active = false, className = 'h-[17px] w-[17px]'}) => (
   <Phone
-    size={20}
+    size={17}
     strokeWidth={1.65}
     fill={active ? 'currentColor' : 'none'}
     className={className}

@@ -1,7 +1,7 @@
 import React from 'react';
 import {Users} from 'lucide-react';
 import type {PresenceStatus} from '../types';
-import {OfflinePresenceIcon, PresenceStatusIcon} from './PresenceStatus';
+import {PresenceStatusIcon, normalizePresenceStatus} from './PresenceStatus';
 
 interface AvatarProps {
   name: string;
@@ -27,6 +27,9 @@ export const Avatar: React.FC<AvatarProps> = ({
   showOfflineDot = false,
 }) => {
   const initial = (name || '?').trim().charAt(0).toUpperCase();
+  const normalizedStatus = normalizePresenceStatus(presenceStatus);
+  const hasCustomOnlineStatus = online && normalizedStatus !== 'available';
+  const dotSize = size >= 90 ? 16 : size >= 58 ? 13 : 11;
   const badgeSize = size >= 90 ? 20 : size >= 58 ? 16 : 14;
   const iconSize = size >= 90 ? 14 : size >= 58 ? 11 : 9;
   return (
@@ -36,17 +39,23 @@ export const Avatar: React.FC<AvatarProps> = ({
     >
       {isGroup ? <Users style={{width: size * 0.46, height: size * 0.46}} strokeWidth={2} /> : src ? <img src={src} alt="" className="h-full w-full rounded-full object-cover" /> : <span>{initial}</span>}
       {!isGroup && (online || showOfflineDot) && (
-        <span
-          aria-label={online ? 'Online' : 'Offline'}
-          className="absolute -bottom-0.5 -end-0.5 flex items-center justify-center rounded-full bg-white shadow-xs ring-[1.5px] ring-[#edf0f6] dark:bg-[#1a2444] dark:ring-[#151c38]"
-          style={{width: badgeSize, height: badgeSize}}
-        >
-          {online ? (
-            <PresenceStatusIcon status={presenceStatus} size={iconSize} />
-          ) : (
-            <OfflinePresenceIcon size={Math.max(10, iconSize - 2)} />
-          )}
-        </span>
+        hasCustomOnlineStatus ? (
+          <span
+            aria-label="Online"
+            className="absolute -bottom-0.5 -end-0.5 flex items-center justify-center rounded-full bg-white shadow-xs ring-[1.5px] ring-[#edf0f6] dark:bg-[#1a2444] dark:ring-[#151c38]"
+            style={{width: badgeSize, height: badgeSize}}
+          >
+            <PresenceStatusIcon status={normalizedStatus} size={iconSize} />
+          </span>
+        ) : (
+          <span
+            aria-label={online ? 'Online' : 'Offline'}
+            className={`absolute bottom-0 end-0 rounded-full shadow-xs ring-2 ring-white dark:ring-[#1a2444] ${
+              online ? 'bg-emerald-500' : 'bg-rose-500'
+            }`}
+            style={{width: dotSize, height: dotSize}}
+          />
+        )
       )}
     </div>
   );
