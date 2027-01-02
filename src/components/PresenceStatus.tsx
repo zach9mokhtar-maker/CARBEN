@@ -44,7 +44,7 @@ export const PRESENCE_STATUS_OPTIONS: readonly PresenceStatusMeta[] = [
     labelAr: 'لا تزعج',
     labelEn: 'Do not disturb',
     color: '#d64561',
-    iconUrl: '/assets/status/dnd.webp?v=7',
+    iconUrl: '/assets/status/dnd.webp?v=8',
     pickerSize: 14,
     badgeClass: 'bg-rose-500/10 ring-1 ring-rose-500/20 dark:bg-rose-400/12 dark:ring-rose-400/25',
     pillClass: 'bg-rose-600/10 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
