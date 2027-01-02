@@ -80,7 +80,34 @@ export const PresenceStatusIcon: React.FC<PresenceStatusIconProps> = ({
   size = 18,
   className = '',
 }) => {
-  const meta = getPresenceStatusMeta(normalizePresenceStatus(status));
+  const normalized = normalizePresenceStatus(status);
+  if (normalized === 'dnd') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        width={size}
+        height={size}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={`shrink-0 text-[#d64561] dark:text-rose-300 pointer-events-none select-none ${className}`}
+        aria-hidden="true"
+      >
+        {/* Minimalist composed head */}
+        <circle cx="12" cy="6.5" r="3.5" />
+        <circle cx="10.8" cy="6" r="0.4" fill="currentColor" stroke="none" />
+        <circle cx="13.2" cy="6" r="0.4" fill="currentColor" stroke="none" />
+        <path d="M10.8 7.8h2.4" />
+        {/* Flat hand slicing horizontally across the neck (Jonah Hill "cut it out" pose) */}
+        <path d="M6.5 14.5h8.2c.8 0 1.3-.5 1.3-1.1 0-.6-.5-1.1-1.3-1.1H11.5l1.1-1.6c.3-.5.1-1.1-.4-1.4-.5-.3-1.1-.1-1.4.4l-2.3 2.8c-.5.5-1 .7-1.7.7H5.5v2.6h1c.7 0 1.4.2 2.1.2h5.2c.6 0 1-.4 1-1s-.4-1-1-1" />
+        {/* Subtle horizontal motion slash lines */}
+        <path d="M4.5 16.8h4M15.5 16.8h4" opacity="0.55" />
+      </svg>
+    );
+  }
+  const meta = getPresenceStatusMeta(normalized);
   return (
     <img
       src={meta.iconUrl}
@@ -185,7 +212,7 @@ export const PresenceStatusPicker: React.FC<PresenceStatusPickerProps> = ({
             <span
               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${option.badgeClass}`}
             >
-              <PresenceStatusIcon status={option.id} size={20} />
+              <PresenceStatusIcon status={option.id} size={option.id === 'dnd' ? 18 : 20} />
             </span>
             <span className="truncate leading-[1.35]">{isRtl ? option.labelAr : option.labelEn}</span>
           </button>
