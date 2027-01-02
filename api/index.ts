@@ -2568,13 +2568,101 @@ app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthedReq
   res.json({messages: items});
 });
 
-app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
+async function resolveOrCreateDirectConversationForSend(
+  requestedConvId: string,
+  uid: string,
+  recipientIdRaw: unknown,
+  participantIdsRaw: unknown,
+): Promise<{conv: StoredConversation | null; errorStatus?: number; errorMessage?: string}> {
+  const existing = requestedConvId ? await resolveConversationForMember(requestedConvId, uid) : null;
+  if (existing) return {conv: existing};
+
+  // Never hijack an existing conversation ID that belongs to other users.
+  const collision = requestedConvId
+    ? store.conversations.find((c) => c.id === requestedConvId)
+    : undefined;
+  if (collision && !collision.deleted && !collision.memberIds.includes(uid)) {
+    return {conv: null, errorStatus: 403, errorMessage: 'Access denied'};
+  }
+
+  let resolvedRecipientId = typeof recipientIdRaw === 'string' ? recipientIdRaw.trim() : '';
+  if (!resolvedRecipientId && Array.isArray(participantIdsRaw)) {
+    const validIds = participantIdsRaw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    if (validIds.includes(uid)) {
+      resolvedRecipientId = validIds.find((id) => id !== uid) || '';
+    }
+  }
+  if (!resolvedRecipientId || resolvedRecipientId === uid) {
+    return {conv: null, errorStatus: 403, errorMessage: 'Access denied'};
+  }
+
+  let recipient = store.users.find((u) => u.id === resolvedRecipientId);
+  let sender = store.users.find((u) => u.id === uid);
+  if (!recipient || !sender) {
+    await ensureLoadedFromSupabase(true);
+    recipient = store.users.find((u) => u.id === resolvedRecipientId);
+    sender = store.users.find((u) => u.id === uid);
+  }
+  if (!recipient || !sender) {
+    return {conv: null, errorStatus: 404, errorMessage: 'Recipient not found'};
+  }
+  if (usersBlockEachOther(uid, recipient.id)) {
+    return {conv: null, errorStatus: 403, errorMessage: 'This user is blocked'};
+  }
+
+  const existingDirect = store.conversations.find(
+    (c) => !c.deleted && c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(uid) && c.memberIds.includes(recipient!.id),
+  );
+  if (existingDirect) {
+    removeUserTombstone(store.deletedConversationsByUser, uid, existingDirect.id);
+    return {conv: existingDirect};
+  }
+
+  const sharesGroup = store.conversations.some(
+    (c) => !c.deleted && c.type === 'group' && c.memberIds.includes(uid) && c.memberIds.includes(recipient!.id),
+  );
+  const isKnown = getVisibleKnownIds(sender).has(recipient.id);
+  if (!isKnown && !sharesGroup && recipient.onlyFriendsCanMessage === true) {
+    return {
+      conv: null,
+      errorStatus: 403,
+      errorMessage: (sender.language || 'ar').startsWith('ar')
+        ? 'هذا المستخدم يسمح بالرسائل من الأصدقاء فقط. أرسل طلب صداقة أولاً.'
+        : 'This user only accepts messages from friends. Send a friend request first.',
+    };
+  }
+
+  const isSafeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedConvId);
+  const newId = isSafeUuid && !store.conversations.some((c) => c.id === requestedConvId)
+    ? requestedConvId
+    : crypto.randomUUID();
+  const now = Date.now();
+  const createdConv: StoredConversation = {
+    id: newId,
+    type: 'direct',
+    name: '',
+    description: '',
+    avatarColor: recipient.avatarColor,
+    memberIds: [uid, recipient.id],
+    adminIds: [uid, recipient.id],
+    createdBy: uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.conversations.push(createdConv);
+  removeUserTombstone(store.deletedConversationsByUser, uid, createdConv.id);
+  return {conv: createdConv};
+}
+
+const sendMessageHandler = async (req: AuthedRequest, res: Response, requestedConvId: string) => {
   const uid = req.userId!;
-  const conv = await resolveConversationForMember(String(req.params.id), uid);
-  if (!conv) {
-    res.status(403).json({error: 'Access denied'});
+  const {recipientId, participantIds} = req.body || {};
+  const resolved = await resolveOrCreateDirectConversationForSend(requestedConvId, uid, recipientId, participantIds);
+  if (!resolved.conv) {
+    res.status(resolved.errorStatus || 403).json({error: resolved.errorMessage || 'Access denied'});
     return;
   }
+  const conv = resolved.conv;
   const sender = store.users.find((item) => item.id === uid);
   const blockedMember = conv.memberIds.some((id) => {
     if (id === uid) return false;
@@ -2732,7 +2820,16 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
   }
-  res.status(201).json({message: msg});
+  res.status(201).json({message: msg, conversation: buildConversationDto(conv, uid)});
+};
+
+app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
+  await sendMessageHandler(req, res, String(req.params.id || '').trim());
+});
+
+app.post('/api/messages', authMiddleware, async (req: AuthedRequest, res) => {
+  const requestedConvId = typeof req.body?.conversationId === 'string' ? req.body.conversationId.trim() : '';
+  await sendMessageHandler(req, res, requestedConvId);
 });
 
 app.post('/api/conversations/:id/read', authMiddleware, async (req: AuthedRequest, res) => {
@@ -3038,7 +3135,14 @@ app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (r
 // Secure Uploads (<= 5MB)
 app.post('/api/uploads', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const {name, mimeType, base64} = req.body || {};
+  const {name, mimeType, base64, conversationId} = req.body || {};
+  if (typeof conversationId === 'string' && conversationId.trim()) {
+    const conv = await resolveConversationForMember(conversationId.trim(), uid);
+    if (!conv && !req.body?.recipientId) {
+      res.status(403).json({error: 'Access denied'});
+      return;
+    }
+  }
   if (typeof name !== 'string' || typeof mimeType !== 'string' || typeof base64 !== 'string') {
     res.status(400).json({error: 'Invalid upload payload'});
     return;

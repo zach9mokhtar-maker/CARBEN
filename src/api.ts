@@ -188,8 +188,10 @@ export const api = {
     clientId?: string;
     type?: 'audio';
     durationSeconds?: number;
+    recipientId?: string;
+    participantIds?: string[];
   }) {
-    return apiRequest<{message: Message}>(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
+    return apiRequest<{message: Message; conversation?: Conversation}>(`/api/conversations/${encodeURIComponent(convId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

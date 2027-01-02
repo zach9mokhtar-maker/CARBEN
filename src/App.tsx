@@ -97,6 +97,34 @@ const RTC_CONFIG: RTCConfiguration = {
 
 const DELETED_CHATS_STORAGE_KEY = 'corben_deleted_chats';
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
+const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
+
+function loadPinnedLocalConversations(): Map<string, Conversation> {
+  try {
+    const raw = localStorage.getItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Map();
+    const map = new Map<string, Conversation>();
+    for (const item of parsed) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.length > 0) {
+        map.set(item.id, item as Conversation);
+      }
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
+function savePinnedLocalConversations(map: Map<string, Conversation>): void {
+  try {
+    const entries = Array.from(map.values()).slice(-50);
+    localStorage.setItem(PINNED_LOCAL_CONVS_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function loadTombstoneSet(key: string): Set<string> {
   try {
@@ -585,6 +613,18 @@ export default function App() {
   const pendingStoriesRef = useRef(new Map<string, Story>());
   const pendingSentMessageIdsRef = useRef(new Map<string, number>());
   const lockedActiveConvRef = useRef<Conversation | null>(null);
+  const pinnedLocalConversationsRef = useRef<Map<string, Conversation>>(loadPinnedLocalConversations());
+  const pinLocalConversation = useCallback((conv: Conversation) => {
+    pinnedLocalConversationsRef.current.set(conv.id, conv);
+    savePinnedLocalConversations(pinnedLocalConversationsRef.current);
+  }, []);
+  const unpinLocalConversations = useCallback((ids: string[]) => {
+    let changed = false;
+    for (const id of ids) {
+      if (pinnedLocalConversationsRef.current.delete(id)) changed = true;
+    }
+    if (changed) savePinnedLocalConversations(pinnedLocalConversationsRef.current);
+  }, []);
   const startingDirectRef = useRef(false);
   const [activeConvSnapshot, setActiveConvSnapshot] = useState<Conversation | null>(null);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
@@ -1180,7 +1220,10 @@ export default function App() {
           });
         } else if (type === 'conversation:removed' || type === 'conversation:deleted') {
           const convId = String(data.conversationId || '');
-          if (convId) tombstoneChatIds([convId]);
+          if (convId) {
+            tombstoneChatIds([convId]);
+            unpinLocalConversations([convId]);
+          }
           bumpMutationGeneration();
           setConversations((prev) => prev.filter((c) => c.id !== convId));
           setMessagesByConv((prev) => {
@@ -1288,14 +1331,7 @@ export default function App() {
           if (type === 'friends:updated') {
             void api.getConversations().then(({conversations: serverList}) => {
               const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
-              if (sameConversationList(conversationsRef.current, list)) return;
-              conversationsRef.current = list;
-              setConversations(list);
-              try {
-                localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
-              } catch {
-                // ignore storage quota errors
-              }
+              applyPolledConversations(list);
             }).catch(() => undefined);
           }
         } else if (type.startsWith('call:')) {
@@ -1326,17 +1362,42 @@ export default function App() {
   // Load conversations after auth
   const applyPolledConversations = useCallback((rawList: Conversation[]) => {
     const list = rawList.filter((c) => !deletedChatIdsRef.current.has(c.id));
+    const listIds = new Set(list.map((c) => c.id));
+    const missingPinned: Conversation[] = [];
+    let pinnedChanged = false;
+
+    for (const [id, pinnedConv] of pinnedLocalConversationsRef.current.entries()) {
+      if (deletedChatIdsRef.current.has(id)) {
+        pinnedLocalConversationsRef.current.delete(id);
+        pinnedChanged = true;
+        continue;
+      }
+      if (listIds.has(id)) {
+        const fresh = list.find((c) => c.id === id);
+        if (fresh && !sameConversation(pinnedConv, fresh)) {
+          pinnedLocalConversationsRef.current.set(id, fresh);
+          pinnedChanged = true;
+        }
+      } else {
+        missingPinned.push(pinnedConv);
+      }
+    }
+    if (pinnedChanged) savePinnedLocalConversations(pinnedLocalConversationsRef.current);
+
+    let mergedList = missingPinned.length > 0
+      ? [...missingPinned, ...list].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+      : list;
+
     const locked = lockedActiveConvRef.current;
-    let mergedList = list;
     if (
       locked &&
       activeConvIdRef.current === locked.id &&
       !deletedChatIdsRef.current.has(locked.id) &&
-      !list.some((c) => c.id === locked.id)
+      !mergedList.some((c) => c.id === locked.id)
     ) {
-      mergedList = [locked, ...list];
+      mergedList = [locked, ...mergedList];
     } else if (locked && activeConvIdRef.current === locked.id && !deletedChatIdsRef.current.has(locked.id)) {
-      const fresh = list.find((c) => c.id === locked.id);
+      const fresh = mergedList.find((c) => c.id === locked.id);
       if (fresh) {
         lockedActiveConvRef.current = fresh;
         setActiveConvSnapshot(fresh);
@@ -1670,6 +1731,7 @@ export default function App() {
     setLoadedConvIds(new Set());
     deletedChatIdsRef.current.clear();
     deletedMessageIdsRef.current.clear();
+    pinnedLocalConversationsRef.current.clear();
     prefetchedConvIdsRef.current.clear();
     cacheHydratedUserIdRef.current = null;
     void clearMessageCache();
@@ -1682,6 +1744,7 @@ export default function App() {
     setActiveConvId(null);
     localStorage.removeItem('corben_cached_user_v1');
     localStorage.removeItem('corben_cached_convs_v1');
+    localStorage.removeItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
     localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
     localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
     setView('auth');
@@ -1691,6 +1754,7 @@ export default function App() {
   // Select conversation immediately (0ms from memory/localStorage) & sync silently in background
   const openConversation = useCallback(async (conv: Conversation) => {
     clearChatTombstone(conv.id);
+    pinLocalConversation(conv);
     const syncCached = loadLocalMessagesSync(conv.id).filter((m) => !deletedMessageIdsRef.current.has(m.id));
     if (syncCached.length > 0) {
       setMessagesByConv((prev) => (prev[conv.id]?.length ? prev : {...prev, [conv.id]: syncCached}));
@@ -1724,7 +1788,7 @@ export default function App() {
     } catch {
       setLoadedConvIds((prev) => (prev.has(conv.id) ? prev : new Set(prev).add(conv.id)));
     }
-  }, [clearChatTombstone]);
+  }, [clearChatTombstone, pinLocalConversation]);
 
   const startDirectWithUser = useCallback(
     async (user: PublicUser) => {
@@ -1740,6 +1804,7 @@ export default function App() {
       try {
         const {conversation} = await api.openDirect(user.id);
         clearChatTombstone(conversation.id);
+        pinLocalConversation(conversation);
         void openConversation(conversation);
       } catch {
         // Keep drawer closed to avoid enter/exit/re-enter flicker on transient errors.
@@ -1748,7 +1813,7 @@ export default function App() {
         startingDirectRef.current = false;
       }
     },
-    [beginMutation, clearChatTombstone, endMutation, openConversation],
+    [beginMutation, clearChatTombstone, endMutation, openConversation, pinLocalConversation],
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
@@ -2372,6 +2437,7 @@ export default function App() {
 
     if (action === 'delete_me' || action === 'delete_both') {
       tombstoneChatIds(ids);
+      unpinLocalConversations(ids);
       setConversations((prev) => {
         const next = prev.filter((c) => !idSet.has(c.id));
         conversationsRef.current = next;
