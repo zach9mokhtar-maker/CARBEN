@@ -193,10 +193,31 @@
 .corben-list-scroll {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .corben-list-content {
-  contain: content;
+  contain: layout style;
+}
+
+.corben-select-row {
+  touch-action: pan-y;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.corben-select-handle {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.corben-swipe-selecting {
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .corben-screen-pane {

@@ -4,19 +4,28 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Check, Menu, Pencil, Search, UserPlus, Users, X} from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  Menu,
+  Pencil,
+  Pin,
+  PinOff,
+  Search,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   FluidAdditionsIcon,
   FluidCallsIcon,
   FluidChatsIcon,
   FluidContactsIcon,
-  FluidMuteIcon,
-  FluidPinIcon,
-  FluidReadIcon,
-  FluidSelectAllIcon,
   FluidSettingsIcon,
-  FluidTrashAllIcon,
-  FluidTrashIcon,
 } from './components/FluidIcons';
 import {api, getAuthToken, setAuthToken} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
@@ -224,41 +233,52 @@ const ConversationListItem = React.memo(({
   selected,
   selectionMode,
   isChecked,
+  isMenuHighlighted,
   isDark,
   lang,
   membersLabel,
   unreadCount,
   onSelect,
   onToggleSelect,
-  onEnterSelectionMode,
+  onOpenContextMenu,
+  onStartHandleDrag,
+  onArmRowDrag,
+  onCancelRowDrag,
+  shouldSuppressClick,
   onOpenProfile,
 }: {
   conversation: Conversation;
   selected: boolean;
   selectionMode: boolean;
   isChecked: boolean;
+  isMenuHighlighted: boolean;
   isDark: boolean;
   lang: string;
   membersLabel: string;
   unreadCount: number;
   onSelect: (conversation: Conversation) => void;
   onToggleSelect: (conversationId: string) => void;
-  onEnterSelectionMode: (conversationId: string) => void;
+  onOpenContextMenu: (conversation: Conversation, rect: DOMRect) => void;
+  onStartHandleDrag: (conversationId: string, pointerId?: number) => void;
+  onArmRowDrag: (conversationId: string, clientX: number, clientY: number) => void;
+  onCancelRowDrag: (clientX?: number, clientY?: number) => void;
+  shouldSuppressClick: () => boolean;
   onOpenProfile: (user: PublicUser) => void;
 }) => {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const suppressNextClickRef = useRef(false);
+  const rowRef = useRef<HTMLButtonElement>(null);
 
-  const clearLongPress = () => {
+  const clearLongPress = useCallback(() => {
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
     touchOriginRef.current = null;
-  };
+  }, []);
 
-  useEffect(() => () => clearLongPress(), []);
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
 
   const lastPreview = conversation.lastMessage
     ? conversation.lastMessage.text || conversation.lastMessage.attachmentName || '📎'
@@ -268,9 +288,11 @@ const ConversationListItem = React.memo(({
 
   return (
     <button
+      ref={rowRef}
       type="button"
+      data-select-id={conversation.id}
       onClick={() => {
-        if (suppressNextClickRef.current) {
+        if (suppressNextClickRef.current || shouldSuppressClick()) {
           suppressNextClickRef.current = false;
           return;
         }
@@ -280,53 +302,110 @@ const ConversationListItem = React.memo(({
           onSelect(conversation);
         }
       }}
+      onPointerDown={(event) => {
+        if (!selectionMode) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('[data-select-handle]')) {
+          return;
+        }
+        if (event.pointerType === 'mouse' && event.button === 0) {
+          onArmRowDrag(conversation.id, event.clientX, event.clientY);
+        }
+      }}
       onTouchStart={(event) => {
-        if (selectionMode) return;
         const touch = event.touches[0];
         if (!touch) return;
-        touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
+        if (selectionMode) {
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('[data-select-handle]')) {
+            return;
+          }
+          onArmRowDrag(conversation.id, touch.clientX, touch.clientY);
+          return;
+        }
         clearLongPress();
         touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
         longPressTimerRef.current = setTimeout(() => {
           suppressNextClickRef.current = true;
-          onEnterSelectionMode(conversation.id);
+          const rect = rowRef.current?.getBoundingClientRect();
+          if (rect) {
+            onOpenContextMenu(conversation, rect);
+          }
           longPressTimerRef.current = null;
+          setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 420);
         }, 360);
       }}
       onTouchMove={(event) => {
-        const origin = touchOriginRef.current;
         const touch = event.touches[0];
-        if (!origin || !touch) return;
+        if (!touch) return;
+        if (selectionMode) {
+          onCancelRowDrag(touch.clientX, touch.clientY);
+          return;
+        }
+        const origin = touchOriginRef.current;
+        if (!origin) return;
         if (Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 12) {
           clearLongPress();
         }
       }}
-      onTouchEnd={clearLongPress}
-      onTouchCancel={clearLongPress}
+      onTouchEnd={() => {
+        clearLongPress();
+        onCancelRowDrag();
+      }}
+      onTouchCancel={() => {
+        clearLongPress();
+        onCancelRowDrag();
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         clearLongPress();
+        if (selectionMode) {
+          onToggleSelect(conversation.id);
+          return;
+        }
         suppressNextClickRef.current = false;
-        onEnterSelectionMode(conversation.id);
+        const rect = rowRef.current?.getBoundingClientRect() || event.currentTarget.getBoundingClientRect();
+        onOpenContextMenu(conversation, rect);
       }}
-      className={`w-full flex items-center gap-3 p-3 rounded-2xl text-start select-none transform-gpu transition-[transform,opacity,background-color] [transition-duration:180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] active:scale-[.97] ${
-        selectionMode && isChecked
-          ? isDark ? 'bg-white/16 ring-1 ring-white/25' : 'bg-[#1f2c56]/[0.09] ring-1 ring-[#1f2c56]/20'
-          : selected && !selectionMode
-            ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
-            : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
+      className={`corben-select-row w-full flex items-center gap-3 p-3 rounded-2xl text-start transform-gpu transition-[transform,opacity,background-color,box-shadow] [transition-duration:160ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] ${
+        !isMenuHighlighted ? 'active:scale-[.98]' : ''
+      } ${
+        isMenuHighlighted
+          ? isDark
+            ? 'relative z-40 bg-[#222d54] ring-2 ring-[#f5ebca]/45 shadow-[0_12px_32px_rgba(6,10,26,0.55)] scale-[1.01]'
+            : 'relative z-40 bg-white ring-2 ring-[#1f2c56]/25 shadow-[0_12px_30px_rgba(16,24,52,0.18)] scale-[1.01]'
+          : selectionMode && isChecked
+            ? isDark ? 'bg-white/16 ring-1 ring-white/25' : 'bg-[#1f2c56]/[0.09] ring-1 ring-[#1f2c56]/20'
+            : selected && !selectionMode
+              ? isDark ? 'bg-white/14' : 'bg-white shadow-sm'
+              : isDark ? 'hover:bg-white/7' : 'hover:bg-white/65'
       }`}
     >
       {selectionMode && (
         <span
+          data-select-handle={conversation.id}
           aria-hidden="true"
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${
-            isChecked
-              ? 'border-[#1f2c56] bg-[#1f2c56] text-white dark:border-[#f5ebca] dark:bg-[#f5ebca] dark:text-[#141d3c]'
-              : 'border-slate-400/60 bg-transparent dark:border-white/30'
-          }`}
+          onPointerDown={(event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            event.stopPropagation();
+            onStartHandleDrag(conversation.id, event.pointerId);
+          }}
+          onTouchStart={(event) => {
+            event.stopPropagation();
+          }}
+          className="corben-select-handle -my-3 -ms-3 flex shrink-0 items-center justify-center self-stretch ps-3 pe-1.5"
         >
-          {isChecked && <Check className="h-3.5 w-3.5 stroke-[2.8]" />}
+          <span
+            className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-[transform,background-color,border-color] duration-150 ${
+              isChecked
+                ? 'border-[#1f2c56] bg-[#1f2c56] text-white scale-105 dark:border-[#f5ebca] dark:bg-[#f5ebca] dark:text-[#141d3c]'
+                : 'border-slate-400/60 bg-transparent dark:border-white/30'
+            }`}
+          >
+            {isChecked && <Check className="h-3.5 w-3.5" strokeWidth={2.8} />}
+          </span>
         </span>
       )}
       <span
@@ -344,6 +423,7 @@ const ConversationListItem = React.memo(({
             onOpenProfile(conversation.peer);
           }
         }}
+        className={selectionMode ? 'pointer-events-none shrink-0' : 'shrink-0'}
       >
         <Avatar
           name={conversation.name}
@@ -356,7 +436,7 @@ const ConversationListItem = React.memo(({
           src={conversation.peer?.avatarUrl}
         />
       </span>
-      <div className="min-w-0 flex-1">
+      <div className={`min-w-0 flex-1 ${selectionMode ? 'pointer-events-none' : ''}`}>
         <div className="flex items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="font-bold text-[15px] truncate">{conversation.name}</span>
@@ -364,12 +444,12 @@ const ConversationListItem = React.memo(({
               <PresenceStatusIcon status={conversation.peer.presenceStatus} size={12} />
             )}
             {conversation.muted && (
-              <FluidMuteIcon muted className="h-3.5 w-3.5 shrink-0 opacity-50" />
+              <BellOff size={13} strokeWidth={1.75} className="shrink-0 opacity-50" aria-hidden="true" />
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1">
             {conversation.pinned && (
-              <FluidPinIcon active className="h-3 w-3 opacity-55" />
+              <Pin size={12.5} strokeWidth={1.85} className="opacity-55" aria-hidden="true" />
             )}
             {conversation.lastMessage && (
               <span className="text-[11px] opacity-60 tabular-nums">{formatAppTime(conversation.lastMessage.createdAt, lang)}</span>
@@ -466,6 +546,27 @@ export default function App() {
   const [chatSelectionMode, setChatSelectionMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [chatDeleteConfirmIds, setChatDeleteConfirmIds] = useState<string[] | null>(null);
+  const [chatContextMenu, setChatContextMenu] = useState<{
+    conversationId: string;
+    x: number;
+    y: number;
+    origin: string;
+  } | null>(null);
+  const [isSwipeSelectingChats, setIsSwipeSelectingChats] = useState(false);
+  const chatListScrollRef = useRef<HTMLDivElement>(null);
+  const chatDragSelectRef = useRef<{
+    active: boolean;
+    mode: 'select' | 'deselect';
+    lastId: string | null;
+    lastClientY: number;
+    pointerId: number | null;
+  }>({active: false, mode: 'select', lastId: null, lastClientY: 0, pointerId: null});
+  const chatDragArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatDragArmOriginRef = useRef<{id: string; x: number; y: number} | null>(null);
+  const suppressChatClickUntilRef = useRef(0);
+  const chatAutoScrollRafRef = useRef<number | null>(null);
+  const selectedChatIdsRef = useRef<string[]>([]);
+  selectedChatIdsRef.current = selectedChatIds;
 
   const friendMutationsInFlightRef = useRef(0);
   const lastFriendMutationAtRef = useRef(0);
@@ -1660,16 +1761,248 @@ export default function App() {
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
   }, [conversations, filter, searchQuery]);
 
+  const filteredConversationsRef = useRef(filteredConversations);
+  filteredConversationsRef.current = filteredConversations;
+
+  const stopChatAutoScroll = useCallback(() => {
+    if (chatAutoScrollRafRef.current !== null) {
+      cancelAnimationFrame(chatAutoScrollRafRef.current);
+      chatAutoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const clearChatDragArm = useCallback(() => {
+    if (chatDragArmTimerRef.current) {
+      clearTimeout(chatDragArmTimerRef.current);
+      chatDragArmTimerRef.current = null;
+    }
+    chatDragArmOriginRef.current = null;
+  }, []);
+
+  const applyChatSelectionRange = useCallback((targetId: string, mode: 'select' | 'deselect', fromId: string | null) => {
+    const list = filteredConversationsRef.current;
+    const toIdx = list.findIndex((c) => c.id === targetId);
+    if (toIdx < 0) return;
+    const fromIdx = fromId ? list.findIndex((c) => c.id === fromId) : toIdx;
+    const startIdx = fromIdx >= 0 ? Math.min(fromIdx, toIdx) : toIdx;
+    const endIdx = fromIdx >= 0 ? Math.max(fromIdx, toIdx) : toIdx;
+    const rangeIds = list.slice(startIdx, endIdx + 1).map((c) => c.id);
+
+    let changed = false;
+    setSelectedChatIds((prev) => {
+      const nextSet = new Set(prev);
+      for (const id of rangeIds) {
+        if (mode === 'select' && !nextSet.has(id)) {
+          nextSet.add(id);
+          changed = true;
+        } else if (mode === 'deselect' && nextSet.has(id)) {
+          nextSet.delete(id);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return Array.from(nextSet);
+    });
+    if (changed) {
+      try {
+        navigator.vibrate?.(8);
+      } catch {
+        // ignore unsupported vibration
+      }
+    }
+  }, []);
+
+  const runChatAutoScroll = useCallback(() => {
+    const drag = chatDragSelectRef.current;
+    const scroller = chatListScrollRef.current;
+    if (!drag.active || !scroller) {
+      chatAutoScrollRafRef.current = null;
+      return;
+    }
+    const rect = scroller.getBoundingClientRect();
+    const edge = 56;
+    let delta = 0;
+    if (drag.lastClientY < rect.top + edge) {
+      delta = -Math.ceil(((rect.top + edge - drag.lastClientY) / edge) * 14);
+    } else if (drag.lastClientY > rect.bottom - edge) {
+      delta = Math.ceil(((drag.lastClientY - (rect.bottom - edge)) / edge) * 14);
+    }
+    if (delta !== 0) {
+      scroller.scrollTop += delta;
+      const el = document.elementFromPoint(rect.left + rect.width * 0.5, drag.lastClientY);
+      const row = el?.closest<HTMLElement>('[data-select-id]');
+      const hitId = row?.getAttribute('data-select-id');
+      if (hitId && hitId !== drag.lastId) {
+        applyChatSelectionRange(hitId, drag.mode, drag.lastId);
+        drag.lastId = hitId;
+      }
+    }
+    chatAutoScrollRafRef.current = requestAnimationFrame(runChatAutoScroll);
+  }, [applyChatSelectionRange]);
+
+  const startChatDragSelect = useCallback((convId: string, pointerId?: number) => {
+    clearChatDragArm();
+    const alreadyChecked = selectedChatIdsRef.current.includes(convId);
+    const mode: 'select' | 'deselect' = alreadyChecked ? 'deselect' : 'select';
+    chatDragSelectRef.current = {
+      active: true,
+      mode,
+      lastId: convId,
+      lastClientY: chatDragSelectRef.current.lastClientY,
+      pointerId: pointerId ?? null,
+    };
+    suppressChatClickUntilRef.current = Date.now() + 450;
+    setIsSwipeSelectingChats(true);
+    applyChatSelectionRange(convId, mode, convId);
+    if (chatAutoScrollRafRef.current === null) {
+      chatAutoScrollRafRef.current = requestAnimationFrame(runChatAutoScroll);
+    }
+  }, [applyChatSelectionRange, clearChatDragArm, runChatAutoScroll]);
+
+  const updateChatDragSelect = useCallback((clientX: number, clientY: number) => {
+    const drag = chatDragSelectRef.current;
+    if (!drag.active) return;
+    drag.lastClientY = clientY;
+    const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-select-id]');
+    const hitId = hit?.getAttribute('data-select-id');
+    if (hitId && hitId !== drag.lastId) {
+      applyChatSelectionRange(hitId, drag.mode, drag.lastId);
+      drag.lastId = hitId;
+    }
+  }, [applyChatSelectionRange]);
+
+  const endChatDragSelect = useCallback(() => {
+    clearChatDragArm();
+    stopChatAutoScroll();
+    if (chatDragSelectRef.current.active) {
+      chatDragSelectRef.current.active = false;
+      chatDragSelectRef.current.lastId = null;
+      chatDragSelectRef.current.pointerId = null;
+      suppressChatClickUntilRef.current = Date.now() + 360;
+      setIsSwipeSelectingChats(false);
+    }
+  }, [clearChatDragArm, stopChatAutoScroll]);
+
+  const handleArmChatRowDrag = useCallback((convId: string, clientX: number, clientY: number) => {
+    clearChatDragArm();
+    chatDragArmOriginRef.current = {id: convId, x: clientX, y: clientY};
+    chatDragSelectRef.current.lastClientY = clientY;
+    chatDragArmTimerRef.current = setTimeout(() => {
+      chatDragArmTimerRef.current = null;
+      startChatDragSelect(convId);
+    }, 120);
+  }, [clearChatDragArm, startChatDragSelect]);
+
+  const handleCancelOrMoveChatRowDrag = useCallback((clientX?: number, clientY?: number) => {
+    if (chatDragSelectRef.current.active) {
+      if (typeof clientX === 'number' && typeof clientY === 'number') {
+        updateChatDragSelect(clientX, clientY);
+      }
+      return;
+    }
+    const origin = chatDragArmOriginRef.current;
+    if (origin && typeof clientX === 'number' && typeof clientY === 'number') {
+      if (Math.hypot(clientX - origin.x, clientY - origin.y) > 9) {
+        clearChatDragArm();
+      }
+    }
+  }, [clearChatDragArm, updateChatDragSelect]);
+
+  const shouldSuppressChatClick = useCallback(() => Date.now() < suppressChatClickUntilRef.current, []);
+
+  useEffect(() => {
+    if (!isSwipeSelectingChats) return;
+    const onWinPointerMove = (event: PointerEvent) => {
+      if (chatDragSelectRef.current.active) {
+        updateChatDragSelect(event.clientX, event.clientY);
+      }
+    };
+    const onWinTouchMove = (event: TouchEvent) => {
+      if (!chatDragSelectRef.current.active) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      event.preventDefault();
+      updateChatDragSelect(touch.clientX, touch.clientY);
+    };
+    const onWinPointerUp = () => endChatDragSelect();
+    window.addEventListener('pointermove', onWinPointerMove, {passive: true});
+    window.addEventListener('touchmove', onWinTouchMove, {passive: false});
+    window.addEventListener('pointerup', onWinPointerUp);
+    window.addEventListener('pointercancel', onWinPointerUp);
+    window.addEventListener('touchend', onWinPointerUp);
+    window.addEventListener('touchcancel', onWinPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('touchmove', onWinTouchMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+      window.removeEventListener('touchend', onWinPointerUp);
+      window.removeEventListener('touchcancel', onWinPointerUp);
+    };
+  }, [endChatDragSelect, isSwipeSelectingChats, updateChatDragSelect]);
+
+  useEffect(() => () => {
+    clearChatDragArm();
+    stopChatAutoScroll();
+  }, [clearChatDragArm, stopChatAutoScroll]);
+
+  const closeChatContextMenu = useCallback(() => {
+    setChatContextMenu(null);
+  }, []);
+
+  const openChatContextMenu = useCallback((conv: Conversation, rect: DOMRect) => {
+    setFabOpen(false);
+    const menuWidth = Math.min(228, window.innerWidth - 24);
+    const hasUnread = conv.unreadCount > 0;
+    const rowCount = 4 + (hasUnread ? 1 : 0);
+    const estimatedHeight = rowCount * 44 + 26;
+
+    const alignRight = isRtl;
+    const rawX = alignRight ? rect.right - menuWidth : rect.left;
+    const x = Math.max(12, Math.min(rawX, window.innerWidth - menuWidth - 12));
+
+    const spaceBelow = window.innerHeight - rect.bottom - 20;
+    const openedAbove = spaceBelow < estimatedHeight && rect.top - 16 >= spaceBelow;
+    const rawY = openedAbove ? rect.top - estimatedHeight - 8 : rect.bottom + 8;
+    const y = Math.max(12, Math.min(rawY, window.innerHeight - estimatedHeight - 12));
+
+    setChatContextMenu({
+      conversationId: conv.id,
+      x,
+      y,
+      origin: `${alignRight ? 'right' : 'left'} ${openedAbove ? 'bottom' : 'top'}`,
+    });
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      // ignore unsupported vibration
+    }
+  }, [isRtl]);
+
   const enterChatSelectionMode = useCallback((convId: string) => {
     setFabOpen(false);
+    setChatContextMenu(null);
     setChatSelectionMode(true);
     setSelectedChatIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
   }, []);
 
   const exitChatSelectionMode = useCallback(() => {
+    endChatDragSelect();
     setChatSelectionMode(false);
     setSelectedChatIds([]);
-  }, []);
+  }, [endChatDragSelect]);
+
+  useEffect(() => {
+    if (!chatContextMenu && !chatSelectionMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (chatContextMenu) closeChatContextMenu();
+        else if (!chatDeleteConfirmIds) exitChatSelectionMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatContextMenu, chatDeleteConfirmIds, chatSelectionMode, closeChatContextMenu, exitChatSelectionMode]);
 
   const toggleChatSelected = useCallback((convId: string) => {
     setSelectedChatIds((prev) => {
@@ -1683,6 +2016,10 @@ export default function App() {
   const selectedChats = useMemo(
     () => conversations.filter((c) => selectedChatIdSet.has(c.id)),
     [conversations, selectedChatIdSet],
+  );
+  const activeMenuConversation = useMemo(
+    () => (chatContextMenu ? conversations.find((c) => c.id === chatContextMenu.conversationId) || null : null),
+    [chatContextMenu, conversations],
   );
   const allFilteredSelected = filteredConversations.length > 0 && filteredConversations.every((c) => selectedChatIdSet.has(c.id));
   const toggleSelectAllChats = useCallback(() => {
@@ -2068,7 +2405,7 @@ export default function App() {
                   onClick={toggleSelectAllChats}
                   className="corben-metal-icon corben-action-tap h-10 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap"
                 >
-                  <FluidSelectAllIcon active={allFilteredSelected} className="h-[16px] w-[16px]" />
+                  <CheckCircle2 size={17} strokeWidth={1.75} className={allFilteredSelected ? 'fill-current/15' : ''} />
                   <span>{allFilteredSelected ? (isRtl ? 'إلغاء الكل' : 'Clear') : (isRtl ? 'الكل' : 'All')}</span>
                 </button>
               </div>
@@ -2189,7 +2526,30 @@ export default function App() {
         </div>
 
         {/* Chats List or Exact Screenshot Empty State */}
-        <div className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 py-3">
+        <div
+          ref={chatListScrollRef}
+          onPointerMove={(event) => {
+            if (!chatSelectionMode) return;
+            if (chatDragSelectRef.current.active) {
+              updateChatDragSelect(event.clientX, event.clientY);
+            }
+          }}
+          onPointerUp={() => {
+            if (chatSelectionMode) endChatDragSelect();
+          }}
+          onPointerCancel={() => {
+            if (chatSelectionMode) endChatDragSelect();
+          }}
+          onTouchMove={(event) => {
+            if (!chatSelectionMode || !chatDragSelectRef.current.active) return;
+            const touch = event.touches[0];
+            if (!touch) return;
+            updateChatDragSelect(touch.clientX, touch.clientY);
+          }}
+          className={`corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 py-3 ${
+            isSwipeSelectingChats ? 'corben-swipe-selecting' : ''
+          }`}
+        >
           <StoriesBar
             stories={stories}
             currentUser={currentUser}
@@ -2246,13 +2606,18 @@ export default function App() {
                     selected={conv.id === activeConvId}
                     selectionMode={chatSelectionMode}
                     isChecked={selectedChatIdSet.has(conv.id)}
+                    isMenuHighlighted={chatContextMenu?.conversationId === conv.id}
                     isDark={isDark}
                     lang={lang}
                     membersLabel={t.members}
                     unreadCount={conv.unreadCount}
                     onSelect={openConversation}
                     onToggleSelect={toggleChatSelected}
-                    onEnterSelectionMode={enterChatSelectionMode}
+                    onOpenContextMenu={openChatContextMenu}
+                    onStartHandleDrag={startChatDragSelect}
+                    onArmRowDrag={handleArmChatRowDrag}
+                    onCancelRowDrag={handleCancelOrMoveChatRowDrag}
+                    shouldSuppressClick={shouldSuppressChatClick}
                     onOpenProfile={setProfileViewer}
                   />
                 );
@@ -2303,7 +2668,7 @@ export default function App() {
           <div
             role="toolbar"
             aria-label={isRtl ? 'إجراءات المحادثات المحددة' : 'Selected chat actions'}
-            className="absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92"
+            className="corben-tg-menu absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-3 z-30 mx-auto grid max-w-[396px] grid-cols-4 gap-1 rounded-[22px] border border-white/70 bg-white/88 p-1.5 shadow-[0_14px_38px_rgba(20,29,60,0.22)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/92"
           >
             <button
               type="button"
@@ -2311,7 +2676,7 @@ export default function App() {
               disabled={selectedChatIds.length === 0 || !hasSelectedUnread}
               className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
             >
-              <FluidReadIcon unread={false} className="h-[21px] w-[21px]" />
+              <CheckCheck size={17} strokeWidth={1.75} />
               <span className="max-w-full truncate leading-tight">
                 {isRtl ? 'تحديد كمقروء' : 'Mark as Read'}
               </span>
@@ -2322,7 +2687,7 @@ export default function App() {
               disabled={selectedChatIds.length === 0}
               className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
             >
-              <FluidPinIcon active={allSelectedPinned} className="h-[21px] w-[21px]" />
+              {allSelectedPinned ? <PinOff size={17} strokeWidth={1.75} /> : <Pin size={17} strokeWidth={1.75} />}
               <span className="max-w-full truncate leading-tight">
                 {allSelectedPinned ? (isRtl ? 'إلغاء التثبيت' : 'Unpin') : (isRtl ? 'تثبيت' : 'Pin')}
               </span>
@@ -2333,7 +2698,7 @@ export default function App() {
               disabled={selectedChatIds.length === 0}
               className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
             >
-              <FluidMuteIcon muted={!allSelectedMuted} className="h-[21px] w-[21px]" />
+              {allSelectedMuted ? <Bell size={17} strokeWidth={1.75} /> : <BellOff size={17} strokeWidth={1.75} />}
               <span className="max-w-full truncate leading-tight">
                 {allSelectedMuted ? (isRtl ? 'إلغاء الكتم' : 'Unmute') : (isRtl ? 'كتم' : 'Mute')}
               </span>
@@ -2344,7 +2709,7 @@ export default function App() {
               disabled={selectedChatIds.length === 0}
               className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-500/10 disabled:opacity-40 dark:text-rose-400"
             >
-              <FluidTrashIcon className="h-[21px] w-[21px]" />
+              <Trash2 size={17} strokeWidth={1.75} />
               <span className="max-w-full truncate leading-tight">
                 {isRtl ? 'حذف' : 'Delete'}
               </span>
@@ -2631,6 +2996,113 @@ export default function App() {
         );
       })()}
 
+      {chatContextMenu && activeMenuConversation && (
+        <>
+          <button
+            type="button"
+            aria-label={t.close}
+            className="fixed inset-0 z-30 cursor-default touch-none bg-black/18 backdrop-blur-[2px] transition-opacity duration-150"
+            onClick={closeChatContextMenu}
+          />
+          <div
+            role="menu"
+            className="corben-tg-menu fixed z-50 w-[228px] max-w-[calc(100vw-24px)] rounded-[20px] border border-black/[0.08] bg-white/95 p-1.5 text-[#141d3c] shadow-[0_14px_40px_rgba(16,24,52,0.2)] backdrop-blur-xl dark:border-white/[0.12] dark:bg-[#1b2342]/95 dark:text-white"
+            style={{left: chatContextMenu.x, top: chatContextMenu.y, transformOrigin: chatContextMenu.origin}}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex flex-col gap-0.5">
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => enterChatSelectionMode(activeMenuConversation.id)}
+                className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+              >
+                <CheckCircle2 size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                <span className="flex-1 text-start truncate">{isRtl ? 'تحديد متعدد' : 'Select Multiple'}</span>
+              </button>
+
+              {activeMenuConversation.unreadCount > 0 && (
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    const targetId = activeMenuConversation.id;
+                    closeChatContextMenu();
+                    void runChatBulkAction('read', [targetId]);
+                  }}
+                  className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+                >
+                  <CheckCheck size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                  <span className="flex-1 text-start truncate">{isRtl ? 'تحديد كمقروء' : 'Mark as Read'}</span>
+                </button>
+              )}
+
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  const targetId = activeMenuConversation.id;
+                  const nextAction = activeMenuConversation.pinned ? 'unpin' : 'pin';
+                  closeChatContextMenu();
+                  void runChatBulkAction(nextAction, [targetId]);
+                }}
+                className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+              >
+                {activeMenuConversation.pinned ? (
+                  <PinOff size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                ) : (
+                  <Pin size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                )}
+                <span className="flex-1 text-start truncate">
+                  {activeMenuConversation.pinned
+                    ? (isRtl ? 'إلغاء التثبيت' : 'Unpin')
+                    : (isRtl ? 'تثبيت' : 'Pin')}
+                </span>
+              </button>
+
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  const targetId = activeMenuConversation.id;
+                  const nextAction = activeMenuConversation.muted ? 'unmute' : 'mute';
+                  closeChatContextMenu();
+                  void runChatBulkAction(nextAction, [targetId]);
+                }}
+                className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
+              >
+                {activeMenuConversation.muted ? (
+                  <Bell size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                ) : (
+                  <BellOff size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
+                )}
+                <span className="flex-1 text-start truncate">
+                  {activeMenuConversation.muted
+                    ? (isRtl ? 'إلغاء الكتم' : 'Unmute')
+                    : (isRtl ? 'كتم' : 'Mute')}
+                </span>
+              </button>
+
+              <div className="my-1 mx-2 h-px bg-black/[0.07] dark:bg-white/[0.1]" />
+
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  const targetId = activeMenuConversation.id;
+                  closeChatContextMenu();
+                  setChatDeleteConfirmIds([targetId]);
+                }}
+                className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold text-rose-600 transition-colors hover:bg-rose-500/[0.09] active:bg-rose-500/[0.15] dark:text-rose-400 dark:hover:bg-rose-500/[0.14]"
+              >
+                <Trash2 size={17} strokeWidth={1.75} className="shrink-0" />
+                <span className="flex-1 text-start truncate">{isRtl ? 'حذف' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
       {chatDeleteConfirmIds && chatDeleteConfirmIds.length > 0 && (() => {
         const targetConvs = conversations.filter((c) => chatDeleteConfirmIds.includes(c.id));
         const canDeleteForBoth = targetConvs.length > 0 && targetConvs.every(
@@ -2654,7 +3126,7 @@ export default function App() {
               <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-white/10">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
-                    <FluidTrashIcon className="h-[20px] w-[20px]" />
+                    <Trash2 size={17} strokeWidth={1.75} />
                   </span>
                   <div className="min-w-0 text-start">
                     <h3 className="text-[15px] font-bold truncate">
@@ -2691,7 +3163,7 @@ export default function App() {
                     className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-rose-500/12 hover:bg-rose-500/18 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
                   >
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15">
-                      <FluidTrashAllIcon className="h-[19px] w-[19px]" />
+                      <Trash2 size={17} strokeWidth={1.75} />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-bold">
@@ -2710,7 +3182,7 @@ export default function App() {
                   className="corben-action-tap w-full min-h-[54px] px-3.5 py-2.5 rounded-[22px] bg-white/85 hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-black/5 dark:border-white/10 text-rose-600 dark:text-rose-400 flex items-center gap-3 text-start transition"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/10">
-                    <FluidTrashIcon className="h-[19px] w-[19px]" />
+                    <Trash2 size={17} strokeWidth={1.75} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-bold">

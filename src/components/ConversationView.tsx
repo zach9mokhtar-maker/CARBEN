@@ -4,13 +4,17 @@ import {
   ArrowRight,
   Check,
   CheckCheck,
+  CheckCircle2,
+  Copy,
   Download,
   FileText,
   Info,
   Paperclip,
   Pause,
   Play,
+  Share2,
   Smile,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -19,7 +23,6 @@ import {
   FluidEditIcon,
   FluidMicIcon,
   FluidReplyIcon,
-  FluidSelectAllIcon,
   FluidSendIcon,
   FluidShareIcon,
   FluidTrashAllIcon,
@@ -1395,12 +1398,26 @@ export const ConversationView = React.memo(({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [isSwipeSelecting, setIsSwipeSelecting] = useState(false);
 
   const composerRef = useRef<MessageComposerHandle>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchOriginRef = useRef<{x: number; y: number} | null>(null);
   const suppressNextClickRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
+  const dragSelectRef = useRef<{
+    active: boolean;
+    mode: 'select' | 'deselect';
+    lastId: string | null;
+    lastClientY: number;
+  }>({active: false, mode: 'select', lastId: null, lastClientY: 0});
+  const dragArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragArmOriginRef = useRef<{id: string; x: number; y: number} | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedIds;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenConvIdRef = useRef<string | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
@@ -1441,11 +1458,173 @@ export const ConversationView = React.memo(({
   const hasMixedOwnership = ownedSelectedCount > 0 && ownedSelectedCount < selectedMessages.length;
   const selectedHasText = selectedMessages.some((m) => Boolean(m.text?.trim()));
 
+  const selectableMessagesRef = useRef(selectableMessages);
+  selectableMessagesRef.current = selectableMessages;
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const clearDragArm = useCallback(() => {
+    if (dragArmTimerRef.current) {
+      clearTimeout(dragArmTimerRef.current);
+      dragArmTimerRef.current = null;
+    }
+    dragArmOriginRef.current = null;
+  }, []);
+
+  const applySelectionRange = useCallback((targetId: string, mode: 'select' | 'deselect', fromId: string | null) => {
+    const list = selectableMessagesRef.current;
+    const toIdx = list.findIndex((m) => m.id === targetId);
+    if (toIdx < 0) return;
+    const fromIdx = fromId ? list.findIndex((m) => m.id === fromId) : toIdx;
+    const startIdx = fromIdx >= 0 ? Math.min(fromIdx, toIdx) : toIdx;
+    const endIdx = fromIdx >= 0 ? Math.max(fromIdx, toIdx) : toIdx;
+    const rangeIds = list.slice(startIdx, endIdx + 1).map((m) => m.id);
+
+    let changed = false;
+    setSelectedIds((prev) => {
+      const nextSet = new Set(prev);
+      for (const id of rangeIds) {
+        if (mode === 'select' && !nextSet.has(id)) {
+          nextSet.add(id);
+          changed = true;
+        } else if (mode === 'deselect' && nextSet.has(id)) {
+          nextSet.delete(id);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return Array.from(nextSet);
+    });
+    if (changed) {
+      try {
+        navigator.vibrate?.(8);
+      } catch {
+        // ignore unsupported vibration
+      }
+    }
+  }, []);
+
+  const runAutoScroll = useCallback(() => {
+    const drag = dragSelectRef.current;
+    const scroller = messagesScrollRef.current;
+    if (!drag.active || !scroller) {
+      autoScrollRafRef.current = null;
+      return;
+    }
+    const rect = scroller.getBoundingClientRect();
+    const edge = 56;
+    let delta = 0;
+    if (drag.lastClientY < rect.top + edge) {
+      delta = -Math.ceil(((rect.top + edge - drag.lastClientY) / edge) * 14);
+    } else if (drag.lastClientY > rect.bottom - edge) {
+      delta = Math.ceil(((drag.lastClientY - (rect.bottom - edge)) / edge) * 14);
+    }
+    if (delta !== 0) {
+      scroller.scrollTop += delta;
+      const el = document.elementFromPoint(rect.left + rect.width * 0.5, drag.lastClientY);
+      const row = el?.closest<HTMLElement>('[data-select-id]');
+      const hitId = row?.getAttribute('data-select-id');
+      if (hitId && hitId !== drag.lastId) {
+        applySelectionRange(hitId, drag.mode, drag.lastId);
+        drag.lastId = hitId;
+      }
+    }
+    autoScrollRafRef.current = requestAnimationFrame(runAutoScroll);
+  }, [applySelectionRange]);
+
+  const startDragSelect = useCallback((messageId: string) => {
+    clearDragArm();
+    const alreadySelected = selectedIdsRef.current.includes(messageId);
+    const mode: 'select' | 'deselect' = alreadySelected ? 'deselect' : 'select';
+    dragSelectRef.current = {
+      active: true,
+      mode,
+      lastId: messageId,
+      lastClientY: dragSelectRef.current.lastClientY,
+    };
+    suppressClickUntilRef.current = Date.now() + 450;
+    setIsSwipeSelecting(true);
+    applySelectionRange(messageId, mode, messageId);
+    if (autoScrollRafRef.current === null) {
+      autoScrollRafRef.current = requestAnimationFrame(runAutoScroll);
+    }
+  }, [applySelectionRange, clearDragArm, runAutoScroll]);
+
+  const updateDragSelect = useCallback((clientX: number, clientY: number) => {
+    const drag = dragSelectRef.current;
+    if (!drag.active) return;
+    drag.lastClientY = clientY;
+    const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-select-id]');
+    const hitId = hit?.getAttribute('data-select-id');
+    if (hitId && hitId !== drag.lastId) {
+      applySelectionRange(hitId, drag.mode, drag.lastId);
+      drag.lastId = hitId;
+    }
+  }, [applySelectionRange]);
+
+  const endDragSelect = useCallback(() => {
+    clearDragArm();
+    stopAutoScroll();
+    if (dragSelectRef.current.active) {
+      dragSelectRef.current.active = false;
+      dragSelectRef.current.lastId = null;
+      suppressClickUntilRef.current = Date.now() + 360;
+      setIsSwipeSelecting(false);
+    }
+  }, [clearDragArm, stopAutoScroll]);
+
+  const armMessageRowDrag = useCallback((messageId: string, clientX: number, clientY: number) => {
+    clearDragArm();
+    dragArmOriginRef.current = {id: messageId, x: clientX, y: clientY};
+    dragSelectRef.current.lastClientY = clientY;
+    dragArmTimerRef.current = setTimeout(() => {
+      dragArmTimerRef.current = null;
+      startDragSelect(messageId);
+    }, 120);
+  }, [clearDragArm, startDragSelect]);
+
+  useEffect(() => {
+    if (!isSwipeSelecting) return;
+    const onWinPointerMove = (event: PointerEvent) => {
+      if (dragSelectRef.current.active) {
+        updateDragSelect(event.clientX, event.clientY);
+      }
+    };
+    const onWinTouchMove = (event: TouchEvent) => {
+      if (!dragSelectRef.current.active) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      event.preventDefault();
+      updateDragSelect(touch.clientX, touch.clientY);
+    };
+    const onWinPointerUp = () => endDragSelect();
+    window.addEventListener('pointermove', onWinPointerMove, {passive: true});
+    window.addEventListener('touchmove', onWinTouchMove, {passive: false});
+    window.addEventListener('pointerup', onWinPointerUp);
+    window.addEventListener('pointercancel', onWinPointerUp);
+    window.addEventListener('touchend', onWinPointerUp);
+    window.addEventListener('touchcancel', onWinPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('touchmove', onWinTouchMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+      window.removeEventListener('touchend', onWinPointerUp);
+      window.removeEventListener('touchcancel', onWinPointerUp);
+    };
+  }, [endDragSelect, isSwipeSelecting, updateDragSelect]);
+
   const exitSelectionMode = useCallback(() => {
+    endDragSelect();
     setSelectionMode(false);
     setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
-  }, []);
+  }, [endDragSelect]);
 
   const toggleSelectMessage = useCallback((messageId: string) => {
     setSelectedIds((prev) => {
@@ -1516,19 +1695,22 @@ export const ConversationView = React.memo(({
     setEditTarget(null);
     setContextMenu(null);
     setContextDeleteExpanded(false);
+    endDragSelect();
     setSelectionMode(false);
     setBulkDeleteConfirmOpen(false);
     setSelectedIds([]);
     setError(null);
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-  }, [conversation.id]);
+  }, [conversation.id, endDragSelect]);
 
   useEffect(
     () => () => {
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      clearDragArm();
+      stopAutoScroll();
     },
-    [],
+    [clearDragArm, stopAutoScroll],
   );
   useEffect(() => () => onTyping(false), [conversation.id, onTyping]);
 
@@ -1887,7 +2069,7 @@ export const ConversationView = React.memo(({
             }}
             className="corben-action-tap justify-self-end h-10 px-3 sm:px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-bold bg-[#141d3c]/[0.055] hover:bg-[#141d3c]/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] transition shrink-0 whitespace-nowrap"
           >
-            <FluidSelectAllIcon active={allSelected} className="w-[17px] h-[17px] shrink-0" />
+            <CheckCircle2 size={17} strokeWidth={1.75} className={`shrink-0 ${allSelected ? 'fill-current/15' : ''}`} />
             <span>{allSelected ? (isRtl ? 'إلغاء الكل' : 'Clear all') : (isRtl ? 'تحديد الكل' : 'Select all')}</span>
           </button>
         </header>
@@ -2011,7 +2193,26 @@ export const ConversationView = React.memo(({
 
       {/* Messages Feed */}
       <div
-        className="corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4"
+        ref={messagesScrollRef}
+        onPointerMove={(event) => {
+          if (!selectionMode || !dragSelectRef.current.active) return;
+          updateDragSelect(event.clientX, event.clientY);
+        }}
+        onPointerUp={() => {
+          if (selectionMode) endDragSelect();
+        }}
+        onPointerCancel={() => {
+          if (selectionMode) endDragSelect();
+        }}
+        onTouchMove={(event) => {
+          if (!selectionMode || !dragSelectRef.current.active) return;
+          const touch = event.touches[0];
+          if (!touch) return;
+          updateDragSelect(touch.clientX, touch.clientY);
+        }}
+        className={`corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4 ${
+          isSwipeSelecting ? 'corben-swipe-selecting' : ''
+        }`}
       >
         <div className="min-h-full space-y-1.5">
         {messages.length === 0 ? (
@@ -2057,7 +2258,8 @@ export const ConversationView = React.memo(({
             return (
               <div
                 key={msg.id}
-                className={`group flex items-center gap-2.5 rounded-2xl transition-colors duration-150 ${
+                data-select-id={!isCallLog ? msg.id : undefined}
+                className={`corben-select-row group flex items-center gap-2.5 rounded-2xl transition-colors duration-150 ${
                   isNewMessage ? 'corben-msg-in' : ''
                 } ${
                   selectionMode ? 'px-2 py-1 -mx-2 cursor-pointer select-none' : ''
@@ -2065,7 +2267,7 @@ export const ConversationView = React.memo(({
                   isSelected ? 'bg-[#1f2c56]/[0.08] dark:bg-white/[0.08]' : ''
                 }`}
                 onClick={(event) => {
-                  if (suppressNextClickRef.current) {
+                  if (suppressNextClickRef.current || Date.now() < suppressClickUntilRef.current) {
                     suppressNextClickRef.current = false;
                     event.stopPropagation();
                     return;
@@ -2073,6 +2275,14 @@ export const ConversationView = React.memo(({
                   if (!selectionMode || isCallLog) return;
                   event.stopPropagation();
                   toggleSelectMessage(msg.id);
+                }}
+                onPointerDown={(event) => {
+                  if (!selectionMode || isCallLog) return;
+                  const target = event.target as HTMLElement | null;
+                  if (target?.closest('[data-select-handle]')) return;
+                  if (event.pointerType === 'mouse' && event.button === 0) {
+                    armMessageRowDrag(msg.id, event.clientX, event.clientY);
+                  }
                 }}
                 onContextMenu={(event) => {
                   if (isCallLog) return;
@@ -2091,8 +2301,15 @@ export const ConversationView = React.memo(({
                   openMessageMenu(msg, rect);
                 }}
                 onTouchStart={(event) => {
-                  if (isCallLog || selectionMode) return;
+                  if (isCallLog) return;
                   const touch = event.touches[0];
+                  if (!touch) return;
+                  if (selectionMode) {
+                    const target = event.target as HTMLElement | null;
+                    if (target?.closest('[data-select-handle]')) return;
+                    armMessageRowDrag(msg.id, touch.clientX, touch.clientY);
+                    return;
+                  }
                   touchOriginRef.current = {x: touch.clientX, y: touch.clientY};
                   const bubbleEl = event.currentTarget.querySelector<HTMLElement>('[data-msg-bubble]');
                   const rect = bubbleEl ? bubbleEl.getBoundingClientRect() : {
@@ -2115,30 +2332,64 @@ export const ConversationView = React.memo(({
                 }}
                 onTouchMove={(event) => {
                   const touch = event.touches[0];
+                  if (!touch) return;
+                  if (selectionMode) {
+                    if (dragSelectRef.current.active) {
+                      updateDragSelect(touch.clientX, touch.clientY);
+                    } else if (
+                      dragArmOriginRef.current &&
+                      Math.hypot(touch.clientX - dragArmOriginRef.current.x, touch.clientY - dragArmOriginRef.current.y) > 9
+                    ) {
+                      clearDragArm();
+                    }
+                    return;
+                  }
                   const origin = touchOriginRef.current;
                   if (origin && Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 12) {
                     clearLongPress();
                   }
                 }}
-                onTouchEnd={clearLongPress}
-                onTouchCancel={clearLongPress}
+                onTouchEnd={() => {
+                  clearLongPress();
+                  clearDragArm();
+                  if (selectionMode) endDragSelect();
+                }}
+                onTouchCancel={() => {
+                  clearLongPress();
+                  clearDragArm();
+                  if (selectionMode) endDragSelect();
+                }}
               >
                 {selectionMode && !isCallLog && (
                   <button
                     type="button"
+                    data-select-handle={msg.id}
                     aria-label={isSelected ? (isRtl ? 'إلغاء تحديد الرسالة' : 'Deselect message') : (isRtl ? 'تحديد الرسالة' : 'Select message')}
                     aria-pressed={isSelected}
+                    onPointerDown={(event) => {
+                      if (event.pointerType === 'mouse' && event.button !== 0) return;
+                      event.stopPropagation();
+                      startDragSelect(msg.id);
+                    }}
+                    onTouchStart={(event) => {
+                      event.stopPropagation();
+                    }}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (Date.now() < suppressClickUntilRef.current) return;
                       toggleSelectMessage(msg.id);
                     }}
-                    className={`corben-action-tap flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-all duration-150 ${
-                      isSelected
-                        ? 'border-[#1f2c56] bg-[#1f2c56] text-white dark:border-[#f5ebca] dark:bg-[#f5ebca] dark:text-[#141d3c] shadow-xs scale-105'
-                        : 'border-[#1f2c56]/28 bg-white/60 dark:border-white/30 dark:bg-white/[0.06]'
-                    }`}
+                    className="corben-select-handle -my-1 -ms-2 flex shrink-0 items-center justify-center self-stretch ps-2 pe-1"
                   >
-                    {isSelected && <Check className="h-3.5 w-3.5" strokeWidth={2.8} />}
+                    <span
+                      className={`corben-action-tap flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-all duration-150 ${
+                        isSelected
+                          ? 'border-[#1f2c56] bg-[#1f2c56] text-white dark:border-[#f5ebca] dark:bg-[#f5ebca] dark:text-[#141d3c] shadow-xs scale-105'
+                          : 'border-[#1f2c56]/28 bg-white/60 dark:border-white/30 dark:bg-white/[0.06]'
+                      }`}
+                    >
+                      {isSelected && <Check className="h-3.5 w-3.5" strokeWidth={2.8} />}
+                    </span>
                   </button>
                 )}
                 <div className={`flex min-w-0 flex-1 flex-col ${mine ? 'items-end' : 'items-start'}`}>
@@ -2416,7 +2667,7 @@ export const ConversationView = React.memo(({
                   onClick={() => enterSelectionWithMessage(contextMenu.message)}
                   className="corben-action-tap flex h-11 w-full items-center gap-3 rounded-[14px] px-3 text-[13.5px] font-semibold transition-colors hover:bg-[#141d3c]/[0.06] active:bg-[#141d3c]/[0.1] dark:hover:bg-white/[0.09] dark:active:bg-white/[0.14]"
                 >
-                  <FluidSelectAllIcon className="h-5 w-5 shrink-0 opacity-85" />
+                  <CheckCircle2 size={17} strokeWidth={1.75} className="shrink-0 opacity-85" />
                   <span className="flex-1 text-start truncate">{isRtl ? 'تحديد' : 'Select'}</span>
                 </button>
 
@@ -2551,7 +2802,7 @@ export const ConversationView = React.memo(({
               }}
               className="corben-action-tap flex flex-col items-center justify-center gap-1 rounded-[22px] py-2 px-1 text-[11px] font-bold hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 transition"
             >
-              <FluidCopyIcon className="w-[22px] h-[22px]" />
+              <Copy size={17} strokeWidth={1.75} />
               <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'نسخ' : 'Copy'}</span>
             </button>
 
@@ -2586,7 +2837,7 @@ export const ConversationView = React.memo(({
               }}
               className="corben-action-tap flex flex-col items-center justify-center gap-1 rounded-[22px] py-2 px-1 text-[11px] font-bold hover:bg-[#141d3c]/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-35 transition"
             >
-              <FluidShareIcon className="w-[22px] h-[22px]" />
+              <Share2 size={17} strokeWidth={1.75} />
               <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'مشاركة' : 'Share'}</span>
             </button>
 
@@ -2596,7 +2847,7 @@ export const ConversationView = React.memo(({
               onClick={() => setBulkDeleteConfirmOpen(true)}
               className="corben-action-tap flex flex-col items-center justify-center gap-1 rounded-[22px] py-2 px-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-35 transition"
             >
-              <FluidTrashIcon className="w-[22px] h-[22px]" />
+              <Trash2 size={17} strokeWidth={1.75} />
               <span className="truncate max-w-full leading-[1.35]">{isRtl ? 'حذف' : 'Delete'}</span>
             </button>
           </div>
