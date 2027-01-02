@@ -123,8 +123,8 @@ const PeopleSearchRow = memo<{
   const canMessageDirectly = status === 'friends' || u.onlyFriendsCanMessage !== true;
   const handleRowClick = () => {
     if (!canMessageDirectly) return;
-    onStartChat(u);
     onClose();
+    onStartChat(u);
   };
   return (
     <div

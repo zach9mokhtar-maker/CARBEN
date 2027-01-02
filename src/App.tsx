@@ -561,6 +561,7 @@ export default function App() {
   const pendingStoriesRef = useRef(new Map<string, Story>());
   const pendingSentMessageIdsRef = useRef(new Map<string, number>());
   const lockedActiveConvRef = useRef<Conversation | null>(null);
+  const startingDirectRef = useRef(false);
   const [activeConvSnapshot, setActiveConvSnapshot] = useState<Conversation | null>(null);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
@@ -1118,7 +1119,12 @@ export default function App() {
           });
           setSelectedChatIds((prev) => prev.filter((id) => id !== convId));
           void removeConversationCache(convId);
-          if (activeConvIdRef.current === convId) setActiveConvId(null);
+          if (activeConvIdRef.current === convId) {
+            lockedActiveConvRef.current = null;
+            activeConvIdRef.current = null;
+            setActiveConvSnapshot(null);
+            setActiveConvId(null);
+          }
         } else if (type === 'message:created' && data.message) {
           const msg = data.message as Message;
           if (msg.senderId !== currentUser.id) {
@@ -1583,7 +1589,9 @@ export default function App() {
       setMessagesByConv((prev) => (prev[conv.id]?.length ? prev : {...prev, [conv.id]: syncCached}));
     }
     lockedActiveConvRef.current = conv;
+    activeConvIdRef.current = conv.id;
     setActiveConvSnapshot(conv);
+    setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
     setActiveConvId(conv.id);
     setFabOpen(false);
     if (conv.unreadCount > 0) {
@@ -1611,22 +1619,24 @@ export default function App() {
 
   const startDirectWithUser = useCallback(
     async (user: PublicUser) => {
-      const existing = conversations.find((c) => c.type === 'direct' && c.memberIds.includes(user.id));
+      if (startingDirectRef.current) return;
+      setShowPeople(false);
+      const existing = conversationsRef.current.find((c) => c.type === 'direct' && c.memberIds.includes(user.id));
       if (existing) {
         void openConversation(existing);
         return;
       }
+      startingDirectRef.current = true;
       try {
         const {conversation} = await api.openDirect(user.id);
-        setConversations((prev) =>
-          prev.some((c) => c.id === conversation.id) ? prev : [conversation, ...prev],
-        );
         void openConversation(conversation);
       } catch {
-        setShowPeople(true);
+        // Keep drawer closed to avoid enter/exit/re-enter flicker on transient errors.
+      } finally {
+        startingDirectRef.current = false;
       }
     },
-    [conversations, openConversation],
+    [openConversation],
   );
 
   const handleUserUpdated = useCallback((user: PublicUser) => {
@@ -2506,6 +2516,7 @@ export default function App() {
   }, [openConversation]);
   const handleBackConversation = useCallback(() => {
     lockedActiveConvRef.current = null;
+    activeConvIdRef.current = null;
     setActiveConvSnapshot(null);
     setActiveConvId(null);
   }, []);
@@ -2584,7 +2595,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-[100dvh] min-h-[100dvh] w-full flex flex-col lg:flex-row overflow-hidden ${
+      className={`h-[100dvh] min-h-[100dvh] w-full max-w-full flex flex-col lg:flex-row overflow-hidden overflow-x-hidden ${
         isDark ? 'bg-[#151c38] text-white' : 'bg-[#edf0f6] text-[#141d3c]'
       }`}
     >
@@ -3011,7 +3022,7 @@ export default function App() {
       </section>
 
       {/* Main Conversation Pane (Desktop two-pane / Mobile full view) */}
-      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
+      <main className={`corben-screen-pane flex-1 min-h-0 h-full min-w-0 w-full max-w-full overflow-x-hidden ${activeConv ? 'flex' : 'hidden lg:flex'}`}>
         {activeConv ? (
           <ConversationView
             conversation={activeConv}

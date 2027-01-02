@@ -2365,7 +2365,7 @@ export const ConversationView = React.memo(({
     <div
       ref={swipeBack.panelRef}
       {...swipeBack.handlers}
-      className="flex flex-col h-full w-full bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white touch-pan-y will-change-transform shadow-[-10px_0_32px_rgba(16,24,52,0.08)] dark:shadow-[-10px_0_32px_rgba(0,0,0,0.28)]"
+      className="flex flex-col h-full w-full max-w-full overflow-x-hidden bg-[#eef1f7] dark:bg-[#131a34] text-[#141d3c] dark:text-white touch-pan-y will-change-transform shadow-[-10px_0_32px_rgba(16,24,52,0.08)] dark:shadow-[-10px_0_32px_rgba(0,0,0,0.28)]"
     >
       {/* Header (switches symmetrically to Selection Bar in multi-select mode) */}
       {selectionMode ? (
@@ -2572,7 +2572,7 @@ export const ConversationView = React.memo(({
           if (!touch) return;
           updateDragSelect(touch.clientX, touch.clientY);
         }}
-        className={`corben-list-scroll flex-1 overflow-y-auto corben-scroll px-3 sm:px-6 py-4 ${
+        className={`corben-list-scroll flex-1 overflow-y-auto overflow-x-hidden corben-scroll px-3 sm:px-6 py-4 ${
           isSwipeSelecting ? 'corben-swipe-selecting' : ''
         }`}
       >

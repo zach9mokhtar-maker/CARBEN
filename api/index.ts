@@ -2198,12 +2198,20 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
     res.status(400).json({error: 'Invalid target user'});
     return;
   }
-  const target = store.users.find((u) => u.id === targetUserId);
+  let target = store.users.find((u) => u.id === targetUserId);
+  if (!target) {
+    await ensureLoadedFromSupabase(true);
+    target = store.users.find((u) => u.id === targetUserId);
+  }
   if (!target) {
     res.status(404).json({error: 'User not found'});
     return;
   }
-  const user = store.users.find((item) => item.id === uid)!;
+  const user = store.users.find((item) => item.id === uid);
+  if (!user) {
+    res.status(401).json({error: 'User not found'});
+    return;
+  }
   if (usersBlockEachOther(uid, target.id)) {
     res.status(403).json({error: 'This user is blocked'});
     return;
@@ -2225,7 +2233,7 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
     return;
   }
   const {conversation, created} = ensureDirectConversation(uid, target);
-  if (created) {
+  if (created || isDirty) {
     scheduleSave(true);
     try {
       await flushSaveToSupabase();
@@ -2234,13 +2242,15 @@ app.post('/api/conversations/direct', authMiddleware, async (req: AuthedRequest,
       res.status(503).json({error: 'Could not start conversation. Please retry.'});
       return;
     }
+  }
+  if (created) {
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
     sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, targetUserId)});
   }
   res.json({conversation: buildConversationDto(conversation, uid)});
 });
 
-app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/group', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {name, description, memberIds} = req.body || {};
   if (typeof name !== 'string' || name.trim().length < 2) {
@@ -2266,6 +2276,13 @@ app.post('/api/conversations/group', authMiddleware, (req: AuthedRequest, res) =
   };
   store.conversations.push(conv);
   scheduleSave(true);
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist group conversation:', error);
+    res.status(503).json({error: 'Could not create group. Please retry.'});
+    return;
+  }
 
   for (const mid of conv.memberIds) {
     sendToUser(mid, {type: 'conversation:updated', conversation: buildConversationDto(conv, mid)});
@@ -2383,11 +2400,27 @@ app.post('/api/conversations/:id/admins/:memberId', authMiddleware, (req: Authed
   res.json({conversation: buildConversationDto(conv, uid)});
 });
 
+async function resolveConversationForMember(
+  conversationId: string,
+  userId: string,
+  includeDeleted = false,
+): Promise<StoredConversation | null> {
+  let conv = store.conversations.find((c) => c.id === conversationId);
+  if (!conv || (!includeDeleted && conv.deleted) || !conv.memberIds.includes(userId)) {
+    await ensureLoadedFromSupabase(true);
+    conv = store.conversations.find((c) => c.id === conversationId);
+  }
+  if (!conv || (!includeDeleted && conv.deleted) || !conv.memberIds.includes(userId)) {
+    return null;
+  }
+  return conv;
+}
+
 // Messages
-app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, res) => {
+app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2401,8 +2434,8 @@ app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthedRequest, 
 
 app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2491,6 +2524,9 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
     };
   }
 
+  if (typeof attachmentId === 'string' && !store.uploads[attachmentId]) {
+    await ensureLoadedFromSupabase(true);
+  }
   if (typeof attachmentId === 'string' && store.uploads[attachmentId]) {
     const meta = store.uploads[attachmentId];
     if (meta.ownerId !== uid) {
@@ -2560,10 +2596,10 @@ app.post('/api/conversations/:id/messages', authMiddleware, async (req: AuthedRe
   res.status(201).json({message: msg});
 });
 
-app.post('/api/conversations/:id/read', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/conversations/:id/read', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2592,8 +2628,8 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
   const uid = req.userId!;
   const rawScope = req.query.scope;
   const scope: 'me' | 'other' | 'everyone' = rawScope === 'me' ? 'me' : rawScope === 'other' ? 'other' : 'everyone';
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2643,8 +2679,8 @@ app.delete('/api/conversations/:id/messages/:messageId', authMiddleware, async (
 
 app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || conv.deleted || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2763,8 +2799,8 @@ app.post('/api/conversations/:id/messages/bulk-delete', authMiddleware, async (r
 
 app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
-  const conv = store.conversations.find((c) => c.id === String(req.params.id));
-  if (!conv || !conv.memberIds.includes(uid)) {
+  const conv = await resolveConversationForMember(String(req.params.id), uid, true);
+  if (!conv) {
     res.status(403).json({error: 'Access denied'});
     return;
   }
@@ -2792,7 +2828,7 @@ app.patch('/api/conversations/:id/messages/:messageId', authMiddleware, async (r
 
 
 // Secure Uploads (<= 5MB)
-app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
+app.post('/api/uploads', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const {name, mimeType, base64} = req.body || {};
   if (typeof name !== 'string' || typeof mimeType !== 'string' || typeof base64 !== 'string') {
@@ -2820,6 +2856,13 @@ app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
   const safeName = sanitizeFileName(name);
   store.uploads[id] = {name: safeName, mimeType, size: buf.length, ownerId: uid, fileName};
   scheduleSave(true);
+  try {
+    await flushSaveToSupabase();
+  } catch (error) {
+    console.error('Could not persist upload metadata:', error);
+    res.status(503).json({error: 'Could not save upload. Please retry.'});
+    return;
+  }
   res.status(201).json({
     id,
     name: safeName,
@@ -2829,9 +2872,13 @@ app.post('/api/uploads', authMiddleware, (req: AuthedRequest, res) => {
   });
 });
 
-app.get('/api/uploads/:id', (req, res) => {
+app.get('/api/uploads/:id', async (req, res) => {
   const id = String(req.params.id);
-  const meta = store.uploads[id];
+  let meta = store.uploads[id];
+  if (!meta) {
+    await ensureLoadedFromSupabase(true);
+    meta = store.uploads[id];
+  }
   if (!meta) {
     res.status(404).json({error: 'File not found'});
     return;
@@ -3464,7 +3511,11 @@ app.post('/api/calls/signal', authMiddleware, async (req: AuthedRequest, res) =>
     const conversationId = String(data.conversationId || '');
     const callType: CallType = data.callType === 'video' ? 'video' : 'audio';
     const callId = typeof data.callId === 'string' && data.callId.length > 4 ? data.callId : crypto.randomUUID();
-    const conv = store.conversations.find((c) => c.id === conversationId);
+    let conv = store.conversations.find((c) => c.id === conversationId);
+    if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) {
+      await ensureLoadedFromSupabase(true);
+      conv = store.conversations.find((c) => c.id === conversationId);
+    }
     if (!conv || !conv.memberIds.includes(senderId) || !conv.memberIds.includes(toUserId)) {
       res.status(403).json({error: 'Access denied'});
       return;
