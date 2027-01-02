@@ -1568,7 +1568,7 @@ interface ConversationViewProps {
   onUnblock: () => Promise<void>;
   onShare: (payload: SharePayload) => void;
   onTyping: (active: boolean) => void;
-  onMessageSent: (msg: Message) => void;
+  onMessageSent: (msg: Message, replaceTempId?: string) => void;
   onOptimisticMessageDiscard: (conversationId: string, messageId: string) => void;
   onMessageUpdated: (msg: Message) => void;
   onDeleteMessage: (msgId: string, scope: 'me' | 'other' | 'everyone') => void;
@@ -2059,10 +2059,7 @@ export const ConversationView = React.memo(({
       clientId: tempId,
     }).then(
       ({message}) => {
-        if (message.id !== tempId) {
-          onOptimisticMessageDiscard(conversation.id, tempId);
-        }
-        onMessageSent(message);
+        onMessageSent(message, tempId);
       },
       (err: unknown) => {
         onOptimisticMessageDiscard(conversation.id, tempId);
@@ -2144,10 +2141,7 @@ export const ConversationView = React.memo(({
         if (message.attachment) {
           cacheLocalMediaUrl([message.id, message.attachment.id, message.attachment.url], previewUrl);
         }
-        if (message.id !== optimisticId) {
-          onOptimisticMessageDiscard(conversation.id, optimisticId);
-        }
-        onMessageSent(message);
+        onMessageSent(message, optimisticId);
       } catch (err) {
         onOptimisticMessageDiscard(conversation.id, optimisticId);
         setError(err instanceof Error ? err.message : 'Upload failed');
@@ -2236,10 +2230,7 @@ export const ConversationView = React.memo(({
             cacheLocalAudioBuffer([message.id, message.attachment.id, message.attachment.url], rawArrayBuffer);
           }
         }
-        if (message.id !== optimisticId) {
-          onOptimisticMessageDiscard(conversation.id, optimisticId);
-        }
-        onMessageSent(message);
+        onMessageSent(message, optimisticId);
       } catch (err) {
         onOptimisticMessageDiscard(conversation.id, optimisticId);
         setError(err instanceof Error ? err.message : 'Could not send voice message');

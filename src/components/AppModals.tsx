@@ -121,11 +121,28 @@ const PeopleSearchRow = memo<{
   const status = u.friendStatus || (u.isContact ? 'friends' : 'none');
   const pendingLabel = isRtl ? 'تم الإرسال' : t.pending;
   const canMessageDirectly = status === 'friends' || u.onlyFriendsCanMessage !== true;
-  const messageLabel = isRtl ? 'محادثة' : 'Message';
+  const handleRowClick = () => {
+    if (!canMessageDirectly) return;
+    onStartChat(u);
+    onClose();
+  };
   return (
-    <div className="flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8">
+    <div
+      role={canMessageDirectly ? 'button' : undefined}
+      tabIndex={canMessageDirectly ? 0 : undefined}
+      onClick={canMessageDirectly ? handleRowClick : undefined}
+      onKeyDown={canMessageDirectly ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleRowClick(); } } : undefined}
+      className={`flex items-center justify-between gap-2.5 p-3 rounded-[22px] bg-white/85 dark:bg-white/[0.06] border border-black/5 dark:border-white/8 ${
+        canMessageDirectly ? 'cursor-pointer transition-colors hover:bg-white dark:hover:bg-white/[0.1] active:scale-[0.99]' : ''
+      }`}
+    >
       <div className="flex items-center gap-3 min-w-0 flex-1">
-        <button type="button" onClick={() => onOpenProfile(u)} aria-label={`View ${u.displayName}'s profile`} className="shrink-0">
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onOpenProfile(u); }}
+          aria-label={`View ${u.displayName}'s profile`}
+          className="shrink-0"
+        >
           <Avatar name={u.displayName} color={u.avatarColor} size={42} online={u.online} presenceStatus={u.presenceStatus} src={u.avatarUrl} />
         </button>
         <div className="min-w-0">
@@ -133,45 +150,19 @@ const PeopleSearchRow = memo<{
           <div className="text-xs opacity-60 truncate tabular-nums" dir="ltr">@{u.username}</div>
         </div>
       </div>
-      <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+      <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
         {status === 'friends' ? (
-          <button
-            type="button"
-            onClick={() => { onStartChat(u); onClose(); }}
-            className="corben-action-tap h-9 px-3.5 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
-          >
-            <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
-            <span>{t.startChat}</span>
-          </button>
+          <span className="h-8 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold opacity-80">
+            <FluidChatsIcon className="w-[14px] h-[14px] shrink-0" />
+            <span>{isRtl ? 'صديق' : 'Friend'}</span>
+          </span>
         ) : status === 'outgoing' ? (
-          <>
-            {canMessageDirectly && (
-              <button
-                type="button"
-                onClick={() => { onStartChat(u); onClose(); }}
-                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
-              >
-                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
-                <span>{messageLabel}</span>
-              </button>
-            )}
-            <span className="h-9 px-3 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
-              <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span>{pendingLabel}</span>
-            </span>
-          </>
+          <span className="h-9 px-3 rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 text-xs font-bold">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{pendingLabel}</span>
+          </span>
         ) : status === 'incoming' && u.pendingRequestId ? (
           <>
-            {canMessageDirectly && (
-              <button
-                type="button"
-                onClick={() => { onStartChat(u); onClose(); }}
-                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
-                aria-label={messageLabel}
-              >
-                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
-              </button>
-            )}
             <button
               type="button"
               disabled={isBusy}
@@ -190,27 +181,15 @@ const PeopleSearchRow = memo<{
             </button>
           </>
         ) : (
-          <>
-            {canMessageDirectly && (
-              <button
-                type="button"
-                onClick={() => { onStartChat(u); onClose(); }}
-                className="corben-action-tap h-9 px-3 rounded-2xl bg-[#141d3c]/[0.06] dark:bg-white/10 inline-flex items-center gap-1.5 text-xs font-bold"
-              >
-                <FluidChatsIcon className="w-[15px] h-[15px] shrink-0" />
-                <span>{messageLabel}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => onSendRequest(u)}
-              className="corben-nav-active corben-action-tap h-9 px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
-            >
-              <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
-              <span>{t.addFriend}</span>
-            </button>
-          </>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onSendRequest(u)}
+            className="corben-nav-active corben-action-tap h-9 px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs font-bold disabled:opacity-50"
+          >
+            <FluidAdditionsIcon className="w-[15px] h-[15px] shrink-0" />
+            <span>{t.addFriend}</span>
+          </button>
         )}
       </div>
     </div>

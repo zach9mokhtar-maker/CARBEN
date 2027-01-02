@@ -560,6 +560,8 @@ export default function App() {
   const deletedStoryIdsRef = useRef(new Set<string>());
   const pendingStoriesRef = useRef(new Map<string, Story>());
   const pendingSentMessageIdsRef = useRef(new Map<string, number>());
+  const lockedActiveConvRef = useRef<Conversation | null>(null);
+  const [activeConvSnapshot, setActiveConvSnapshot] = useState<Conversation | null>(null);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1242,11 +1244,22 @@ export default function App() {
 
   // Load conversations after auth
   const applyPolledConversations = useCallback((list: Conversation[]) => {
-    if (sameConversationList(conversationsRef.current, list)) return;
-    conversationsRef.current = list;
-    setConversations(list);
+    const locked = lockedActiveConvRef.current;
+    let mergedList = list;
+    if (locked && activeConvIdRef.current === locked.id && !list.some((c) => c.id === locked.id)) {
+      mergedList = [locked, ...list];
+    } else if (locked && activeConvIdRef.current === locked.id) {
+      const fresh = list.find((c) => c.id === locked.id);
+      if (fresh) {
+        lockedActiveConvRef.current = fresh;
+        setActiveConvSnapshot(fresh);
+      }
+    }
+    if (sameConversationList(conversationsRef.current, mergedList)) return;
+    conversationsRef.current = mergedList;
+    setConversations(mergedList);
     try {
-      localStorage.setItem('corben_cached_convs_v1', JSON.stringify(list));
+      localStorage.setItem('corben_cached_convs_v1', JSON.stringify(mergedList));
     } catch {
       // ignore storage quota errors
     }
@@ -1569,6 +1582,8 @@ export default function App() {
     if (syncCached.length > 0) {
       setMessagesByConv((prev) => (prev[conv.id]?.length ? prev : {...prev, [conv.id]: syncCached}));
     }
+    lockedActiveConvRef.current = conv;
+    setActiveConvSnapshot(conv);
     setActiveConvId(conv.id);
     setFabOpen(false);
     if (conv.unreadCount > 0) {
@@ -2264,17 +2279,27 @@ export default function App() {
   }, [activeConvId, conversations, exitChatSelectionMode, loadConversations, selectedChatIds]);
 
   const activeConv = useMemo(
-    () => conversations.find((c) => c.id === activeConvId) || null,
-    [conversations, activeConvId],
+    () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
+    [conversations, activeConvId, activeConvSnapshot],
   );
-  const handleMessageSent = useCallback((message: Message) => {
+  const handleMessageSent = useCallback((message: Message, replaceTempId?: string) => {
     deletedMessageIdsRef.current.delete(message.id);
+    if (replaceTempId && replaceTempId !== message.id) {
+      pendingSentMessageIdsRef.current.delete(replaceTempId);
+    }
     pendingSentMessageIdsRef.current.set(message.id, Date.now());
     setMessagesByConv((prev) => {
       const current = prev[message.conversationId] || [];
-      const next = current.some((item) => item.id === message.id)
-        ? current.map((item) => item.id === message.id ? message : item).sort((a, b) => a.createdAt - b.createdAt)
-        : [...current, message].sort((a, b) => a.createdAt - b.createdAt);
+      let next: Message[];
+      if (replaceTempId && replaceTempId !== message.id && current.some((item) => item.id === replaceTempId)) {
+        const mapped = current.map((item) => (item.id === replaceTempId ? message : item));
+        const deduped = new Map(mapped.map((item) => [item.id, item]));
+        next = Array.from(deduped.values()).sort((a, b) => a.createdAt - b.createdAt);
+      } else if (current.some((item) => item.id === message.id)) {
+        next = current.map((item) => (item.id === message.id ? message : item)).sort((a, b) => a.createdAt - b.createdAt);
+      } else {
+        next = [...current, message].sort((a, b) => a.createdAt - b.createdAt);
+      }
       if (currentUserIdRef.current && !message.attachment?.url?.startsWith('blob:')) {
         saveLocalMessagesSync(message.conversationId, next);
         void saveCachedConversationMessages(currentUserIdRef.current, message.conversationId, next);
@@ -2282,7 +2307,7 @@ export default function App() {
       return {...prev, [message.conversationId]: next};
     });
     setConversations((prev) => {
-      const target = prev.find((c) => c.id === message.conversationId);
+      const target = prev.find((c) => c.id === message.conversationId) || (lockedActiveConvRef.current?.id === message.conversationId ? lockedActiveConvRef.current : null);
       if (!target) return prev;
       const lastMessage: Conversation['lastMessage'] = {
         id: message.id,
@@ -2297,6 +2322,10 @@ export default function App() {
         lastMessage,
         updatedAt: Math.max(target.updatedAt, message.createdAt),
       };
+      if (lockedActiveConvRef.current?.id === updated.id) {
+        lockedActiveConvRef.current = updated;
+        setActiveConvSnapshot(updated);
+      }
       return [updated, ...prev.filter((c) => c.id !== message.conversationId)]
         .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
     });
@@ -2475,7 +2504,11 @@ export default function App() {
     setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
     void openConversation(conversation);
   }, [openConversation]);
-  const handleBackConversation = useCallback(() => setActiveConvId(null), []);
+  const handleBackConversation = useCallback(() => {
+    lockedActiveConvRef.current = null;
+    setActiveConvSnapshot(null);
+    setActiveConvId(null);
+  }, []);
   const handleConversationCall = useCallback((callType: CallType) => {
     if (activeConv?.peer) void startCall(activeConv.id, activeConv.peer, callType);
   }, [activeConv, startCall]);
