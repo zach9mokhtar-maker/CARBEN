@@ -187,6 +187,7 @@ interface StoredCall {
 
 
 interface StoreData {
+  stateVersion?: number;
   users: StoredUser[];
   conversations: StoredConversation[];
   messages: StoredMessage[];
@@ -197,6 +198,7 @@ interface StoreData {
   deletedConversationIds?: string[];
   deletedMessagesByUser?: Record<string, string[]>;
   deletedConversationsByUser?: Record<string, string[]>;
+  resolvedFriendRequestKeys?: string[];
   friendRequests?: StoredFriendRequest[];
   uploads: Record<string, {name: string; mimeType: string; size: number; ownerId: string; fileName: string; url?: string; storagePath?: string}>;
   callSignals?: Array<{id: string; toUserId: string; event: Record<string, unknown>; createdAt: number}>;
@@ -208,7 +210,7 @@ interface AuthedRequest extends Request {
 }
 
 const DEFAULT_STORE: StoreData = {
-
+  stateVersion: 0,
   users: [],
   conversations: [],
   messages: [],
@@ -219,6 +221,7 @@ const DEFAULT_STORE: StoreData = {
   deletedConversationIds: [],
   deletedMessagesByUser: {},
   deletedConversationsByUser: {},
+  resolvedFriendRequestKeys: [],
   friendRequests: [],
   uploads: {},
 };
@@ -259,7 +262,56 @@ function mergeStoredUsers(base: StoredUser[], incoming: StoredUser[]): StoredUse
   return Array.from(map.values());
 }
 
-function mergeStoredFriendRequests(base: StoredFriendRequest[], incoming: StoredFriendRequest[]): StoredFriendRequest[] {
+function getFriendRequestTombstoneKeys(
+  req: Pick<StoredFriendRequest, 'id' | 'fromUserId' | 'toUserId' | 'createdAt'>,
+): string[] {
+  return [
+    req.id,
+    `id:${req.id}`,
+    `pair:${req.fromUserId}->${req.toUserId}:${req.createdAt}`,
+  ];
+}
+
+function isFriendRequestTombstoned(
+  req: Pick<StoredFriendRequest, 'id' | 'fromUserId' | 'toUserId' | 'createdAt'>,
+  resolvedKeySet: Set<string>,
+): boolean {
+  if (resolvedKeySet.size === 0) return false;
+  return (
+    resolvedKeySet.has(req.id) ||
+    resolvedKeySet.has(`id:${req.id}`) ||
+    resolvedKeySet.has(`pair:${req.fromUserId}->${req.toUserId}:${req.createdAt}`)
+  );
+}
+
+function recordResolvedFriendRequestKeys(
+  requests: Array<Pick<StoredFriendRequest, 'id' | 'fromUserId' | 'toUserId' | 'createdAt'>>,
+): void {
+  const keys = requests.flatMap((r) => getFriendRequestTombstoneKeys(r));
+  if (keys.length === 0) return;
+  store.resolvedFriendRequestKeys = mergeIdLists(store.resolvedFriendRequestKeys, keys).slice(-5000);
+}
+
+function filterFriendRequestsAgainstTombstones(
+  requests: StoredFriendRequest[],
+  resolvedFriendRequestKeys?: string[],
+): StoredFriendRequest[] {
+  const resolvedKeySet = new Set(resolvedFriendRequestKeys || []);
+  if (resolvedKeySet.size === 0) return requests;
+  return requests.filter((req) => {
+    const isPending = !req.status || req.status === 'pending';
+    if (isPending && isFriendRequestTombstoned(req, resolvedKeySet)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function mergeStoredFriendRequests(
+  base: StoredFriendRequest[],
+  incoming: StoredFriendRequest[],
+  resolvedKeySet?: Set<string>,
+): StoredFriendRequest[] {
   const map = new Map<string, StoredFriendRequest>();
   for (const req of base) map.set(req.id, req);
   for (const next of incoming) {
@@ -281,7 +333,12 @@ function mergeStoredFriendRequests(base: StoredFriendRequest[], incoming: Stored
       map.set(next.id, next);
     }
   }
-  return Array.from(map.values());
+  const merged = Array.from(map.values());
+  if (!resolvedKeySet || resolvedKeySet.size === 0) return merged;
+  return merged.filter((req) => {
+    const isPending = !req.status || req.status === 'pending';
+    return !(isPending && isFriendRequestTombstoned(req, resolvedKeySet));
+  });
 }
 
 function mergeStoredMessages(base: StoredMessage[], incoming: StoredMessage[]): StoredMessage[] {
@@ -405,6 +462,96 @@ function withoutDeletedStories(stories: StoredStory[], deletedStoryIds: string[]
   return stories.filter((story) => !deleted.has(String(story.id)));
 }
 
+function applyTombstonesToStore(target: StoreData): StoreData {
+  const deletedStoryIds = mergeDeletedStoryIds(target.deletedStoryIds).slice(-5000);
+  const deletedMessageIds = mergeIdLists(target.deletedMessageIds).slice(-5000);
+  const deletedConversationIds = mergeIdLists(target.deletedConversationIds).slice(-5000);
+  const resolvedFriendRequestKeys = mergeIdLists(target.resolvedFriendRequestKeys).slice(-5000);
+  const deletedConvSet = new Set(deletedConversationIds);
+  const deletedMsgSet = new Set(deletedMessageIds);
+  const resolvedReqKeySet = new Set(resolvedFriendRequestKeys);
+  const now = Date.now();
+  return {
+    ...target,
+    stateVersion: Math.max(0, Number(target.stateVersion) || 0),
+    conversations: target.conversations.filter((conv) => !deletedConvSet.has(conv.id) && !conv.deleted),
+    messages: target.messages.filter(
+      (msg) => !deletedConvSet.has(msg.conversationId) && !deletedMsgSet.has(msg.id) && !msg.deleted,
+    ),
+    stories: withoutDeletedStories(
+      (target.stories || []).filter((story) => story.expiresAt > now),
+      deletedStoryIds,
+    ),
+    deletedStoryIds,
+    deletedMessageIds,
+    deletedConversationIds,
+    deletedMessagesByUser: target.deletedMessagesByUser || {},
+    deletedConversationsByUser: target.deletedConversationsByUser || {},
+    resolvedFriendRequestKeys,
+    friendRequests: filterFriendRequestsAgainstTombstones(target.friendRequests || [], Array.from(resolvedReqKeySet)),
+    callSignals: (target.callSignals || []).filter((signal) => signal.createdAt > now - 60_000),
+  };
+}
+
+function reconcileStoreWithCloud(base: StoreData, incoming: StoreData): StoreData {
+  const deletedStoryIds = mergeDeletedStoryIds(base.deletedStoryIds, incoming.deletedStoryIds).slice(-5000);
+  const deletedMessageIds = mergeIdLists(base.deletedMessageIds, incoming.deletedMessageIds).slice(-5000);
+  const deletedConversationIds = mergeIdLists(base.deletedConversationIds, incoming.deletedConversationIds).slice(-5000);
+  const deletedMessagesByUser = mergePerUserIdLists(base.deletedMessagesByUser, incoming.deletedMessagesByUser);
+  const deletedConversationsByUser = mergePerUserIdLists(base.deletedConversationsByUser, incoming.deletedConversationsByUser);
+  const resolvedFriendRequestKeys = mergeIdLists(base.resolvedFriendRequestKeys, incoming.resolvedFriendRequestKeys).slice(-5000);
+  const deletedConvSet = new Set(deletedConversationIds);
+  const deletedMsgSet = new Set(deletedMessageIds);
+  const resolvedReqKeySet = new Set(resolvedFriendRequestKeys);
+  const now = Date.now();
+
+  const mergedConversations = mergeStoredConversations(base.conversations, incoming.conversations).filter(
+    (conv) => !deletedConvSet.has(conv.id) && !conv.deleted,
+  );
+  const mergedMessages = mergeStoredMessages(base.messages, incoming.messages).filter(
+    (msg) => !deletedConvSet.has(msg.conversationId) && !deletedMsgSet.has(msg.id) && !msg.deleted,
+  );
+  const mergedFriendRequests = mergeStoredFriendRequests(
+    base.friendRequests || [],
+    incoming.friendRequests || [],
+    resolvedReqKeySet,
+  );
+
+  return {
+    stateVersion: Math.max(Number(base.stateVersion) || 0, Number(incoming.stateVersion) || 0),
+    users: mergeStoredUsers(base.users, incoming.users),
+    conversations: mergedConversations,
+    messages: mergedMessages,
+    calls: mergeById(base.calls, incoming.calls),
+    stories: withoutDeletedStories(
+      mergeById(base.stories || [], incoming.stories || []).filter((story) => story.expiresAt > now),
+      deletedStoryIds,
+    ),
+    deletedStoryIds,
+    deletedMessageIds,
+    deletedConversationIds,
+    deletedMessagesByUser,
+    deletedConversationsByUser,
+    resolvedFriendRequestKeys,
+    friendRequests: mergedFriendRequests,
+    uploads: {...base.uploads, ...incoming.uploads},
+    callSignals: mergeById(base.callSignals || [], incoming.callSignals || []).filter(
+      (signal) => signal.createdAt > now - 60_000,
+    ),
+  };
+}
+
+function parsePerUserIdMap(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(value)) {
+      result[key] = value.filter((id): id is string => typeof id === 'string');
+    }
+  }
+  return result;
+}
+
 async function fetchLatestCloudStore(): Promise<StoreData | null> {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   try {
@@ -421,7 +568,10 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
     const rows = (await res.json()) as Array<{data: Partial<StoreData>}>;
     if (rows.length > 0 && rows[0].data) {
       const parsed = rows[0].data;
-      return {
+      return applyTombstonesToStore({
+        stateVersion: typeof parsed.stateVersion === 'number' && Number.isFinite(parsed.stateVersion)
+          ? Math.max(0, Math.floor(parsed.stateVersion))
+          : 0,
         users: Array.isArray(parsed.users) ? parsed.users : [],
         conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
@@ -430,10 +580,21 @@ async function fetchLatestCloudStore(): Promise<StoreData | null> {
         deletedStoryIds: Array.isArray(parsed.deletedStoryIds)
           ? parsed.deletedStoryIds.filter((id): id is string => typeof id === 'string')
           : [],
+        deletedMessageIds: Array.isArray(parsed.deletedMessageIds)
+          ? parsed.deletedMessageIds.filter((id): id is string => typeof id === 'string')
+          : [],
+        deletedConversationIds: Array.isArray(parsed.deletedConversationIds)
+          ? parsed.deletedConversationIds.filter((id): id is string => typeof id === 'string')
+          : [],
+        deletedMessagesByUser: parsePerUserIdMap(parsed.deletedMessagesByUser),
+        deletedConversationsByUser: parsePerUserIdMap(parsed.deletedConversationsByUser),
+        resolvedFriendRequestKeys: Array.isArray(parsed.resolvedFriendRequestKeys)
+          ? parsed.resolvedFriendRequestKeys.filter((id): id is string => typeof id === 'string')
+          : [],
         friendRequests: Array.isArray(parsed.friendRequests) ? parsed.friendRequests : [],
         uploads: parsed.uploads && typeof parsed.uploads === 'object' ? parsed.uploads : {},
         callSignals: Array.isArray(parsed.callSignals) ? parsed.callSignals : [],
-      };
+      });
     }
     return structuredClone(DEFAULT_STORE);
   } catch (err) {
@@ -465,14 +626,21 @@ async function syncFromSupabase(force = false, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
   syncInProgress = (async () => {
     const cloud = await fetchLatestCloudStore();
     if (cloud && !isDirty && !saveInProgress) {
-      const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
-      store = {
-        ...cloud,
-        deletedStoryIds,
-        stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
-      };
+      store = reconcileStoreWithCloud(cloud, {
+        ...store,
+        // Respect cloud as authoritative when local is clean and cloud version is newer
+        conversations: (cloud.stateVersion || 0) >= (store.stateVersion || 0) ? cloud.conversations : store.conversations,
+        messages: (cloud.stateVersion || 0) >= (store.stateVersion || 0) ? cloud.messages : store.messages,
+        friendRequests: (cloud.stateVersion || 0) >= (store.stateVersion || 0) ? cloud.friendRequests : store.friendRequests,
+      });
       isLoaded = true;
       lastCloudSyncAt = Date.now();
+      searchSnapshotCache = {
+        users: store.users,
+        friendRequests: store.friendRequests || [],
+        resolvedFriendRequestKeys: store.resolvedFriendRequestKeys || [],
+      };
+      lastSearchSnapshotAt = lastCloudSyncAt;
     }
   })();
   try {
@@ -483,17 +651,25 @@ async function syncFromSupabase(force = false, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
 }
 
 let lastSearchSnapshotAt = 0;
-let searchSnapshotCache: {users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null = null;
+let searchSnapshotCache: {
+  users: StoredUser[];
+  friendRequests: StoredFriendRequest[];
+  resolvedFriendRequestKeys: string[];
+} | null = null;
 const SEARCH_SNAPSHOT_TTL_MS = 15_000;
 
-async function fetchSearchSnapshotFromSupabase(force = false): Promise<{users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null> {
+async function fetchSearchSnapshotFromSupabase(force = false): Promise<{
+  users: StoredUser[];
+  friendRequests: StoredFriendRequest[];
+  resolvedFriendRequestKeys: string[];
+} | null> {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   if (!force && searchSnapshotCache && Date.now() - lastSearchSnapshotAt < SEARCH_SNAPSHOT_TTL_MS) {
     return searchSnapshotCache;
   }
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=users:data->users,friendRequests:data->friendRequests`,
+      `${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=users:data->users,friendRequests:data->friendRequests,resolvedFriendRequestKeys:data->resolvedFriendRequestKeys`,
       {
         cache: 'no-store',
         headers: {
@@ -505,11 +681,18 @@ async function fetchSearchSnapshotFromSupabase(force = false): Promise<{users: S
       },
     );
     if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{users?: StoredUser[] | null; friendRequests?: StoredFriendRequest[] | null}>;
-    if (rows.length === 0) return {users: [], friendRequests: []};
+    const rows = (await res.json()) as Array<{
+      users?: StoredUser[] | null;
+      friendRequests?: StoredFriendRequest[] | null;
+      resolvedFriendRequestKeys?: string[] | null;
+    }>;
+    if (rows.length === 0) return {users: [], friendRequests: [], resolvedFriendRequestKeys: []};
     const snapshot = {
       users: Array.isArray(rows[0].users) ? rows[0].users : [],
       friendRequests: Array.isArray(rows[0].friendRequests) ? rows[0].friendRequests : [],
+      resolvedFriendRequestKeys: Array.isArray(rows[0].resolvedFriendRequestKeys)
+        ? rows[0].resolvedFriendRequestKeys.filter((id): id is string => typeof id === 'string')
+        : [],
     };
     searchSnapshotCache = snapshot;
     lastSearchSnapshotAt = Date.now();
@@ -535,44 +718,13 @@ async function ensureLoadedFromSupabase(force = false): Promise<void> {
   ensureLoadInProgress = (async () => {
     const cloud = await fetchLatestCloudStore();
     if (!cloud) return;
-    const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
-    const deletedMessageIds = mergeIdLists(cloud.deletedMessageIds, store.deletedMessageIds);
-    const deletedConversationIds = mergeIdLists(cloud.deletedConversationIds, store.deletedConversationIds);
-    const deletedMessagesByUser = mergePerUserIdLists(cloud.deletedMessagesByUser, store.deletedMessagesByUser);
-    const deletedConversationsByUser = mergePerUserIdLists(cloud.deletedConversationsByUser, store.deletedConversationsByUser);
-    const deletedConvSet = new Set(deletedConversationIds);
-    const deletedMsgSet = new Set(deletedMessageIds);
-    const mergedConversations = mergeStoredConversations(cloud.conversations, store.conversations).filter(
-      (conv) => !deletedConvSet.has(conv.id) && !conv.deleted,
-    );
-    const mergedMessages = mergeStoredMessages(cloud.messages, store.messages).filter(
-      (msg) => !deletedConvSet.has(msg.conversationId) && !deletedMsgSet.has(msg.id),
-    );
-    store = {
-      users: mergeStoredUsers(cloud.users, store.users),
-      conversations: mergedConversations,
-      messages: mergedMessages,
-      calls: mergeById(cloud.calls, store.calls),
-      stories: withoutDeletedStories(
-        mergeById(cloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
-        deletedStoryIds,
-      ),
-      deletedStoryIds,
-      deletedMessageIds,
-      deletedConversationIds,
-      deletedMessagesByUser,
-      deletedConversationsByUser,
-      friendRequests: mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []),
-      uploads: {...cloud.uploads, ...store.uploads},
-      callSignals: mergeById(cloud.callSignals || [], store.callSignals || []).filter(
-        (signal) => signal.createdAt > Date.now() - 60_000,
-      ),
-    };
+    store = reconcileStoreWithCloud(cloud, store);
     isLoaded = true;
     lastCloudSyncAt = Date.now();
     searchSnapshotCache = {
       users: store.users,
       friendRequests: store.friendRequests || [],
+      resolvedFriendRequestKeys: store.resolvedFriendRequestKeys || [],
     };
     lastSearchSnapshotAt = lastCloudSyncAt;
   })();
@@ -588,12 +740,12 @@ async function ensureLoaded(): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_KEY) return;
   const cloud = await fetchLatestCloudStore();
   if (!cloud) throw new Error('Could not load the latest story state');
-  const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
-  store = {
-    ...cloud,
-    deletedStoryIds,
-    stories: withoutDeletedStories(cloud.stories || [], deletedStoryIds),
-  };
+  store = reconcileStoreWithCloud(cloud, {
+    ...store,
+    conversations: cloud.conversations,
+    messages: cloud.messages,
+    friendRequests: cloud.friendRequests,
+  });
   isLoaded = true;
   lastCloudSyncAt = Date.now();
 }
@@ -643,24 +795,11 @@ async function flushSaveToSupabase(): Promise<void> {
   saveInProgress = (async () => {
     const latestCloud = await fetchLatestCloudStore();
     if (latestCloud) {
-      const deletedStoryIds = mergeDeletedStoryIds(latestCloud.deletedStoryIds, store.deletedStoryIds);
-      store = {
-        users: mergeStoredUsers(latestCloud.users, store.users),
-        conversations: mergeStoredConversations(latestCloud.conversations, store.conversations),
-        messages: mergeStoredMessages(latestCloud.messages, store.messages),
-        calls: mergeById(latestCloud.calls, store.calls),
-        stories: withoutDeletedStories(
-          mergeById(latestCloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
-          deletedStoryIds,
-        ),
-        deletedStoryIds,
-        friendRequests: mergeStoredFriendRequests(latestCloud.friendRequests || [], store.friendRequests || []),
-        uploads: {...latestCloud.uploads, ...store.uploads},
-        callSignals: mergeById(latestCloud.callSignals || [], store.callSignals || []).filter(
-          (signal) => signal.createdAt > Date.now() - 60_000,
-        ),
-      };
+      store = reconcileStoreWithCloud(latestCloud, store);
+    } else {
+      store = applyTombstonesToStore(store);
     }
+    store.stateVersion = Math.max(Number(latestCloud?.stateVersion) || 0, Number(store.stateVersion) || 0) + 1;
 
     let lastError: Error | null = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -681,6 +820,7 @@ async function flushSaveToSupabase(): Promise<void> {
           searchSnapshotCache = {
             users: store.users,
             friendRequests: store.friendRequests || [],
+            resolvedFriendRequestKeys: store.resolvedFriendRequestKeys || [],
           };
           lastSearchSnapshotAt = lastCloudSyncAt;
           return;
@@ -921,15 +1061,16 @@ function getFriendRelation(me: StoredUser, other: StoredUser): {
   if (me.contactIds.includes(other.id) || Boolean(getSyncedContactForUser(me, other))) {
     return {friendStatus: 'friends'};
   }
+  const resolvedKeySet = new Set(store.resolvedFriendRequestKeys || []);
   const requests = store.friendRequests || [];
   const incoming = requests.find(
-    (req) => req.status === 'pending' && req.fromUserId === other.id && req.toUserId === me.id,
+    (req) => isRequestPending(req) && !isFriendRequestTombstoned(req, resolvedKeySet) && req.fromUserId === other.id && req.toUserId === me.id,
   );
   if (incoming) {
     return {friendStatus: 'incoming', pendingRequestId: incoming.id};
   }
   const outgoing = requests.find(
-    (req) => req.status === 'pending' && req.fromUserId === me.id && req.toUserId === other.id,
+    (req) => isRequestPending(req) && !isFriendRequestTombstoned(req, resolvedKeySet) && req.fromUserId === me.id && req.toUserId === other.id,
   );
   if (outgoing) {
     return {friendStatus: 'outgoing', pendingRequestId: outgoing.id};
@@ -1117,11 +1258,23 @@ app.use(async (req, res, next) => {
     await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
   }
 
+  const attachStateVersion = (body?: unknown): unknown => {
+    if (body && typeof body === 'object' && !Array.isArray(body) && res.statusCode < 400) {
+      const rec = body as Record<string, unknown>;
+      if (rec.stateVersion === undefined) {
+        return {...rec, stateVersion: store.stateVersion || 0};
+      }
+    }
+    return body;
+  };
+
   const originalJson = res.json.bind(res);
   res.json = ((body?: unknown) => {
-    if (!isDirty || !needsImmediateFlush || res.statusCode >= 400) return originalJson(body);
+    if (!isDirty || !needsImmediateFlush || res.statusCode >= 400) {
+      return originalJson(attachStateVersion(body));
+    }
     flushSaveToSupabase()
-      .then(() => originalJson(body))
+      .then(() => originalJson(attachStateVersion(body)))
       .catch((err: unknown) => {
         console.error('Could not persist response changes:', err);
         res.status(503);
@@ -1541,7 +1694,15 @@ app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => 
   if (snapshot) {
     if (!isDirty && !saveInProgress) {
       store.users = mergeStoredUsers(snapshot.users, store.users);
-      store.friendRequests = mergeStoredFriendRequests(snapshot.friendRequests, store.friendRequests || []);
+      store.resolvedFriendRequestKeys = mergeIdLists(
+        store.resolvedFriendRequestKeys,
+        snapshot.resolvedFriendRequestKeys,
+      ).slice(-5000);
+      store.friendRequests = mergeStoredFriendRequests(
+        snapshot.friendRequests,
+        store.friendRequests || [],
+        new Set(store.resolvedFriendRequestKeys),
+      );
     }
   } else {
     await ensureLoadedFromSupabase(false);
@@ -1701,7 +1862,9 @@ app.post('/api/contacts/sync', authMiddleware, async (req: AuthedRequest, res) =
 });
 
 function isRequestPending(r: StoredFriendRequest): boolean {
-  return !r.status || r.status === 'pending';
+  if (r.status && r.status !== 'pending') return false;
+  const resolvedKeySet = new Set(store.resolvedFriendRequestKeys || []);
+  return !isFriendRequestTombstoned(r, resolvedKeySet);
 }
 
 function buildFriendsSnapshot(uid: string) {
@@ -1796,6 +1959,7 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
   if (reversePending) {
     reversePending.status = 'accepted';
     reversePending.respondedAt = Date.now();
+    recordResolvedFriendRequestKeys([reversePending]);
     if (!me.contactIds.includes(targetUserId)) me.contactIds.push(targetUserId);
     if (!target.contactIds.includes(uid)) target.contactIds.push(uid);
     const {conversation} = ensureDirectConversation(uid, target);
@@ -1852,9 +2016,7 @@ async function handleCancelOutgoingRequest(
   const rawId = (params.requestId || '').trim();
   const rawTarget = (params.targetUserId || '').trim();
   const inferredTarget = rawTarget || (rawId.startsWith('temp-') ? rawId.replace(/^temp-/, '') : '');
-  const allRequests = store.friendRequests || [];
-
-  const matched = allRequests.filter((r) => {
+  const findMatched = () => (store.friendRequests || []).filter((r) => {
     if (r.fromUserId !== uid) return false;
     if (rawId && r.id === rawId) return true;
     if (inferredTarget && r.toUserId === inferredTarget && isRequestPending(r)) return true;
@@ -1862,6 +2024,13 @@ async function handleCancelOutgoingRequest(
     return false;
   });
 
+  let matched = findMatched();
+  if (matched.length === 0) {
+    await ensureLoadedFromSupabase(true);
+    matched = findMatched();
+  }
+
+  const allRequests = store.friendRequests || [];
   if (matched.length === 0) {
     // Check if the request exists but belongs to another sender
     const foreign = rawId ? allRequests.find((r) => r.id === rawId && isRequestPending(r)) : undefined;
@@ -1876,6 +2045,7 @@ async function handleCancelOutgoingRequest(
 
   const now = Date.now();
   const notifyUserIds = new Set<string>([uid]);
+  const prevKeysLen = (store.resolvedFriendRequestKeys || []).length;
   let changed = false;
   for (const item of matched) {
     if (isRequestPending(item)) {
@@ -1883,10 +2053,14 @@ async function handleCancelOutgoingRequest(
       item.respondedAt = now;
       changed = true;
     }
+    recordResolvedFriendRequestKeys([item]);
     notifyUserIds.add(item.toUserId);
   }
+  if ((store.resolvedFriendRequestKeys || []).length > prevKeysLen) {
+    changed = true;
+  }
   if (changed) {
-    scheduleSave();
+    scheduleSave(true);
     if (!(await persistChanges(res))) return;
     for (const notifyId of notifyUserIds) {
       sendToUser(notifyId, {type: 'friends:updated'});
@@ -1964,13 +2138,20 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
   }
 
   await ensureLoadedFromSupabase(false);
-  const allRequests = store.friendRequests || [];
-  let request = requestId ? allRequests.find((r) => r.id === requestId) : undefined;
-
-  if (!request && bodyFromUserId) {
-    request =
-      allRequests.find((r) => isRequestPending(r) && r.fromUserId === bodyFromUserId && r.toUserId === uid) ||
-      allRequests.find((r) => r.fromUserId === bodyFromUserId && r.toUserId === uid);
+  const findRequest = () => {
+    const reqs = store.friendRequests || [];
+    let found = requestId ? reqs.find((r) => r.id === requestId) : undefined;
+    if (!found && bodyFromUserId) {
+      found =
+        reqs.find((r) => isRequestPending(r) && r.fromUserId === bodyFromUserId && r.toUserId === uid) ||
+        reqs.find((r) => r.fromUserId === bodyFromUserId && r.toUserId === uid);
+    }
+    return found;
+  };
+  let request = findRequest();
+  if (!request) {
+    await ensureLoadedFromSupabase(true);
+    request = findRequest();
   }
 
   if (!request) {
@@ -2021,6 +2202,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
   if (action === 'decline') {
     request.status = 'declined';
     request.respondedAt = Date.now();
+    recordResolvedFriendRequestKeys([request]);
     scheduleSave(true);
     if (!(await persistChanges(res))) return;
     sendToUser(uid, {type: 'friends:updated'});
@@ -2031,6 +2213,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
 
   request.status = 'accepted';
   request.respondedAt = Date.now();
+  recordResolvedFriendRequestKeys([request]);
   if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
   if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
   const {conversation} = ensureDirectConversation(uid, fromUser);
@@ -2104,6 +2287,15 @@ app.delete('/api/contacts/:contactId', authMiddleware, async (req: AuthedRequest
     target.contactIds = target.contactIds.filter((id) => id !== me.id);
   }
   if (store.friendRequests) {
+    const removed = store.friendRequests.filter(
+      (r) => (
+        (r.fromUserId === me.id && r.toUserId === targetId) ||
+        (r.fromUserId === targetId && r.toUserId === me.id)
+      ),
+    );
+    if (removed.length > 0) {
+      recordResolvedFriendRequestKeys(removed);
+    }
     store.friendRequests = store.friendRequests.filter(
       (r) => !(
         (r.fromUserId === me.id && r.toUserId === targetId) ||
@@ -2643,7 +2835,8 @@ async function resolveOrCreateDirectConversationForSend(
   }
 
   const isSafeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedConvId);
-  const newId = isSafeUuid && !store.conversations.some((c) => c.id === requestedConvId)
+  const isDeletedConvId = Boolean(requestedConvId && store.deletedConversationIds?.includes(requestedConvId));
+  const newId = isSafeUuid && !isDeletedConvId && !store.conversations.some((c) => c.id === requestedConvId)
     ? requestedConvId
     : crypto.randomUUID();
   const now = Date.now();

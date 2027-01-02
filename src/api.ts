@@ -5,6 +5,20 @@ const TOKEN_STORAGE_KEY = 'corben_auth_token_v1';
 let memoryToken: string | null =
   typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
 
+let lastKnownServerVersion = 0;
+
+export function getLastKnownServerVersion(): number {
+  return lastKnownServerVersion;
+}
+
+export function resetLastKnownServerVersion(): void {
+  lastKnownServerVersion = 0;
+}
+
+export function isStaleServerVersion(version?: number): boolean {
+  return typeof version === 'number' && Number.isFinite(version) && version < lastKnownServerVersion;
+}
+
 export function setAuthToken(token: string | null) {
   memoryToken = token;
   if (typeof window !== 'undefined') {
@@ -12,6 +26,7 @@ export function setAuthToken(token: string | null) {
       window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
     } else {
       window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      lastKnownServerVersion = 0;
     }
   }
 }
@@ -54,6 +69,15 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
           setAuthToken(null);
         }
         throw new Error((data as {error?: string}).error || `HTTP ${res.status}`);
+      }
+      const respVersion =
+        data && typeof data === 'object' && typeof (data as {stateVersion?: unknown}).stateVersion === 'number'
+          ? (data as {stateVersion: number}).stateVersion
+          : undefined;
+      if (respVersion !== undefined && Number.isFinite(respVersion)) {
+        if (method !== 'GET' || respVersion > lastKnownServerVersion) {
+          lastKnownServerVersion = Math.max(lastKnownServerVersion, respVersion);
+        }
       }
       return data as T;
     } catch (err) {
@@ -141,7 +165,7 @@ export const api = {
     });
   },
   getConversations() {
-    return apiRequest<{conversations: Conversation[]}>('/api/conversations');
+    return apiRequest<{conversations: Conversation[]; stateVersion?: number}>('/api/conversations');
   },
   openDirect(targetUserId: string) {
     return apiRequest<{conversation: Conversation}>('/api/conversations/direct', {
@@ -178,7 +202,7 @@ export const api = {
     });
   },
   getMessages(convId: string) {
-    return apiRequest<{messages: Message[]}>(`/api/conversations/${encodeURIComponent(convId)}/messages`);
+    return apiRequest<{messages: Message[]; stateVersion?: number}>(`/api/conversations/${encodeURIComponent(convId)}/messages`);
   },
   sendMessage(convId: string, payload: {
     text?: string;
@@ -257,7 +281,7 @@ export const api = {
     return apiRequest<{events: Array<Record<string, unknown> & {signalId: string}>}>('/api/calls/signals');
   },
   getStories() {
-    return apiRequest<{stories: Story[]}>('/api/stories');
+    return apiRequest<{stories: Story[]; stateVersion?: number}>('/api/stories');
   },
   createStory(payload: {clientId?: string; text?: string; attachmentId?: string; imageDataUrl?: string; audioAttachmentId?: string; background?: string; fontStyle?: 'sans' | 'serif'; scale?: number; fit?: 'contain' | 'cover'}) {
     return apiRequest<{story: Story}>('/api/stories', {
@@ -308,7 +332,7 @@ export const api = {
     return {id, url: publicUrl};
   },
   getFriendRequests() {
-    return apiRequest<{incoming: FriendRequest[]; outgoing: FriendRequest[]; pendingCount: number}>('/api/friends/requests');
+    return apiRequest<{incoming: FriendRequest[]; outgoing: FriendRequest[]; pendingCount: number; stateVersion?: number}>('/api/friends/requests');
   },
   sendFriendRequest(targetUserId: string) {
     return apiRequest<{

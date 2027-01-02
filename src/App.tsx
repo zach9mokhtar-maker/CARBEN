@@ -28,7 +28,7 @@ import {
   FluidContactsIcon,
   FluidSettingsIcon,
 } from './components/FluidIcons';
-import {api, getAuthToken, setAuthToken} from './api';
+import {api, getAuthToken, isStaleServerVersion, resetLastKnownServerVersion, setAuthToken} from './api';
 import {formatAppTime, getLanguageOption, getStrings} from './i18n';
 import type {
   ActiveCallState,
@@ -97,6 +97,7 @@ const RTC_CONFIG: RTCConfiguration = {
 
 const DELETED_CHATS_STORAGE_KEY = 'corben_deleted_chats';
 const DELETED_MSGS_STORAGE_KEY = 'corben_deleted_msgs';
+const CANCELED_REQUESTS_STORAGE_KEY = 'corben_canceled_requests';
 const PINNED_LOCAL_CONVS_STORAGE_KEY = 'corben_pinned_local_convs_v1';
 
 function loadPinnedLocalConversations(): Map<string, Conversation> {
@@ -686,6 +687,31 @@ export default function App() {
     mutationGenerationRef.current += 1;
   }, []);
 
+  const canceledRequestIdsRef = useRef<Set<string>>(loadTombstoneSet(CANCELED_REQUESTS_STORAGE_KEY));
+  const tombstoneCanceledRequests = useCallback((keys: string[]) => {
+    let changed = false;
+    for (const key of keys) {
+      if (key && !canceledRequestIdsRef.current.has(key)) {
+        canceledRequestIdsRef.current.add(key);
+        changed = true;
+      }
+    }
+    if (changed) saveTombstoneSet(CANCELED_REQUESTS_STORAGE_KEY, canceledRequestIdsRef.current);
+  }, []);
+  const clearCanceledRequestKeys = useCallback((keys: string[]) => {
+    let changed = false;
+    for (const key of keys) {
+      if (canceledRequestIdsRef.current.delete(key)) {
+        changed = true;
+      }
+    }
+    if (changed) saveTombstoneSet(CANCELED_REQUESTS_STORAGE_KEY, canceledRequestIdsRef.current);
+  }, []);
+  const isRequestCanceled = useCallback((req: FriendRequest) => {
+    const set = canceledRequestIdsRef.current;
+    return set.has(req.id) || set.has(`pair:${req.fromUserId}->${req.toUserId}:${req.createdAt}`);
+  }, []);
+
   const loadFriendRequests = useCallback(async () => {
     if (!getAuthToken()) return;
     if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
@@ -693,17 +719,20 @@ export default function App() {
     const requestedAt = Date.now();
     const pollGen = mutationGenerationRef.current;
     try {
-      const {incoming, outgoing} = await api.getFriendRequests();
-      // Ignore stale responses if a mutation started or finished while this GET was in flight.
+      const {incoming, outgoing, stateVersion} = await api.getFriendRequests();
+      // Ignore stale responses if a newer server version exists or a mutation started/finished while this GET was in flight.
+      if (isStaleServerVersion(stateVersion)) return;
       if (friendMutationsInFlightRef.current > 0 || inFlightMutationsCountRef.current > 0) return;
       if (mutationGenerationRef.current !== pollGen) return;
       if (lastFriendMutationAtRef.current >= requestedAt || Date.now() - lastFriendMutationAtRef.current < 5000) return;
-      setIncomingRequests((prev) => (sameFriendRequests(prev, incoming) ? prev : incoming));
-      setOutgoingRequests((prev) => (sameFriendRequests(prev, outgoing) ? prev : outgoing));
+      const filteredIncoming = incoming.filter((req) => !isRequestCanceled(req));
+      const filteredOutgoing = outgoing.filter((req) => !isRequestCanceled(req));
+      setIncomingRequests((prev) => (sameFriendRequests(prev, filteredIncoming) ? prev : filteredIncoming));
+      setOutgoingRequests((prev) => (sameFriendRequests(prev, filteredOutgoing) ? prev : filteredOutgoing));
     } catch {
       // ignore transient network errors
     }
-  }, []);
+  }, [isRequestCanceled]);
 
   const nativeSyncedUserIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1332,7 +1361,8 @@ export default function App() {
         } else if (type === 'friend:request' || type === 'friends:updated') {
           void loadFriendRequests();
           if (type === 'friends:updated') {
-            void api.getConversations().then(({conversations: serverList}) => {
+            void api.getConversations().then(({conversations: serverList, stateVersion}) => {
+              if (isStaleServerVersion(stateVersion)) return;
               const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
               applyPolledConversations(list);
             }).catch(() => undefined);
@@ -1432,7 +1462,8 @@ export default function App() {
         const batchGen = mutationGenerationRef.current;
         await Promise.all(
           batch.map((target) =>
-            api.getMessages(target.id).then(({messages}) => {
+            api.getMessages(target.id).then(({messages, stateVersion}) => {
+              if (isStaleServerVersion(stateVersion)) return;
               if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== batchGen) return;
               if (deletedChatIdsRef.current.has(target.id)) return;
               const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
@@ -1459,7 +1490,8 @@ export default function App() {
     if (inFlightMutationsCountRef.current > 0) return;
     const pollGen = mutationGenerationRef.current;
     try {
-      const {conversations: serverList} = await api.getConversations();
+      const {conversations: serverList, stateVersion} = await api.getConversations();
+      if (isStaleServerVersion(stateVersion)) return;
       if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
       const list = preserveProfileAvatar(serverList, profileAvatarRef.current);
       applyPolledConversations(list);
@@ -1473,7 +1505,8 @@ export default function App() {
     if (inFlightMutationsCountRef.current > 0) return;
     const pollGen = mutationGenerationRef.current;
     try {
-      const {stories: storyList} = await api.getStories();
+      const {stories: storyList, stateVersion} = await api.getStories();
+      if (isStaleServerVersion(stateVersion)) return;
       if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
       const visibleStories = currentUser
         ? storyList.map((story) => ({
@@ -1651,7 +1684,8 @@ export default function App() {
       inFlight = true;
       const pollGen = mutationGenerationRef.current;
       try {
-        const {conversations: serverList} = await api.getConversations();
+        const {conversations: serverList, stateVersion: convsVersion} = await api.getConversations();
+        if (isStaleServerVersion(convsVersion)) return;
         if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
         const list = preserveProfileAvatar(serverList, profileAvatarRef.current).filter(
           (c) => !deletedChatIdsRef.current.has(c.id),
@@ -1662,7 +1696,8 @@ export default function App() {
 
         const currentConvId = activeConvIdRef.current;
         if (currentConvId && !deletedChatIdsRef.current.has(currentConvId)) {
-          const {messages} = await api.getMessages(currentConvId);
+          const {messages, stateVersion: msgsVersion} = await api.getMessages(currentConvId);
+          if (isStaleServerVersion(msgsVersion)) return;
           if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== pollGen) return;
           if (deletedChatIdsRef.current.has(currentConvId) || activeConvIdRef.current !== currentConvId) return;
           const now = Date.now();
@@ -1734,6 +1769,8 @@ export default function App() {
     setLoadedConvIds(new Set());
     deletedChatIdsRef.current.clear();
     deletedMessageIdsRef.current.clear();
+    canceledRequestIdsRef.current.clear();
+    resetLastKnownServerVersion();
     pinnedLocalConversationsRef.current.clear();
     prefetchedConvIdsRef.current.clear();
     cacheHydratedUserIdRef.current = null;
@@ -1750,6 +1787,7 @@ export default function App() {
     localStorage.removeItem(PINNED_LOCAL_CONVS_STORAGE_KEY);
     localStorage.removeItem(DELETED_CHATS_STORAGE_KEY);
     localStorage.removeItem(DELETED_MSGS_STORAGE_KEY);
+    localStorage.removeItem(CANCELED_REQUESTS_STORAGE_KEY);
     setView('auth');
   }, [cleanupCallMedia]);
 
@@ -1774,7 +1812,8 @@ export default function App() {
     }
     const fetchGen = mutationGenerationRef.current;
     try {
-      const {messages} = await api.getMessages(conv.id);
+      const {messages, stateVersion} = await api.getMessages(conv.id);
+      if (isStaleServerVersion(stateVersion)) return;
       if (inFlightMutationsCountRef.current > 0 || mutationGenerationRef.current !== fetchGen) return;
       const now = Date.now();
       const filtered = messages.filter((m) => !deletedMessageIdsRef.current.has(m.id));
@@ -2507,6 +2546,12 @@ export default function App() {
     () => conversations.find((c) => c.id === activeConvId) || (activeConvSnapshot?.id === activeConvId ? activeConvSnapshot : null),
     [conversations, activeConvId, activeConvSnapshot],
   );
+  const activeMessages = useMemo(() => {
+    if (!activeConv) return [];
+    const list = messagesByConv[activeConv.id] || [];
+    if (deletedMessageIdsRef.current.size === 0) return list;
+    return list.filter((m) => !deletedMessageIdsRef.current.has(m.id));
+  }, [activeConv, messagesByConv]);
   const handleMessageSent = useCallback((message: Message, replaceTempId?: string) => {
     bumpMutationGeneration();
     clearChatTombstone(message.conversationId);
@@ -3245,7 +3290,7 @@ export default function App() {
         {activeConv ? (
           <ConversationView
             conversation={activeConv}
-            messages={messagesByConv[activeConv.id] || []}
+            messages={activeMessages}
             isMessagesLoaded={loadedConvIds.has(activeConv.id)}
             currentUser={currentUser}
             typingUserIds={typingByConv[activeConv.id] || []}
@@ -3323,8 +3368,8 @@ export default function App() {
         t={t}
         isRtl={isRtl}
         currentUserId={currentUser?.id}
-        incomingRequests={incomingRequests}
-        outgoingRequests={outgoingRequests}
+        incomingRequests={incomingRequests.filter((item) => !isRequestCanceled(item))}
+        outgoingRequests={outgoingRequests.filter((item) => !isRequestCanceled(item))}
         onClose={() => setShowPeople(false)}
         onStartChat={(u) => void startDirectWithUser(u)}
         onStartCall={(u, type) => void startCallWithUser(u, type)}
@@ -3346,10 +3391,10 @@ export default function App() {
           lastFriendMutationAtRef.current = Date.now();
           bumpMutationGeneration();
           if (snapshot.incomingRequests) {
-            setIncomingRequests(snapshot.incomingRequests);
+            setIncomingRequests(snapshot.incomingRequests.filter((item) => !isRequestCanceled(item)));
           }
           if (snapshot.outgoingRequests) {
-            setOutgoingRequests(snapshot.outgoingRequests);
+            setOutgoingRequests(snapshot.outgoingRequests.filter((item) => !isRequestCanceled(item)));
           }
           if (snapshot.friends) {
             setOptimisticContacts(snapshot.friends);
@@ -3358,11 +3403,13 @@ export default function App() {
         onRequestAdded={(req) => {
           lastFriendMutationAtRef.current = Date.now();
           bumpMutationGeneration();
+          clearCanceledRequestKeys([req.id, `pair:${req.fromUserId}->${req.toUserId}:${req.createdAt}`]);
           setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id && item.toUserId !== req.toUserId)]);
         }}
         onReplaceRequest={(tempId, realReq) => {
           lastFriendMutationAtRef.current = Date.now();
           bumpMutationGeneration();
+          clearCanceledRequestKeys([realReq.id, `pair:${realReq.fromUserId}->${realReq.toUserId}:${realReq.createdAt}`]);
           setOutgoingRequests((prev) => {
             const without = prev.filter((item) => item.id !== tempId && item.id !== realReq.id);
             return [realReq, ...without];
@@ -3379,10 +3426,16 @@ export default function App() {
             removed = outgoingRequests.find((item) => item.id === requestId);
             setOutgoingRequests((prev) => prev.filter((item) => item.id !== requestId));
           }
+          const keysToTombstone = [requestId];
+          if (removed) {
+            keysToTombstone.push(`pair:${removed.fromUserId}->${removed.toUserId}:${removed.createdAt}`);
+          }
+          tombstoneCanceledRequests(keysToTombstone);
           return removed;
         }}
         onRestoreRequest={(req, list) => {
           lastFriendMutationAtRef.current = Date.now();
+          clearCanceledRequestKeys([req.id, `pair:${req.fromUserId}->${req.toUserId}:${req.createdAt}`]);
           if (list === 'incoming') {
             setIncomingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id)]);
           } else {
