@@ -218,11 +218,11 @@ export const api = {
   },
   bulkConversationAction(
     conversationIds: string[],
-    action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
+    action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
   ) {
     return apiRequest<{
       ok: boolean;
-      action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both';
+      action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both';
       updatedIds: string[];
       skippedIds?: string[];
     }>('/api/conversations/bulk-action', {

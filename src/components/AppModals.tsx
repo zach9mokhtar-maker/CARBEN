@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Ban,
   Camera,
   Check,
   Clock,
@@ -10,6 +11,7 @@ import {
   HelpCircle,
   KeyRound,
   Languages,
+  MessageCircle,
   MessageSquare,
   Moon,
   Palette,
@@ -1047,9 +1049,9 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
           className="mt-6 grid grid-cols-3 gap-2 rounded-[22px] border border-white/70 bg-white/75 p-2 shadow-[0_14px_38px_rgba(20,29,60,0.14)] backdrop-blur-xl dark:border-white/12 dark:bg-[#141d3c]/85"
         >
           {([
-            {id: 'msg', icon: FluidChatsIcon, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
-            {id: 'audio', icon: FluidCallsIcon, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
-            {id: 'video', icon: FluidVideoIcon, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
+            {id: 'msg', icon: MessageCircle, label: isRtl ? 'رسالة' : 'Message', onClick: onMessage},
+            {id: 'audio', icon: Phone, label: isRtl ? 'مكالمة' : 'Call', onClick: () => onCall('audio')},
+            {id: 'video', icon: Video, label: isRtl ? 'فيديو' : 'Video', onClick: () => onCall('video')},
           ] as const).map(({id, icon: Icon, label, onClick}) => (
             <button
               key={id}
@@ -1058,7 +1060,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               disabled={blockedByMe || blockedByThem}
               className="corben-action-tap relative flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-black/[0.04] bg-[#141d3c]/[0.05] px-2 py-2.5 text-[11.5px] font-semibold text-[#141d3c] transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu hover:bg-[#141d3c]/[0.1] disabled:opacity-40 dark:border-white/[0.08] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
             >
-              <Icon className="h-[21px] w-[21px]" />
+              <Icon size={20} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
               <span className="max-w-full truncate leading-[1.25]">{label}</span>
             </button>
           ))}
@@ -1103,7 +1105,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
                 : 'bg-rose-500/[0.08] text-rose-600 hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]'
             }`}
           >
-            <Shield className="h-[17px] w-[17px] shrink-0" />
+            <Ban size={17} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0" />
             <span className="truncate">{busy ? '…' : blockedByMe ? (isRtl ? 'إلغاء الحظر' : 'Unblock user') : (isRtl ? 'حظر المستخدم' : 'Block user')}</span>
           </button>
           {onDeleteChat && (
@@ -1112,7 +1114,7 @@ export const ProfileViewerSheet: React.FC<ProfileViewerSheetProps> = ({
               onClick={onDeleteChat}
               className="corben-action-tap flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-rose-500/[0.08] px-3 py-2.5 text-[12.5px] font-semibold text-rose-600 transition hover:bg-rose-500/[0.14] dark:bg-rose-400/[0.1] dark:text-rose-300 dark:hover:bg-rose-400/[0.16]"
             >
-              <FluidTrashIcon className="h-[17px] w-[17px] shrink-0" />
+              <Trash2 size={17} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0" />
               <span className="truncate">{isRtl ? 'حذف المحادثة' : 'Delete chat'}</span>
             </button>
           )}

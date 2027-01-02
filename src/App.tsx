@@ -1666,12 +1666,12 @@ export default function App() {
     }
   }, [allFilteredSelected, filteredConversations]);
 
-  const allSelectedRead = selectedChats.length > 0 && selectedChats.every((c) => c.unreadCount === 0);
+  const hasSelectedUnread = selectedChats.some((c) => c.unreadCount > 0);
   const allSelectedPinned = selectedChats.length > 0 && selectedChats.every((c) => Boolean(c.pinned));
   const allSelectedMuted = selectedChats.length > 0 && selectedChats.every((c) => Boolean(c.muted));
 
   const runChatBulkAction = useCallback(async (
-    action: 'read' | 'unread' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
+    action: 'read' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete_me' | 'delete_both',
     explicitIds?: string[],
   ) => {
     const ids = explicitIds && explicitIds.length > 0 ? explicitIds : selectedChatIds;
@@ -1694,8 +1694,6 @@ export default function App() {
       for (const id of ids) void removeConversationCache(id);
     } else if (action === 'read') {
       setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: 0, markedUnread: false} : c)));
-    } else if (action === 'unread') {
-      setConversations((prev) => prev.map((c) => (idSet.has(c.id) ? {...c, unreadCount: Math.max(c.unreadCount, 1), markedUnread: true} : c)));
     } else if (action === 'pin' || action === 'unpin') {
       const pinned = action === 'pin';
       setConversations((prev) =>
@@ -2282,13 +2280,13 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => void runChatBulkAction(allSelectedRead ? 'unread' : 'read')}
-              disabled={selectedChatIds.length === 0}
+              onClick={() => void runChatBulkAction('read')}
+              disabled={selectedChatIds.length === 0 || !hasSelectedUnread}
               className="corben-action-tap flex min-h-[58px] min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2 text-[10px] font-semibold transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
             >
-              <FluidReadIcon unread={allSelectedRead} className="h-[21px] w-[21px]" />
+              <FluidReadIcon unread={false} className="h-[21px] w-[21px]" />
               <span className="max-w-full truncate leading-tight">
-                {allSelectedRead ? (isRtl ? 'غير مقروء' : 'Unread') : (isRtl ? 'مقروء' : 'Read')}
+                {isRtl ? 'تحديد كمقروء' : 'Mark Read'}
               </span>
             </button>
             <button

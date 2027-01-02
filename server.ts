@@ -1135,7 +1135,7 @@ app.get('/api/conversations', authMiddleware, (req: AuthedRequest, res) => {
 app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedRequest, res) => {
   const uid = req.userId!;
   const rawAction = req.body?.action;
-  const validActions = ['read', 'unread', 'pin', 'unpin', 'mute', 'unmute', 'delete_me', 'delete_both'] as const;
+  const validActions = ['read', 'pin', 'unpin', 'mute', 'unmute', 'delete_me', 'delete_both'] as const;
   type BulkAction = (typeof validActions)[number];
   if (typeof rawAction !== 'string' || !validActions.includes(rawAction as BulkAction)) {
     res.status(400).json({error: 'Invalid action'});
@@ -1198,8 +1198,6 @@ app.post('/api/conversations/bulk-action', authMiddleware, async (req: AuthedReq
         }
       }
       conv.userPrefs[uid] = {...prev, markedUnread: false, updatedAt: now};
-    } else if (action === 'unread') {
-      conv.userPrefs[uid] = {...prev, markedUnread: true, updatedAt: now};
     } else if (action === 'pin') {
       conv.userPrefs[uid] = {...prev, pinned: true, updatedAt: now};
     } else if (action === 'unpin') {
