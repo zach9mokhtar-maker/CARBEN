@@ -11,6 +11,7 @@ import {
   HelpCircle,
   KeyRound,
   Languages,
+  Loader2,
   MessageCircle,
   MessageSquare,
   Moon,
@@ -90,6 +91,13 @@ interface PeopleModalProps {
   onFriendsChanged: () => void;
   onRequestAdded?: (request: FriendRequest) => void;
   onReplaceRequest?: (tempId: string, request: FriendRequest) => void;
+  onFriendMutationStart?: () => void;
+  onFriendMutationEnd?: () => void;
+  onFriendSnapshotUpdated?: (snapshot: {
+    incomingRequests?: FriendRequest[];
+    outgoingRequests?: FriendRequest[];
+    friends?: PublicUser[];
+  }) => void;
   onOptimisticRemoveRequest?: (requestId: string, list: 'incoming' | 'outgoing') => FriendRequest | undefined;
   onRestoreRequest?: (request: FriendRequest, list: 'incoming' | 'outgoing') => void;
   onOptimisticFriendAccepted?: (user: PublicUser) => void;
@@ -251,6 +259,9 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   onFriendsChanged,
   onRequestAdded,
   onReplaceRequest,
+  onFriendMutationStart,
+  onFriendMutationEnd,
+  onFriendSnapshotUpdated,
   onOptimisticRemoveRequest,
   onRestoreRequest,
   onOptimisticFriendAccepted,
@@ -265,6 +276,9 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
   const [busyIds, setBusyIds] = useState<string[]>([]);
   const [actionError, setActionError] = useState('');
   const inFlightRef = useRef<Set<string>>(new Set());
+  const searchControllerRef = useRef<AbortController | null>(null);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
 
   useEffect(() => {
     if (!open) return;
@@ -277,36 +291,59 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
     onFriendsChanged();
   }, [open]);
 
-  useEffect(() => {
-    if (!open || tab !== 'search') return;
-    const trimmed = query.trim();
+  const runSearch = (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    searchControllerRef.current?.abort();
     if (!trimmed) {
       setResults([]);
       setLoading(false);
       return;
     }
-    let cancelled = false;
+    const seq = ++searchSeqRef.current;
     const controller = new AbortController();
+    searchControllerRef.current = controller;
     setLoading(true);
-    const id = setTimeout(() => {
-      api
-        .searchUsers(trimmed, 'discover', controller.signal)
-        .then((res) => {
-          if (!cancelled) {
-            setResults(res.users);
-            setLoading(false);
-          }
-        })
-        .catch((err: unknown) => {
-          if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
-          setResults([]);
+    api
+      .searchUsers(trimmed, 'discover', controller.signal)
+      .then((res) => {
+        if (searchSeqRef.current === seq) {
+          setResults(res.users);
           setLoading(false);
-        });
-    }, 200);
+        }
+      })
+      .catch((err: unknown) => {
+        if (searchSeqRef.current !== seq || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setResults([]);
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    if (!open || tab !== 'search') return;
+    const trimmed = query.trim();
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    searchControllerRef.current?.abort();
+    if (!trimmed) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      runSearch(trimmed);
+    }, 150);
     return () => {
-      cancelled = true;
-      clearTimeout(id);
-      controller.abort();
+      if (searchTimerRef.current) {
+        clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+      searchControllerRef.current?.abort();
     };
   }, [open, tab, query]);
 
@@ -335,6 +372,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
     };
 
     // Instant 0ms optimistic UI update (both button label & outgoing list)
+    onFriendMutationStart?.();
     setResults((prev) => prev.map((item) => (
       item.id === user.id
         ? {...item, friendStatus: 'outgoing', isContact: false, pendingRequestId: tempId}
@@ -355,10 +393,11 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
             }
           : item
       )));
-      if (isNowFriends) {
+      if (res.incomingRequests || res.outgoingRequests || res.friends) {
+        onFriendSnapshotUpdated?.(res);
+      } else if (isNowFriends) {
         onOptimisticRemoveRequest?.(tempId, 'outgoing');
         onOptimisticFriendAccepted?.({...user, isContact: true, friendStatus: 'friends', pendingRequestId: undefined});
-        if (!res.conversation) onFriendsChanged();
       } else if (res.request) {
         if (onReplaceRequest) onReplaceRequest(tempId, res.request);
         else onRequestAdded?.(res.request);
@@ -375,6 +414,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
       setActionError(err instanceof Error ? err.message : 'Could not send friend request');
     } finally {
       inFlightRef.current.delete(user.id);
+      onFriendMutationEnd?.();
     }
   };
 
@@ -383,6 +423,7 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
     inFlightRef.current.add(requestId);
     setBusy(requestId, true);
     setActionError('');
+    onFriendMutationStart?.();
 
     const list: 'incoming' | 'outgoing' = action === 'cancel' ? 'outgoing' : 'incoming';
     const removedRequest = onOptimisticRemoveRequest?.(requestId, list);
@@ -408,10 +449,10 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
 
     try {
       const res = await api.respondToFriendRequest(requestId, action);
-      if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
-      if (action === 'accept' && !res.conversation) {
-        onFriendsChanged();
+      if (res.incomingRequests || res.outgoingRequests || res.friends) {
+        onFriendSnapshotUpdated?.(res);
       }
+      if (res.conversation && onConversationCreated) onConversationCreated(res.conversation);
     } catch (err) {
       // Roll back optimistic state on genuine failure
       if (acceptedUser && onRollbackFriendAccepted) {
@@ -424,10 +465,10 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
         setResults((prev) => prev.map((item) => (item.id === userId ? prevResult : item)));
       }
       setActionError(err instanceof Error ? err.message : 'Could not update friend request');
-      onFriendsChanged();
     } finally {
       inFlightRef.current.delete(requestId);
       setBusy(requestId, false);
+      onFriendMutationEnd?.();
     }
   };
 
@@ -482,11 +523,21 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
 
           {tab === 'search' && (
             <div className="mt-2.5 flex items-center gap-2 px-3.5 min-h-[46px] rounded-[22px] bg-white dark:bg-[#141b35] border border-slate-200 dark:border-white/10">
-              <Search className="w-4 h-4 opacity-50 shrink-0" />
+              {loading ? (
+                <Loader2 className="w-4 h-4 animate-spin opacity-60 shrink-0" />
+              ) : (
+                <Search className="w-4 h-4 opacity-50 shrink-0" />
+              )}
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runSearch(query);
+                  }
+                }}
                 placeholder={t.searchByUsernameOrName}
                 className="flex-1 min-w-0 bg-transparent text-sm outline-none"
                 autoFocus
@@ -500,9 +551,16 @@ export const PeopleModal: React.FC<PeopleModalProps> = ({
             !query.trim() ? (
               <div className="py-10 text-center text-sm opacity-65 px-4">{t.discoverHint}</div>
             ) : loading ? (
-              <div className="py-10 text-center text-sm opacity-60">...</div>
+              <div className="py-10 flex items-center justify-center gap-2 text-sm opacity-65">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{isRtl ? 'جاري البحث...' : 'Searching...'}</span>
+              </div>
             ) : results.length === 0 ? (
-              <div className="py-10 text-center text-sm opacity-65">{isRtl ? 'لم يتم العثور على مستخدمين' : 'No matching users found'}</div>
+              <div className="py-10 text-center text-sm opacity-65 px-4">
+                {isRtl
+                  ? 'لم يتم العثور على مستخدم مطابق — جرب الاسم الكامل أو @username'
+                  : 'No matching user found — try the full name or @username'}
+              </div>
             ) : (
               results.map((u) => (
                 <PeopleSearchRow

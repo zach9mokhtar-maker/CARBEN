@@ -467,10 +467,19 @@ export default function App() {
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [chatDeleteConfirmIds, setChatDeleteConfirmIds] = useState<string[] | null>(null);
 
+  const friendMutationsInFlightRef = useRef(0);
+  const lastFriendMutationAtRef = useRef(0);
+
   const loadFriendRequests = useCallback(async () => {
     if (!getAuthToken()) return;
+    if (friendMutationsInFlightRef.current > 0) return;
+    if (Date.now() - lastFriendMutationAtRef.current < 5000) return;
+    const requestedAt = Date.now();
     try {
       const {incoming, outgoing} = await api.getFriendRequests();
+      // Ignore stale responses if a mutation started or finished while this GET was in flight.
+      if (friendMutationsInFlightRef.current > 0) return;
+      if (lastFriendMutationAtRef.current >= requestedAt || Date.now() - lastFriendMutationAtRef.current < 5000) return;
       setIncomingRequests((prev) => (sameFriendRequests(prev, incoming) ? prev : incoming));
       setOutgoingRequests((prev) => (sameFriendRequests(prev, outgoing) ? prev : outgoing));
     } catch {
@@ -2467,10 +2476,32 @@ export default function App() {
           void loadFriendRequests();
           void loadConversations();
         }}
+        onFriendMutationStart={() => {
+          friendMutationsInFlightRef.current += 1;
+          lastFriendMutationAtRef.current = Date.now();
+        }}
+        onFriendMutationEnd={() => {
+          friendMutationsInFlightRef.current = Math.max(0, friendMutationsInFlightRef.current - 1);
+          lastFriendMutationAtRef.current = Date.now();
+        }}
+        onFriendSnapshotUpdated={(snapshot) => {
+          lastFriendMutationAtRef.current = Date.now();
+          if (snapshot.incomingRequests) {
+            setIncomingRequests(snapshot.incomingRequests);
+          }
+          if (snapshot.outgoingRequests) {
+            setOutgoingRequests(snapshot.outgoingRequests);
+          }
+          if (snapshot.friends) {
+            setOptimisticContacts(snapshot.friends);
+          }
+        }}
         onRequestAdded={(req) => {
+          lastFriendMutationAtRef.current = Date.now();
           setOutgoingRequests((prev) => [req, ...prev.filter((item) => item.id !== req.id && item.toUserId !== req.toUserId)]);
         }}
         onReplaceRequest={(tempId, realReq) => {
+          lastFriendMutationAtRef.current = Date.now();
           setOutgoingRequests((prev) => {
             const without = prev.filter((item) => item.id !== tempId && item.id !== realReq.id);
             return [realReq, ...without];

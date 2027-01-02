@@ -309,13 +309,27 @@ export const api = {
     return apiRequest<{incoming: FriendRequest[]; outgoing: FriendRequest[]; pendingCount: number}>('/api/friends/requests');
   },
   sendFriendRequest(targetUserId: string) {
-    return apiRequest<{status: 'pending' | 'friends' | 'accepted'; request?: FriendRequest; conversation?: Conversation}>('/api/friends/request', {
+    return apiRequest<{
+      status: 'pending' | 'friends' | 'accepted';
+      request?: FriendRequest;
+      conversation?: Conversation;
+      incomingRequests?: FriendRequest[];
+      outgoingRequests?: FriendRequest[];
+      friends?: PublicUser[];
+    }>('/api/friends/request', {
       method: 'POST',
       body: JSON.stringify({targetUserId}),
     });
   },
   respondToFriendRequest(requestId: string, action: 'accept' | 'decline' | 'cancel') {
-    return apiRequest<{ok: boolean; status: 'accepted' | 'declined' | 'cancelled'; conversation?: Conversation}>('/api/friends/respond', {
+    return apiRequest<{
+      ok: boolean;
+      status: 'accepted' | 'declined' | 'cancelled';
+      conversation?: Conversation;
+      incomingRequests?: FriendRequest[];
+      outgoingRequests?: FriendRequest[];
+      friends?: PublicUser[];
+    }>('/api/friends/respond', {
       method: 'POST',
       body: JSON.stringify({requestId, action}),
     });

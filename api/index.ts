@@ -224,6 +224,28 @@ function mergeById<T extends {id: string}>(base: T[], incoming: T[]): T[] {
   return Array.from(map.values());
 }
 
+function mergeStoredUsers(base: StoredUser[], incoming: StoredUser[]): StoredUser[] {
+  const map = new Map<string, StoredUser>();
+  for (const u of base) map.set(u.id, u);
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev) {
+      map.set(next.id, next);
+      continue;
+    }
+    const contactIds = Array.from(new Set([...(prev.contactIds || []), ...(next.contactIds || [])]));
+    const blockedIds = Array.from(new Set([...(prev.blockedIds || []), ...(next.blockedIds || [])]));
+    map.set(next.id, {
+      ...prev,
+      ...next,
+      contactIds,
+      blockedIds: blockedIds.length > 0 ? blockedIds : prev.blockedIds,
+      lastSeen: Math.max(prev.lastSeen || 0, next.lastSeen || 0),
+    });
+  }
+  return Array.from(map.values());
+}
+
 function mergeStoredFriendRequests(base: StoredFriendRequest[], incoming: StoredFriendRequest[]): StoredFriendRequest[] {
   const map = new Map<string, StoredFriendRequest>();
   for (const req of base) map.set(req.id, req);
@@ -399,6 +421,79 @@ async function syncFromSupabase(force = true, ttlMs = READ_CLOUD_SYNC_TTL_MS) {
   }
 }
 
+let lastSearchSnapshotAt = 0;
+let searchSnapshotCache: {users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null = null;
+const SEARCH_SNAPSHOT_TTL_MS = 10_000;
+
+async function fetchSearchSnapshotFromSupabase(force = false): Promise<{users: StoredUser[]; friendRequests: StoredFriendRequest[]} | null> {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
+  if (!force && searchSnapshotCache && Date.now() - lastSearchSnapshotAt < SEARCH_SNAPSHOT_TTL_MS) {
+    return searchSnapshotCache;
+  }
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/app_store?id=eq.main&select=users:data->users,friendRequests:data->friendRequests`,
+      {
+        cache: 'no-store',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      },
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{users?: StoredUser[] | null; friendRequests?: StoredFriendRequest[] | null}>;
+    if (rows.length === 0) return {users: [], friendRequests: []};
+    const snapshot = {
+      users: Array.isArray(rows[0].users) ? rows[0].users : [],
+      friendRequests: Array.isArray(rows[0].friendRequests) ? rows[0].friendRequests : [],
+    };
+    searchSnapshotCache = snapshot;
+    lastSearchSnapshotAt = Date.now();
+    return snapshot;
+  } catch (err) {
+    console.error('Supabase lightweight search fetch error:', err);
+    return null;
+  }
+}
+
+async function ensureLoadedFromSupabase(force = false): Promise<void> {
+  if (saveInProgress) {
+    await saveInProgress;
+  }
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  if (!force && store.users.length > 0 && Date.now() - lastCloudSyncAt < READ_CLOUD_SYNC_TTL_MS) {
+    return;
+  }
+  const cloud = await fetchLatestCloudStore();
+  if (!cloud) return;
+  const deletedStoryIds = mergeDeletedStoryIds(cloud.deletedStoryIds, store.deletedStoryIds);
+  store = {
+    users: mergeStoredUsers(cloud.users, store.users),
+    conversations: mergeStoredConversations(cloud.conversations, store.conversations),
+    messages: mergeStoredMessages(cloud.messages, store.messages),
+    calls: mergeById(cloud.calls, store.calls),
+    stories: withoutDeletedStories(
+      mergeById(cloud.stories || [], store.stories || []).filter((story) => story.expiresAt > Date.now()),
+      deletedStoryIds,
+    ),
+    deletedStoryIds,
+    friendRequests: mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []),
+    uploads: {...cloud.uploads, ...store.uploads},
+    callSignals: mergeById(cloud.callSignals || [], store.callSignals || []).filter(
+      (signal) => signal.createdAt > Date.now() - 60_000,
+    ),
+  };
+  lastCloudSyncAt = Date.now();
+  searchSnapshotCache = {
+    users: store.users,
+    friendRequests: store.friendRequests || [],
+  };
+  lastSearchSnapshotAt = lastCloudSyncAt;
+}
+
 async function ensureLoaded(): Promise<void> {
   await flushSaveToSupabase();
   if (!SUPABASE_URL || !SUPABASE_KEY) return;
@@ -431,7 +526,7 @@ async function flushSaveToSupabase(): Promise<void> {
     if (latestCloud) {
       const deletedStoryIds = mergeDeletedStoryIds(latestCloud.deletedStoryIds, store.deletedStoryIds);
       store = {
-        users: mergeById(latestCloud.users, store.users),
+        users: mergeStoredUsers(latestCloud.users, store.users),
         conversations: mergeStoredConversations(latestCloud.conversations, store.conversations),
         messages: mergeStoredMessages(latestCloud.messages, store.messages),
         calls: mergeById(latestCloud.calls, store.calls),
@@ -463,6 +558,11 @@ async function flushSaveToSupabase(): Promise<void> {
         });
         if (res.ok) {
           lastCloudSyncAt = Date.now();
+          searchSnapshotCache = {
+            users: store.users,
+            friendRequests: store.friendRequests || [],
+          };
+          lastSearchSnapshotAt = lastCloudSyncAt;
           return;
         }
         lastError = new Error(`Supabase save failed with HTTP ${res.status}`);
@@ -875,12 +975,14 @@ app.use(async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const isReadRequest = req.method === 'GET' || req.method === 'HEAD';
   const isFastSearch = req.method === 'GET' && req.path === '/api/users/search';
-  if (isFastSearch) {
-    await syncFromSupabase(false, SEARCH_CLOUD_SYNC_TTL_MS);
-  } else if (isReadRequest) {
-    await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
-  } else {
-    await syncFromSupabase(true);
+  const isFriendMutation =
+    req.method === 'POST' && (req.path === '/api/friends/request' || req.path === '/api/friends/respond');
+  if (!isFastSearch && !isFriendMutation) {
+    if (isReadRequest) {
+      await syncFromSupabase(false, READ_CLOUD_SYNC_TTL_MS);
+    } else {
+      await syncFromSupabase(true);
+    }
   }
 
   const originalJson = res.json.bind(res);
@@ -1294,18 +1396,33 @@ app.post('/api/users/:id/unblock', authMiddleware, async (req: AuthedRequest, re
   res.json({ok: true});
 });
 
-app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
+app.get('/api/users/search', authMiddleware, async (req: AuthedRequest, res) => {
   const rawQ = typeof req.query.q === 'string' ? req.query.q : '';
   const qNormalized = normalizeSearchText(rawQ);
   const qDigits = qNormalized.replace(/\D/g, '');
   const scope = req.query.scope === 'discover' ? 'discover' : 'known';
-  const me = store.users.find((u) => u.id === req.userId)!;
+
+  // Use lightweight JSONB projection from Supabase (users + friendRequests only)
+  // so search never downloads heavy message histories or uploads.
+  const snapshot = await fetchSearchSnapshotFromSupabase(false);
+  if (snapshot && !isDirty && !saveInProgress) {
+    store.users = mergeStoredUsers(snapshot.users, store.users);
+    store.friendRequests = mergeStoredFriendRequests(snapshot.friendRequests, store.friendRequests || []);
+  }
+
+  const me = store.users.find((u) => u.id === req.userId);
+  if (!me) {
+    res.status(401).json({error: 'User not found'});
+    return;
+  }
   const knownIds = getVisibleKnownIds(me);
 
   if (scope === 'discover' && !qNormalized) {
     res.json({users: []});
     return;
   }
+
+  const normalizedQueryPhone = qDigits.length >= 7 ? normalizePhoneForSync(rawQ, me.phoneCode || '+20') : null;
 
   const getRank = (usernameNorm: string, displayNorm: string, syncedNorm: string): number => {
     if (!qNormalized) return 5;
@@ -1328,14 +1445,20 @@ app.get('/api/users/search', authMiddleware, (req: AuthedRequest, res) => {
       const synced = getSyncedContactForUser(me, u);
       const syncedNorm = synced ? normalizeSearchText(synced.name) : '';
       const isKnown = knownIds.has(u.id);
-      const canMatchPhone = u.authMethod !== 'phone' || u.showPhoneNumber === true || isKnown;
+      const canMatchPartialPhone = u.authMethod !== 'phone' || u.showPhoneNumber === true || isKnown;
+      const userDigits = u.identifier.replace(/\D/g, '');
+      const isExactPhoneMatch =
+        u.authMethod === 'phone' &&
+        qDigits.length >= 7 &&
+        (userDigits === qDigits || Boolean(normalizedQueryPhone && u.identifier === normalizedQueryPhone));
       let matched = !qNormalized;
       if (!matched) {
         if (usernameNorm.includes(qNormalized)) matched = true;
         else if (displayNorm.includes(qNormalized)) matched = true;
         else if (syncedNorm && syncedNorm.includes(qNormalized)) matched = true;
-        else if (scope === 'known' && canMatchPhone && u.identifier.toLowerCase().includes(qNormalized)) matched = true;
-        else if (u.authMethod === 'phone' && canMatchPhone && qDigits.length >= 4 && u.identifier.replace(/\D/g, '').includes(qDigits)) matched = true;
+        else if (isExactPhoneMatch) matched = true;
+        else if (scope === 'known' && canMatchPartialPhone && u.identifier.toLowerCase().includes(qNormalized)) matched = true;
+        else if (u.authMethod === 'phone' && canMatchPartialPhone && qDigits.length >= 4 && userDigits.includes(qDigits)) matched = true;
       }
       return matched ? {user: u, synced, rank: getRank(usernameNorm, displayNorm, syncedNorm)} : null;
     })
@@ -1440,25 +1563,52 @@ app.post('/api/contacts/sync', authMiddleware, async (req: AuthedRequest, res) =
   });
 });
 
-app.get('/api/friends/requests', authMiddleware, (req: AuthedRequest, res) => {
-  const uid = req.userId!;
+function buildFriendsSnapshot(uid: string) {
   const requests = store.friendRequests || [];
-  const incoming = requests
+  const incomingRequests = requests
     .filter((r) => r.status === 'pending' && r.toUserId === uid)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((r) => toFriendRequestDto(r, uid))
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
-  const outgoing = requests
+  const outgoingRequests = requests
     .filter((r) => r.status === 'pending' && r.fromUserId === uid)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((r) => toFriendRequestDto(r, uid))
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
-  res.json({incoming, outgoing, pendingCount: incoming.length});
+  const me = store.users.find((u) => u.id === uid);
+  const friends = me
+    ? Array.from(getVisibleKnownIds(me))
+        .map((id) => store.users.find((u) => u.id === id))
+        .filter((u): u is StoredUser => Boolean(u))
+        .filter((u) => !usersBlockEachOther(me.id, u.id))
+        .map((u) => {
+          const synced = getSyncedContactForUser(me, u);
+          return {
+            ...toPublicUser(u, me.id),
+            isContact: true,
+            contactName: synced?.name,
+            isSyncedContact: Boolean(synced),
+            friendStatus: 'friends' as const,
+          };
+        })
+    : [];
+  return {incomingRequests, outgoingRequests, friends};
+}
+
+app.get('/api/friends/requests', authMiddleware, (req: AuthedRequest, res) => {
+  const uid = req.userId!;
+  const {incomingRequests, outgoingRequests} = buildFriendsSnapshot(uid);
+  res.json({incoming: incomingRequests, outgoing: outgoingRequests, pendingCount: incomingRequests.length});
 });
 
 app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res) => {
+  await ensureLoadedFromSupabase(true);
   const uid = req.userId!;
-  const me = store.users.find((u) => u.id === uid)!;
+  const me = store.users.find((u) => u.id === uid);
+  if (!me) {
+    res.status(401).json({error: 'User not found'});
+    return;
+  }
   const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : '';
   if (!targetUserId || targetUserId === uid) {
     res.status(400).json({error: 'Invalid target user'});
@@ -1474,7 +1624,7 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
     return;
   }
   if (me.contactIds.includes(targetUserId) || Boolean(getSyncedContactForUser(me, target))) {
-    res.json({status: 'friends'});
+    res.json({status: 'friends', ...buildFriendsSnapshot(uid)});
     return;
   }
   if (!store.friendRequests) store.friendRequests = [];
@@ -1494,7 +1644,12 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
     sendToUser(targetUserId, {type: 'friends:updated'});
     sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
     sendToUser(targetUserId, {type: 'conversation:updated', conversation: buildConversationDto(conversation, targetUserId)});
-    res.json({status: 'accepted', request: toFriendRequestDto(reversePending, uid), conversation: buildConversationDto(conversation, uid)});
+    res.json({
+      status: 'accepted',
+      request: toFriendRequestDto(reversePending, uid),
+      conversation: buildConversationDto(conversation, uid),
+      ...buildFriendsSnapshot(uid),
+    });
     return;
   }
 
@@ -1502,7 +1657,7 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
     (r) => r.status === 'pending' && r.fromUserId === uid && r.toUserId === targetUserId,
   );
   if (existingOutgoing) {
-    res.json({status: 'pending', request: toFriendRequestDto(existingOutgoing, uid)});
+    res.json({status: 'pending', request: toFriendRequestDto(existingOutgoing, uid), ...buildFriendsSnapshot(uid)});
     return;
   }
 
@@ -1520,10 +1675,15 @@ app.post('/api/friends/request', authMiddleware, async (req: AuthedRequest, res)
   sendToUser(targetUserId, {type: 'friend:request', request: dtoForTarget});
   sendToUser(targetUserId, {type: 'friends:updated'});
   sendToUser(uid, {type: 'friends:updated'});
-  res.status(201).json({status: 'pending', request: toFriendRequestDto(request, uid)});
+  res.status(201).json({
+    status: 'pending',
+    request: toFriendRequestDto(request, uid),
+    ...buildFriendsSnapshot(uid),
+  });
 });
 
 app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res) => {
+  await ensureLoadedFromSupabase(true);
   const uid = req.userId!;
   const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
   const action = req.body?.action;
@@ -1531,34 +1691,33 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     res.status(400).json({error: 'Invalid request response payload'});
     return;
   }
-  let request = (store.friendRequests || []).find((r) => r.id === requestId);
-  if (!request && SUPABASE_URL && SUPABASE_KEY) {
-    const cloud = await fetchLatestCloudStore();
-    if (cloud) {
-      store.users = mergeById(cloud.users, store.users);
-      store.friendRequests = mergeStoredFriendRequests(cloud.friendRequests || [], store.friendRequests || []);
-      request = store.friendRequests.find((r) => r.id === requestId);
-    }
-  }
+  const request = (store.friendRequests || []).find((r) => r.id === requestId);
   if (!request) {
     res.status(404).json({error: 'Pending friend request not found'});
     return;
   }
   if (request.status === 'accepted' && action === 'accept') {
-    const fromUser = store.users.find((u) => u.id === request!.fromUserId);
-    const toUser = store.users.find((u) => u.id === request!.toUserId);
+    const fromUser = store.users.find((u) => u.id === request.fromUserId);
+    const toUser = store.users.find((u) => u.id === request.toUserId);
     if (fromUser && toUser && (request.toUserId === uid || request.fromUserId === uid)) {
       if (!toUser.contactIds.includes(fromUser.id)) toUser.contactIds.push(fromUser.id);
       if (!fromUser.contactIds.includes(toUser.id)) fromUser.contactIds.push(toUser.id);
       const other = uid === fromUser.id ? toUser : fromUser;
       const {conversation} = ensureDirectConversation(uid, other);
-      res.json({ok: true, status: 'accepted', conversation: buildConversationDto(conversation, uid)});
+      scheduleSave();
+      if (!(await persistChanges(res))) return;
+      res.json({
+        ok: true,
+        status: 'accepted',
+        conversation: buildConversationDto(conversation, uid),
+        ...buildFriendsSnapshot(uid),
+      });
       return;
     }
   }
   if (request.status !== 'pending') {
     if (action === 'decline' || action === 'cancel') {
-      res.json({ok: true, status: action === 'cancel' ? 'cancelled' : 'declined'});
+      res.json({ok: true, status: action === 'cancel' ? 'cancelled' : 'declined', ...buildFriendsSnapshot(uid)});
       return;
     }
     res.status(404).json({error: 'Pending friend request not found'});
@@ -1575,15 +1734,15 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     if (!(await persistChanges(res))) return;
     sendToUser(uid, {type: 'friends:updated'});
     sendToUser(request.toUserId, {type: 'friends:updated'});
-    res.json({ok: true, status: 'cancelled'});
+    res.json({ok: true, status: 'cancelled', ...buildFriendsSnapshot(uid)});
     return;
   }
   if (request.toUserId !== uid) {
     res.status(403).json({error: 'Only the recipient can respond to this request'});
     return;
   }
-  const fromUser = store.users.find((u) => u.id === request!.fromUserId);
-  const toUser = store.users.find((u) => u.id === request!.toUserId);
+  const fromUser = store.users.find((u) => u.id === request.fromUserId);
+  const toUser = store.users.find((u) => u.id === request.toUserId);
   if (!fromUser || !toUser) {
     res.status(404).json({error: 'User not found'});
     return;
@@ -1595,7 +1754,7 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
     if (!(await persistChanges(res))) return;
     sendToUser(uid, {type: 'friends:updated'});
     sendToUser(fromUser.id, {type: 'friends:updated'});
-    res.json({ok: true, status: 'declined'});
+    res.json({ok: true, status: 'declined', ...buildFriendsSnapshot(uid)});
     return;
   }
 
@@ -1610,7 +1769,12 @@ app.post('/api/friends/respond', authMiddleware, async (req: AuthedRequest, res)
   sendToUser(fromUser.id, {type: 'friends:updated'});
   sendToUser(uid, {type: 'conversation:updated', conversation: buildConversationDto(conversation, uid)});
   sendToUser(fromUser.id, {type: 'conversation:updated', conversation: buildConversationDto(conversation, fromUser.id)});
-  res.json({ok: true, status: 'accepted', conversation: buildConversationDto(conversation, uid)});
+  res.json({
+    ok: true,
+    status: 'accepted',
+    conversation: buildConversationDto(conversation, uid),
+    ...buildFriendsSnapshot(uid),
+  });
 });
 
 // Legacy endpoint: never auto-add friends — route safely into a pending friend request
